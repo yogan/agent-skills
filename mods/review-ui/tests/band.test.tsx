@@ -2676,6 +2676,124 @@ test("a topic opened again to look at has one card: the older ones shrink to the
   expect(newer.some(t => t.includes('some view'))).toBe(true)
 })
 
+// A whole card of `tid`, its title on it, and the card's row as the surface reports it: `at`
+// is how much of it is on screen (`null`: none), left out where the surface does not say.
+const wholeCard = (tid: string) => {
+  const head = `\u{f0182} **${tid}** **summary of ${tid}** · \`src/cache.ts:17\``
+  return `${head}\n\nsome view\n\n<!-- paste-gate:critical\n` + JSON.stringify({ first: head, critical: [], topic: tid, focus: tid, review: REVIEW }) + '\n-->'
+}
+const cardSeen = (id: string, stdout: string, at?: { first: number; last: number; of: number } | null) => {
+  const row = cardRow(id, stdout) as unknown as { props: object }
+  return { ...row, props: { ...row.props, ...(at === undefined ? {} : { onScreen: at }) } } as never
+}
+const bandLabels = async ($: Engine) => {
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const all = await labels(band)
+  await band.unmount()
+  return all
+}
+// A turn of the main loop, begun and finished: the chat goes on after the cards above it.
+// `turnsAnswered` goes with the world, before the test first calls `$`.
+const turnsAnswered = (on: On) => on('turn.start', ($, e) => ({ turnId: e.turnId }))
+const aTurn = async ($: Engine) => {
+  await $.turn.start({ text: 'go on', turnId: 'turn-on' })
+  await (($ as unknown as { turn: { complete: (e: object) => Promise<unknown> } }).turn.complete({ turnId: 'turn-on', answer: 'Said more.' }))
+}
+
+// Scrolled up while the card is still where the chat ends: the chat's own way to the bottom
+// brings it back, and the band offers nothing.
+test('Bring card back is not offered while the card off screen is still where the chat ends', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'draft')])])
+  turnsAnswered(on)
+  await openReview($, w, wholeCard('t1'))
+  const off = await $.ui.mount(cardSeen('tu-open', wholeCard('t1'), null))
+  await off.unmount()
+  expect(await bandLabels($)).not.toContain('Bring card back')
+  // Once the chat went on after it, it is.
+  await aTurn($)
+  expect(await bandLabels($)).toContain('Bring card back')
+})
+
+test('Bring card back is offered while the current topic\'s card is off screen, and not while any of it is on screen', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'draft'), topic('t2', 'draft')])])
+  turnsAnswered(on)
+  await openReview($, w, wholeCard('t1'))
+  await aTurn($)
+  // The band already up is drawn again as the card leaves: the report is no state it reads.
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await labels(band)).not.toContain('Bring card back')
+  const off = await $.ui.mount(cardSeen('tu-open', wholeCard('t1'), null))
+  await off.unmount()
+  expect(await labels(band)).toContain('Bring card back')
+  expect(JSON.stringify(await band.findAll({ type: 'Text' }))).toContain('\u{F0621} Bring card back')
+  await band.unmount()
+  // Its last row alone still on screen: the card is in view.
+  const on1 = await $.ui.mount(cardSeen('tu-open', wholeCard('t1'), { first: 0, last: 0, of: 12 }))
+  await on1.unmount()
+  expect(await bandLabels($)).not.toContain('Bring card back')
+  // An older card of the topic off screen says nothing: the newest one is in view.
+  await $.tool.call({ tool: 'Bash', command: 'python3 $SD/findings.py quote t1 --iid 42', tool_use_id: 'tu-newer' } as never)
+  const newer = await $.ui.mount(cardSeen('tu-newer', wholeCard('t1'), { first: 3, last: 11, of: 12 }))
+  await newer.unmount()
+  expect(await bandLabels($)).not.toContain('Bring card back')
+  // Nor while a turn runs: its output would bury the card again at once.
+  await aTurn($)
+  const gone = await $.ui.mount(cardSeen('tu-newer', wholeCard('t1'), null))
+  await gone.unmount()
+  const busy = await $.ui.mount({ ...BAND, surface: 'terminal', props: { ...BAND.props, isWorking: true } })
+  expect(await labels(busy)).not.toContain('Bring card back')
+  await busy.unmount()
+  expect(await bandLabels($)).toContain('Bring card back')
+})
+
+test('Bring card back is not offered where the surface does not say what is on screen', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'draft')])])
+  await openReview($, w, wholeCard('t1'))
+  await $.tool.call({ tool: 'Bash', command: 'python3 $SD/findings.py quote t1 --iid 42', tool_use_id: 'tu-untold' } as never)
+  const card = await $.ui.mount(cardSeen('tu-untold', wholeCard('t1')))
+  await card.unmount()
+  expect(await bandLabels($)).not.toContain('Bring card back')
+  // Another surface's report says nothing of this one's.
+  const desk = await $.ui.mount({ ...(cardSeen('tu-untold', wholeCard('t1'), null) as object), surface: 'desktop' } as never)
+  await desk.unmount()
+  expect(await bandLabels($)).not.toContain('Bring card back')
+})
+
+test('Bring card back places the topic\'s card at the chat\'s end, and the old one is a dim line that says it moved', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'draft')])], { quote: { stdout: wholeCard('t1') } })
+  turnsAnswered(on)
+  await openReview($, w, wholeCard('t1'))
+  await $.tool.call({ tool: 'Bash', command: 'python3 $SD/findings.py quote t1 --iid 42', tool_use_id: 'tu-away' } as never)
+  await aTurn($)
+  const told = JSON.stringify(w.rows.appended())
+  const off = await $.ui.mount(cardSeen('tu-away', wholeCard('t1'), null))
+  await off.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'bring-back' })
+  await band.unmount()
+  // Retold from the topic as it is now, as a press places a card, with no word to the model.
+  expect(w.placed).toHaveLength(1)
+  expect(w.ran.some(r => r.argv[2] === 'quote' && r.argv[3] === 't1')).toBe(true)
+  expect(JSON.stringify(w.rows.appended())).toBe(told)
+  const texts = async (ui: { findAll: (q: Q) => Promise<Found[]>; unmount: () => Promise<void> }) => {
+    const all = [...(await ui.findAll({ type: 'Text' })).map(t => String(t.text ?? '')), ...(await ui.findAll({ type: 'Markdown' })).map(m => String(m.props.text))]
+    await ui.unmount()
+    return all.join('\n')
+  }
+  const fresh = await texts(await $.ui.mount({ plugin: 'review-ui', component: 'Placed', surface: 'terminal', props: { id: w.placed[0] as string, plugin: 'review-ui' } }))
+  expect(fresh).toContain('some view')
+  const old = await texts(await $.ui.mount(cardSeen('tu-away', wholeCard('t1'), null)))
+  expect(old).toContain('moved to the bottom')
+  expect(old).not.toContain('some view')
+  // The card before it was an older card already: a plain title line, that moved nothing.
+  const first = await texts(await $.ui.mount(cardRow('tu-open', wholeCard('t1'))))
+  expect(first).not.toContain('moved to the bottom')
+  // The card that came back is in view: nothing more to bring back.
+  const back = await $.ui.mount({ plugin: 'review-ui', component: 'Placed', surface: 'terminal', props: { id: w.placed[0] as string, plugin: 'review-ui', onScreen: { first: 0, last: 9, of: 10 } } })
+  await back.unmount()
+  expect(await bandLabels($)).not.toContain('Bring card back')
+})
+
 test("a card's steps draw their times dim in one column, and the person as You in their colour", async ($, on) => {
   // Dim by the theme's grey as a colour, not by `dimColor`: a card with a hover control on it
   // (a draft's Copy) is repainted under the pointer, and that repaint dropped the dim.

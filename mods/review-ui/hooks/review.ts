@@ -252,6 +252,7 @@ const ICON: Record<string, string> = {
   'sync': '\u{F04E6}', // md-sync
   'Legend': '\u{F064E}', // md-information_variant
   'Show sidebar': '\u{F06FE}', // md-page_layout_sidebar_right
+  'Bring card back': '\u{F0621}', // md-format_vertical_align_bottom
   'Skip explainer': '\u{F04AD}', // md-skip_next
   'My review is done': '\u{F0BE2}', // md-account_check_outline
   'Merge': '\u{F062D}', // md-source_merge

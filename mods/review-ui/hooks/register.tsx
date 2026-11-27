@@ -53,6 +53,9 @@ const cardTurn = atom({ plugin: 'review-ui', key: 'card-turn' } as const, {} as 
 // A model's card drawn again in its place (`redrawCard`): the view it shows now, by the id of
 // the tool call it hangs under. A card a press placed is redrawn in `placed` itself.
 const redrawn = atom({ plugin: 'review-ui', key: 'redrawn' } as const, {} as Record<string, { text: string; topic?: string; draft?: string }>, { shape: 'redrawn-1' })
+// The cards Bring card back placed anew at the chat's end, by id: each drawn as a dim line
+// that says it moved.
+const moved = atom({ plugin: 'review-ui', key: 'moved' } as const, [] as string[], { shape: 'moved-1' })
 // How many cards both keep, the newest: an older card is folded to its title line by then.
 const CARDS_KEPT = 30
 const busy = atom({ plugin: 'review-ui', key: 'busy' } as const, null as string | null, { shape: 'busy-1' })
@@ -880,6 +883,53 @@ const onePress = async (run: () => Promise<void>): Promise<boolean> => {
   isPressing = true
   try { await run() } finally { isPressing = false }
   return true
+}
+
+// Whether each card is on screen, as the surface that drew it last reported (`onScreen`), by
+// session and surface, then card id; a surface that does not report it leaves nothing here.
+// A drawing may not write state, so it is kept here, and the band is drawn again when a card
+// leaves the screen or comes back to it: only then, as a scroll reports far more often.
+const cardsOnScreen = new Map<string, Map<string, boolean>>()
+const noteOnScreen = async ($: EngineInterface, e: { surface: string; props: object }, id: string) => {
+  const at = (e.props as { onScreen?: object | null }).onScreen
+  if (at === undefined) return
+  const key = `${await $.session.id()}:${e.surface}`
+  const seen = cardsOnScreen.get(key) ?? new Map<string, boolean>()
+  cardsOnScreen.set(key, seen)
+  const was = seen.get(id)
+  const isOn = at !== null
+  seen.delete(id)
+  seen.set(id, isOn)
+  for (const old of seen.keys()) {
+    if (seen.size <= CARDS_KEPT) break
+    seen.delete(old)
+  }
+  if (was === isOn || (was === undefined && isOn)) return
+  try { $.ui.invalidate('ui.render') } catch { /* drawn again at the next change all the same */ }
+}
+
+// What the card Bring card back left behind says, after its handle.
+const MOVED_LINE = 'moved to the bottom'
+// The current topic, where its newest card is entirely off screen on the surface the band is
+// drawn on and the chat went on after it; null while it is on screen, or the surface has not
+// said. A card no turn has followed since is still where the chat ends (`cardTurn`): off
+// screen, it is below what the person scrolled up to, and the chat's own way to the bottom
+// brings it back. The surface says only that a card is off screen, never on which side.
+const cardAway = async ($: EngineInterface, surface: string, r: ReviewState): Promise<string | null> => {
+  const tid = r.current
+  const id = tid ? (await read($, cards)).retold[tid] : undefined
+  if (!tid || !id) return null
+  if (cardsOnScreen.get(`${await $.session.id()}:${surface}`)?.get(id) !== false) return null
+  return (await read($, cardTurn))[id] === (await read($, turns)) ? null : tid
+}
+
+// Bring card back: the topic's card placed anew at the chat's end, retold from the topic as
+// it is now, as a press places one; the old card shrinks to a dim line that says it moved.
+// No word to the model: the topic is the one it was on.
+const bringBack = async ($: EngineInterface, s: ReviewSession, tid: string) => {
+  const old = (await read($, cards)).retold[tid]
+  if (!(await placeTopic($, s, tid))) return
+  if (old) await update($, moved, m => [...m.filter(x => x !== old), old].slice(-CARDS_KEPT))
 }
 
 const showTopic = async ($: EngineInterface, s: ReviewSession, tid: string) => {
@@ -1808,10 +1858,12 @@ const drawCard = async ($: EngineInterface, e: Parameters<EngineInterface['ui'][
   const at = order.at[id]
   if (shown && retold && retold !== id && at !== undefined && at < (order.at[retold] ?? 0)) {
     const label: LabelOf = { state: shown.state, id: shown.id, kind: shown.kind ? { isDim: true, icon: shown.kind } : undefined }
+    // One Bring card back placed anew says so, ahead of the title, which a narrow chat cuts.
+    const isMoved = (await read($, moved)).includes(id)
     return (
       <Box borderStyle="round" borderColor={DIM_COLOR} paddingX={1} flexDirection="column" width="100%">
         <Text bold color={DIM_COLOR} wrap="truncate-end">
-          {drawLabel(Text, label, { bold: true, dimColor: true })}{shown.summary ? ` ${plainTitle(shown.summary)}` : ''}
+          {drawLabel(Text, label, { bold: true, dimColor: true })}{isMoved ? ` ${MOVED_LINE} ·` : ''}{shown.summary ? ` ${plainTitle(shown.summary)}` : ''}
         </Text>
       </Box>
     )
@@ -2421,6 +2473,7 @@ export const register: Register = on => {
     // The card stands in place of the whole row: the command that printed the view says
     // nothing the card does not, and the model's call itself is unchanged.
     drawnViews.add(view.text)
+    await noteOnScreen($, e, e.props.tool_use_id)
     return drawView($, e, view.text, e.props.tool_use_id, view)
   })
 
@@ -2455,6 +2508,7 @@ export const register: Register = on => {
     if (e.props.plugin !== P) return next(e)
     const text = (await read($, placed))[e.props.id]
     if (!text) return next(e)
+    await noteOnScreen($, e, e.props.id)
     if (text.startsWith(PENDING)) return drawPending($, e, text.slice(PENDING.length))
     drawnViews.add(text)
     // As a model's view: a line saying how the card came up stands above it.
@@ -3840,6 +3894,11 @@ export const register: Register = on => {
     const isJudging = !!topic && (r.judge?.topics ?? []).includes(topic.id)
     const isUnjudged = isJudging && judgedNow.failed.includes(topic?.id ?? '')
     const isSaid = isJudging && !(isUnjudged && r.skill === 'rework-mr')
+    // The current topic's card scrolled away under a long exchange: a press brings it back to
+    // the chat's end. Not while a turn runs, whose output would bury it again at once.
+    const away = !doing && !e.props.isWorking ? await cardAway($, e.surface, r) : null
+    const back = away && drawChip({ Box, Button, Text }, { key: 'bring-back', label: 'Bring card back', press: { kind: 'sync' } },
+      () => { void onePress(() => bringBack($, s, away)).then(() => askPlan($)) })
     // One column off each edge, as the sidebar's foot keeps its chips and a card its content:
     // a chip against the screen's edge reads as cut off.
     return (
@@ -3863,6 +3922,7 @@ export const register: Register = on => {
             {waiting && (box?.count
               ? <Text key="band-news" color="yellow">{`${box.count} topic${box.count === 1 ? ' has' : 's have'} news`}</Text>
               : <Text key="band-news" dimColor>{waitingLine(waiting)}</Text>)}
+            {back}
             {toggle}
           </Box>
         </Box>

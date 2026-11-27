@@ -321,6 +321,8 @@ declare module 'claude-code' {
       'card-turn': Shaped<Record<string, number>>
       // A model's card drawn again in its place with its topic as it is now, by its id.
       redrawn: Shaped<Record<string, { text: string; topic?: string; draft?: string }>>
+      // The cards Bring card back placed anew at the chat's end, by id.
+      moved: Shaped<string[]>
       // A draft's Copy reading "Copied!", by its topic; the topics told where to paste one.
       copied: Shaped<string | null>
       'copy-told': Shaped<string[]>
