@@ -224,7 +224,8 @@ const ICON: Record<string, string> = {
   'Apply edit': '\u{F1A7D}', // md-text_box_edit_outline
   'Keep as posted': '\u{F012C}', // md-check
   'Review in hunk': '\u{F08AA}', 'Show fix in hunk': '\u{F08AA}', 'Show in hunk': '\u{F08AA}', // md-file_compare
-  'Read hunk notes': '\u{F0A3D}', // md-comment_search_outline
+  // Notes, not a comment bubble: the comment icons are the sidebar's thread states.
+  'Read hunk notes': '\u{F11D7}', // md-note_text_outline; several waiting: `iconOf`
   'Redo…': '\u{F099B}', // md-restore
   'Run the checks': '\u{F0096}', 'Fix the checks': '\u{F0096}', // md-flask_outline
   'Push': '\u{F0552}', 'Push and resolve': '\u{F0552}', 'Ack and push': '\u{F0552}', 'Take in and push': '\u{F0552}', // md-upload
@@ -257,8 +258,11 @@ const ICON: Record<string, string> = {
 // stays marked as being judged by a call that is gone.
 export const judgingOf = (j: { run: string | null; topics: string[] }, run: string): string[] => (j.run === run ? j.topics : [])
 
-// A count after a label, "Read hunk notes (2)", leaves its icon the label's.
+// A count after a label, "Read hunk notes (2)", leaves its icon the label's; more than one
+// note waiting is a stack of them.
+const NOTES_ICON = '\u{F06B9}' // md-note_multiple_outline
 export const iconOf = (label: string): string | undefined =>
+  (Number(/^Read hunk notes \((\d+)\)$/.exec(label)?.[1] ?? 0) > 1 ? NOTES_ICON : undefined) ??
   ICON[label.replace(/ \(\d+\)$/, '')] ?? (/^(?:Open t\d+|Decide \d+)$/.test(label) ? '\u{F040A}' // md-play: the box's way into the topics
     : label.startsWith('Merge into ') ? '\u{F0F5C}' // md-merge
     : label.startsWith('Link as ') ? '\u{F0339}' : undefined) // md-link_variant

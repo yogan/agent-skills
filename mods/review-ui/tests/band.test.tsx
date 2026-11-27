@@ -3614,9 +3614,10 @@ test('rework-mr: once the person left notes in the diff viewer, reading them com
   expect(w.prompts[0]).toMatch(/hunk-notes.*Pushing is my press/)
 })
 
-test('the count after Read hunk notes leaves its icon the same', () => {
-  expect(iconOf('Read hunk notes (2)')).toBe(iconOf('Read hunk notes'))
-  expect(iconOf('Read hunk notes')).toBeDefined()
+test('Read hunk notes is a note, and a stack of them while several wait', () => {
+  expect(iconOf('Read hunk notes')).toBe('\u{F11D7}')           // md-note_text_outline
+  expect(iconOf('Read hunk notes (1)')).toBe('\u{F11D7}')
+  expect(iconOf('Read hunk notes (2)')).toBe('\u{F06B9}')       // md-note_multiple_outline
 })
 
 // The viewer forgets its notes with its window; the script keeps them, and the card must not
