@@ -1995,6 +1995,7 @@ def close_work_window(root, sid):
     if not hunk.close_session(sid, hunk.owner_id()):
         return False
     hunk.mark_shut(WINDOW_DIR, root)
+    forget_work(root)
     if store := notes_store(root):
         hunk.forget_notes(store)
     return True
@@ -2130,12 +2131,22 @@ def work_topic_path(root):
 
 def remember_work(root, topic):
     """The working-diff window now shows `topic`'s fix: the notes written in it, and those it
-    leaves once closed, are that topic's."""
+    leaves once closed, are that topic's. Until `forget_work`, the state reads its notes
+    (`notes_may_wait`)."""
     path = work_topic_path(root)
     if path:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump({"topic": topic}, fh)
+
+
+def forget_work(root):
+    """The working-diff window is gone and nothing in it waits any more: handed over once
+    the user closed it, or closed by the agent with everything answered. Nothing more can
+    come from it until the next opens (`remember_work`), so the state asks it nothing."""
+    path = work_topic_path(root)
+    if path:
+        hunk.forget_notes(path)
 
 
 def work_topic(root, state=None):
@@ -2217,10 +2228,12 @@ def hunk_window(state=None):
 
 
 def notes_may_wait(root, state):
-    """Whether any window could hold notes for the user: a fix waiting for its push, a view
-    window opened, or notes kept from one. Before that nothing asks the viewer, so the state
-    read and every command stay as cheap as without one."""
-    return (any(step_of(state, t) == "fixed" for t in state.get("topics") or [])
+    """Whether any window could hold notes for the user: one this session opened and has not
+    handed over closed (`remember_work`, `remember_view`), or notes kept from one. Otherwise
+    nothing asks the viewer, so the state read and every command stay as cheap as without
+    one; the push asks whatever this says (`push_fix`). Mirrors findings.py's."""
+    work = work_topic_path(root)
+    return (bool(work) and os.path.exists(work)
             or shown_view(root) is not None
             or any(p and os.path.exists(p) for p in (moved_view_path(root), notes_store(root))))
 
@@ -2342,8 +2355,7 @@ def state_json(state):
             # What the current topic's card would say now: one drawn with another is stale.
             "face": card_face(state, t) if t else None,
             "thread_new": thread_new(state, t) if t else 0,
-            # Asked while a fix waits for its push, or once a pushed fix was opened in the
-            # view window, or notes are kept from one: before that there is nothing to read.
+            # Asked while a window this session opened may hold notes (`notes_may_wait`).
             "hunk": hunk_window(state) if t and notes_may_wait(root, state) else None,
             "round": round_order(state) if ui.drawn() else [],
             "pass": pass_now(state), "in_round": bool(state.get("in_round")),
@@ -4483,6 +4495,8 @@ def main():
             # No view window, its notes handed over: nothing more can come from it until the
             # next opens (`remember_view`), so nothing asks it.
             hunk.mark_shut(VIEW_DIR, root)
+        if work_mine and not work["sid"]:
+            forget_work(root)
         return
 
     if cmd == "hunk-reply":

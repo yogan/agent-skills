@@ -5333,6 +5333,37 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
         self.assertEqual(T.hunk_window(self.state)["notes"], None)
         self.assertIsNone(self.refused("t2"))
 
+    def test_the_state_stops_asking_a_window_once_it_closed_and_its_notes_were_read(self):
+        """Closed and handed over, nothing more can come from a window until the next opens:
+        the state read asks the viewer nothing, while a fix waits as much as after it."""
+        T.hunk.find_session.return_value = None                 # the user closed both
+        self.view.return_value = None
+        closed = {"me": (["/k/1.json"], [hnote("w:1", "is this the fix?")]),
+                  f"me{T.hunk.VIEW_TAG}": (["/k/2.json"], [hnote("v:1", "why?", "q.ts", 2)])}
+        T.hunk.closed_viewer_threads.side_effect = lambda repo, tag: closed.get(tag, ([], []))
+        mock.patch.object(T.hunk, "forget_viewer_files", side_effect=lambda paths: [
+            closed.pop(t) for t, (ps, _) in list(closed.items()) if set(ps) & set(paths)]).start()
+        self.assertEqual(T.hunk_window(self.state)["by_topic"], {"t1": 1, "t2": 1})
+        self.notes("t1")
+        self.assertTrue(T.notes_may_wait("/repo", self.state))  # t2's still to hand over
+        self.notes("t2")
+        self.assertFalse(T.notes_may_wait("/repo", self.state))
+        T.remember_work("/repo", "t1")                          # shown in the window again
+        self.assertTrue(T.notes_may_wait("/repo", self.state))
+
+    def test_a_window_still_open_is_asked_after_its_notes_were_read(self):
+        self.notes()
+        self.assertTrue(T.notes_may_wait("/repo", self.state))
+        self.windows["w1"].append(hnote("w:2", "and this?", line=9))
+        self.assertEqual(T.hunk_window(self.state)["by_topic"], {"t1": 2, "t2": 2})
+
+    def test_a_fix_waiting_with_no_window_opened_asks_the_viewer_nothing(self):
+        os.remove(T.work_topic_path("/repo"))
+        T.hunk.mark_shut(T.VIEW_DIR, "/repo")
+        self.state["topics"][0]["fix"] = {}
+        mock.patch.object(T, "step_of", return_value="fixed").start()
+        self.assertFalse(T.notes_may_wait("/repo", self.state))
+
     def test_notes_of_no_known_topic_are_the_current_topic_s(self):
         os.remove(T.work_topic_path("/repo"))
         self.assertEqual(T.hunk_window()["by_topic"], {"": 1, "t2": 2})
