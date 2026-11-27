@@ -22,7 +22,8 @@ How it fits together:
   in hunk once the fix is pushed, from the commits the push kept in git, which review-mr
   offers too for the author's push that changed a topic's lines; a card leaves the diff
   viewer's key out where the sidebar beside it carries it over the fix's files, but for
-  Read hunk notes while notes wait there, which the card keeps and the sidebar gives up),
+  Read hunk notes while notes wait there, which the card keeps and the sidebar gives up;
+  review-mr offers Read hunk notes the same way, for its own viewer window),
   rounds through a plan pass and then a fix pass, the inbox, and a model call of the mod's
   that sorts each reviewer's new thread or reply: one that asks nothing is noted on its card,
   one that only acknowledges an agreed plan keeps it, and one that needs the person gets its

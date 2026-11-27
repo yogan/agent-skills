@@ -3794,6 +3794,12 @@ def main():
         "acting on an ACK, and answer everything it prints)",
     )
     sub.add_parser(
+        "hunk-window",
+        help="whether this session's diff viewer window for the fix is open, and how many "
+        "of the user's notes wait in it, as JSON; reads nothing else, so it is cheap enough "
+        "to ask every few seconds",
+    )
+    sub.add_parser(
         "hunk-close",
         help="close this topic's diff viewer window once the "
         "push has landed; refuses while unread notes are in it",
@@ -4123,6 +4129,12 @@ def main():
         # Only the closed viewers' files read above, all of whose notes were just printed;
         # never the open viewer's, which goes on recording the notes still to come.
         hunk.forget_viewer_files(spent)
+        return
+
+    if cmd == "hunk-window":
+        # For the mod's frequent local check: the card's viewer button alone. No state, no
+        # GitLab, no checks; the notes are read without being taken out of the viewer.
+        print(json.dumps(hunk_window()))
         return
 
     if cmd == "hunk-close":

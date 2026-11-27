@@ -88,13 +88,24 @@ def project_slug():
     return parse_remote(remote_url())[1].replace("/", "-").replace(".", "-")
 
 
+def slug_of(path):
+    """The project's name as the skills' state folders are named after it."""
+    return path.replace("/", "-").replace(".", "-")
+
+
+def local_slug():
+    """`context()`'s slug from the git remote alone: no `glab`, for a caller asked every few
+    seconds that needs nothing else."""
+    return slug_of(parse_remote(remote_url())[1])
+
+
 def context():
     host, path = parse_remote(remote_url())
     return {
         "path": path,
         "enc": quote(path, safe=""),
         "web": f"{api_protocol(host)}://{host}/{path}",
-        "slug": path.replace("/", "-").replace(".", "-"),
+        "slug": slug_of(path),
     }
 
 

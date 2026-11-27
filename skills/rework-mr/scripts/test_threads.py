@@ -41,13 +41,15 @@ def setUpModule():
     window in the tmux the suite runs in, and records none of the windows it opens
     (`hunk.mark_open`) beside this machine's own. A test that wants a viewer fakes the call
     it makes."""
+    # Assigned, not patched: a test's `mock.patch.stopall` would end a started patch for
+    # every test after it.
     folder = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(folder.cleanup)
-    for stub in (mock.patch.object(T.hunk, "keep_dir", lambda: None),
-                 mock.patch.object(T.hunk, "_run", lambda *a, **k: (1, "")),
-                 mock.patch.object(T, "WINDOW_DIR", folder.name)):
-        stub.start()
-        unittest.addModuleCleanup(stub.stop)
+    for owner, name, fake in ((T.hunk, "keep_dir", lambda: None),
+                              (T.hunk, "_run", lambda *a, **k: (1, "")),
+                              (T, "WINDOW_DIR", folder.name)):
+        unittest.addModuleCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, fake)
 
 
 def _spec():
@@ -3856,6 +3858,23 @@ class TestPushFix(unittest.TestCase):
         self.assertEqual(T.hunk_window(), {"open": False, "notes": 0})     # handed over: spent
         self.push()
         self.checks.commit_fixup.assert_called_once()
+
+    def test_the_window_alone_is_read_without_the_state_and_takes_no_note_out(self):
+        """`hunk-window` is what the mod asks every few seconds: the state, GitLab and the
+        checks are not touched, and the notes stay for `hunk-notes` to hand over."""
+        mock.patch.object(T.hunk, "installed", return_value=True).start()
+        mock.patch.object(T.hunk, "find_session", return_value="sid").start()
+        mock.patch.object(T.hunk, "owner_id", return_value="me").start()
+        mock.patch.object(T.hunk, "user_notes", return_value=[("a.py", "new", 3, "why?", "n1")]).start()
+        mock.patch.object(T, "_git", return_value="/repo\n").start()
+        state = mock.patch.object(T, "resolve_state").start()
+        drop = mock.patch.object(T.hunk, "drop_note").start()
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-window", "--iid", "3"]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            T.main()
+        self.assertEqual(json.loads(out.getvalue()), {"open": True, "notes": 1})
+        state.assert_not_called()
+        drop.assert_not_called()
 
     def test_a_viewer_closed_before_any_read_still_stops_the_push_and_is_read_once(self):
         """Closed seconds after the note was written, before the next read made its copy:

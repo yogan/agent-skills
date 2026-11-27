@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import { expect, mock, test } from 'claude-code/testing'
 import { inboxMark } from '../hooks/panel.ts'
-import { boxLookOf, buttonsFor, CI_PROMPT, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, proposePrompt, sentenceOf, untilOf } from '../hooks/review.ts'
+import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, proposePrompt, sentenceOf, untilOf } from '../hooks/review.ts'
 import { BAR_LOWER, BAR_UPPER, barPaint, type BarLook, type BarSpec } from '../hooks/sidebar.ts'
 
 // The test runtime's timer, which the engine's types leave out (a mod has no timers of its own).
@@ -64,6 +64,8 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
     // `quote moves`: a view that moves its topic on as it is shown, to the next state.
     if (cmd === 'quote' && extra['quote moves']) { at += 1; return answer(extra['quote moves']) }
     if (cmd === 'quote') return answer(extra.quote ?? { stdout: view(e.argv[3] ?? '') })
+    // The viewer's own check (`probeHunk`) reads the viewer alone and never moves the state.
+    if (cmd === 'hunk-window') return answer(extra['hunk-window'] ?? { stdout: '{"open":false,"notes":0}' })
     // A file or a push picked in the sidebar is answered apart where the test gives it
     // (`code --file <f>`, `code --push <n>`).
     const picked = (flag: string) => {
@@ -279,6 +281,33 @@ test("review-mr: the author's push that changed the topic's lines is shown in th
   await ui.unmount()
   expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('hunk-show t2 --pushed --iid 42')
 })
+
+// review-mr catches up with rework-mr: notes waiting in its diff viewer are read first, on the
+// card of the topic the window shows, or whatever card is up for a window the person closed.
+test('review-mr: notes waiting in the diff viewer are read first, on a press, answered in the chat', async ($, on) => {
+  const w = world(on, [stateOf('t2', [{ ...topic('t2', 'needs_ack'), verdict: 'settled', fix_kept: true } as Topic],
+    { hunk: { open: true, topic: 't2', notes: 2 } })])
+  await openReview($, w, view('t2'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Read hunk notes', 'Accept + resolve', 'Not enough…', 'Show fix in hunk', 'Analyse more', 'Next', 'Show sidebar'])
+  await ui.press({ key: 'hunk-notes' })
+  await ui.unmount()
+  expect(w.prompts[0]).toMatch(/notes --iid 42.*in the chat/)
+})
+
+for (const [hunk, has, about] of [
+  [{ open: true, topic: 't1', notes: 1 }, false, "another topic's notes in an open window stay off this card"],
+  [{ open: false, topic: null, notes: 1 }, true, "a closed window's notes come to the card that is up"],
+  [{ open: true, topic: 't2', notes: 0 }, false, 'an open window with nothing written offers no reading'],
+] as const) {
+  test(`review-mr: ${about}`, async ($, on) => {
+    const w = world(on, [stateOf('t2', [topic('t1', 'open'), { ...topic('t2', 'needs_ack'), verdict: 'settled' } as Topic], { hunk })])
+    await openReview($, w, view('t2'))
+    const ui = await mountStep($, 'terminal')
+    expect((await labels(ui)).includes('Read hunk notes')).toBe(has)
+    await ui.unmount()
+  })
+}
 
 test('review-mr: no way on to a next topic while no round runs', async ($, on) => {
   const w = world(on, [stateOf('t2', [topic('t1', 'open'), topic('t2', 'needs_ack')], { in_round: false })])
@@ -3340,11 +3369,12 @@ test("rework-mr: a fix's files are an area of an eighth of the sidebar, scrollin
   await panel.unmount()
 })
 
-// Closed: Review in hunk. Open, or notes waiting in it: Read hunk notes. Read and closed:
-// Review in hunk again. Once notes waited, the line lost its key to the card and showed none.
+// Notes waiting, in an open window or a closed one: Read hunk notes. None: Review in hunk,
+// which opens the window or brings an open one to the front. Once notes waited, the line
+// lost its key to the card and showed none.
 for (const [hunk, label, about] of [
   [{ open: false, notes: 0 }, /Review in hunk$/, 'closed'],
-  [{ open: true, notes: 0 }, /Read hunk notes$/, 'open'],
+  [{ open: true, notes: 0 }, /Review in hunk$/, 'open'],
   [{ open: true, notes: 2 }, /Read hunk notes$/, 'open with notes'],
   [{ open: false, notes: 1 }, /Read hunk notes$/, 'closed with notes waiting'],
 ] as const) {
@@ -3561,12 +3591,17 @@ test('rework-mr: a fix put aside that comes back as its card comes up gets the f
   await next.unmount()
 })
 
-test('rework-mr: with the fix open in the diff viewer, its notes are read on a press', async ($, on) => {
+// Read hunk notes in an open window with nothing written read nothing: the press brings the
+// window to the front instead, as it opens a closed one.
+test('rework-mr: with the fix open in the diff viewer and no notes in it, the press brings it to the front', async ($, on) => {
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 0 } })])
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Ack and push', 'Read hunk notes', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Ack and push', 'Review in hunk', 'Show sidebar'])
+  await ui.press({ key: 'hunk' })
   await ui.unmount()
+  expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('hunk-show t1 --iid 42')
+  expect(w.prompts).toEqual([])
 })
 
 test('rework-mr: once the person left notes in the diff viewer, reading them comes first', async ($, on) => {
@@ -3610,6 +3645,67 @@ test('rework-mr: while a fix waits for its push, each update check reads the sta
   await after.unmount()
 })
 
+// The viewer's own check: every few seconds while its window is open or notes wait, the
+// viewer alone is asked; its answer changes the button, with no state read, no GitLab, no turn.
+test('rework-mr: the diff viewer is asked on its own every few seconds, and the button follows it', async ($, on) => {
+  const tick = heldClock(on)
+  on('tool.register' as never, (() => ({ value: undefined })) as never)
+  on('session.start' as never, ((_: unknown, e: object) => e) as never)
+  const answer = { stdout: '{"open": true, "notes": 0}' }
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 0 } })],
+    { get 'hunk-window'() { return answer } })
+  await (($ as unknown as { session: { start: (e: object) => Promise<unknown> } }).session.start({ source: 'startup', cwd: '/wt' }))
+  await openRework($, w, reworkView('t1'))
+  answer.stdout = '{"open": false, "notes": 1}'        // the person wrote, and closed it
+  const before = w.ran.length
+  await tick.probe()
+  const ran = w.ran.slice(before).map(r => r.argv[2])
+  expect(ran).toEqual(['hunk-window'])
+  expect(w.prompts).toEqual([])
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Read hunk notes', 'Ack and push', 'Show sidebar'])
+  await ui.unmount()
+})
+
+// A closed window takes no new note, and reading the notes it left reads the state anyway.
+for (const [hunk, about] of [[{ open: false, notes: 0 }, 'no notes'], [{ open: false, notes: 2 }, 'notes waiting']] as const) {
+  test(`rework-mr: with the window closed, ${about}, the diff viewer is not asked`, async ($, on) => {
+    const tick = heldClock(on)
+    on('tool.register' as never, (() => ({ value: undefined })) as never)
+    on('session.start' as never, ((_: unknown, e: object) => e) as never)
+    const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk })])
+    await (($ as unknown as { session: { start: (e: object) => Promise<unknown> } }).session.start({ source: 'startup', cwd: '/wt' }))
+    await openRework($, w, reworkView('t1'))
+    await tick.probe()
+    expect(w.ran.map(r => r.argv[2])).not.toContain('hunk-window')
+  })
+}
+
+// Left open with nothing happening, the window is asked every sixth period, until it changes.
+test('rework-mr: a diff viewer left open with nothing changing is asked less often', async ($, on) => {
+  const tick = heldClock(on)
+  on('tool.register' as never, (() => ({ value: undefined })) as never)
+  on('session.start' as never, ((_: unknown, e: object) => e) as never)
+  const answer = { stdout: '{"open": true, "notes": 0}' }
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 0 } })],
+    { get 'hunk-window'() { return answer } })
+  await (($ as unknown as { session: { start: (e: object) => Promise<unknown> } }).session.start({ source: 'startup', cwd: '/wt' }))
+  await openRework($, w, reworkView('t1'))
+  const asked = () => w.ran.filter(r => r.argv[2] === 'hunk-window').length
+  const period = async () => { w.clock.now += HUNK_PROBE_MS; await tick.probe() }
+  await period()
+  expect(asked()).toBe(1)                               // just opened: asked
+  w.clock.now += 61_000                                 // a minute and more, nothing changed
+  const before = asked()
+  for (let i = 0; i < 6; i += 1) await period()
+  expect(asked() - before).toBe(1)                      // one in six
+  answer.stdout = '{"open": true, "notes": 1}'         // the person writes
+  for (let i = 0; i < 6; i += 1) await period()
+  const after = asked()
+  await period()
+  expect(asked()).toBe(after + 1)                       // changed: every period again
+})
+
 test('rework-mr: a fix that differs from the plan agreed is reviewed in hunk first', async ($, on) => {
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed', differs: true })])])
   await openRework($, w, reworkView('t1'))
@@ -3622,7 +3718,7 @@ test('rework-mr: a differing fix looked at in hunk, with no notes left, is pushe
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed', differs: true })], { hunk: { open: true, notes: 0 } })])
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Ack and push', 'Read hunk notes', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Ack and push', 'Review in hunk', 'Show sidebar'])
   await ui.unmount()
 })
 
@@ -4341,13 +4437,25 @@ const threadHeight = async (ui: Sidebar) => 3 + ((await ui.find({ type: 'Box', k
 const mrHeight = async (ui: Sidebar) => 1 + Number((await ui.find({ type: 'Box', key: 'mr-window' }))?.props.height ?? 0)
 const newMarks = async (ui: Sidebar) => (await textsOf(ui)).filter(t => t === ' new').length
 // The update check's clock, held: each `tick` lets one period run, as the 30 seconds passing.
+// The viewer's own check (`HUNK_PROBE_MS`) is held apart: `probe` lets one of its periods run.
 const heldClock = (on: Parameters<typeof world>[0]) => {
   let release = () => {}
-  on('clock.every' as never, (() => new Promise(done => { release = () => done({ value: undefined }) })) as never)
-  return async () => {
+  let probe = () => {}
+  on('clock.every' as never, ((_$: unknown, e: { ms?: number }) => new Promise(done => {
+    const go = () => done({ value: undefined })
+    if (e?.ms === HUNK_PROBE_MS) probe = go
+    else release = go
+  })) as never)
+  const tick = async () => {
     release()
     await new Promise<void>(done => setTimeout(() => done(), 30))
   }
+  return Object.assign(tick, {
+    probe: async () => {
+      probe()
+      await new Promise<void>(done => setTimeout(() => done(), 30))
+    },
+  })
 }
 // Pages an area down until its scrollbar's thumb reaches the end of its track.
 const toEnd = async (ui: Scrolls, tag: string) => {

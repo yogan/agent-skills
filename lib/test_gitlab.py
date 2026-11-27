@@ -43,6 +43,19 @@ class TestParseRemote(unittest.TestCase):
                           ("gitlab.com", "group/proj"))
 
 
+class TestLocalSlug(unittest.TestCase):
+    def test_the_slug_is_contexts_with_no_glab_asked(self):
+        """For a caller asked every few seconds: `context()` starts `glab` for the protocol."""
+        from unittest.mock import patch
+        url = "git@gitlab.example.com:group/sub.proj.git"
+        with patch.object(G, "remote_url", return_value=url), \
+                patch.object(G, "api_protocol", return_value="https"):
+            want = G.context()["slug"]
+        with patch.object(G, "remote_url", return_value=url), \
+                patch.object(G, "api_protocol", side_effect=AssertionError("glab asked")):
+            self.assertEqual(G.local_slug(), want)
+
+
 class TestWebBase(unittest.TestCase):
     def test_extracts_the_project_base(self):
         self.assertEqual(

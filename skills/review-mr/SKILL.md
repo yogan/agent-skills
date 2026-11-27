@@ -711,7 +711,7 @@ write it, and every `reply`, as plain text, since the viewer shows backticks and
 typed. Then answer in the chat in a sentence or two, saying where the note is. Only the places
 they asked about, never a review of your own. Where `point` refuses (no window, it shows another
 topic, a line its diff does not show), name `file:line` in the chat instead. When they say done,
-run `notes --iid <n>`: answer each note in the chat, then `reply <number> '<gist>' --iid <n>`
+or press Read hunk notes (the card offers it while notes wait), run `notes --iid <n>`: answer each note in the chat, then `reply <number> '<gist>' --iid <n>`
 under it; a note marked "no longer in the window" or "written in a window you closed" is
 answered in the chat only. A window the user closed means they have seen enough of that diff:
 `notes` hands its notes over once, and nothing opens it again until they ask. Acking the topic
@@ -791,6 +791,6 @@ details can be collapsed or hidden.
 `glab` authenticated; a review worktree (or willingness to create one); run inside the target
 repo. `python3`. (`clip.sh` copies to the clipboard via macOS `pbcopy`; where that is
 missing the copy is skipped and nothing else changes.) Build blocks: the `explain-branch` and `review-branch`
-skills installed. `findings.py` subcommands: sync·todo·present·resume·updates·bodies·quote·draft·diff·view·point·notes·reply·candidates·
+skills installed. `findings.py` subcommands: sync·todo·present·resume·updates·bodies·quote·draft·diff·view·point·notes·hunk-window·reply·candidates·
 import·add·set·drop·merge·link·posted·own-review·own·own-context·own-analysis·propose·verdict·peer·head·base·branch·set-head·worktree·explainer·seed·prune·path·begun·lang
 (run any with `-h`).

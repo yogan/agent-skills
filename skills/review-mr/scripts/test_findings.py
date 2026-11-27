@@ -37,9 +37,15 @@ def setUpModule():
     `hunk._run`, which answers here as a machine without them would. A test that wants a
     viewer fakes the call it makes. Without this, a test whose fake missed a renamed call
     opened a viewer window in the tmux the suite ran in."""
-    stub = patch.object(F.hunk, "_run", lambda *a, **k: (1, ""))
-    stub.start()
-    unittest.addModuleCleanup(stub.stop)
+    # Nor record the windows it opens (`hunk.mark_open`) beside this machine's own.
+    # Assigned, not patched: a test's `patch.stopall` would end a started patch for every
+    # test after it.
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    for owner, name, fake in ((F.hunk, "_run", lambda *a, **k: (1, "")),
+                              (F, "viewer_record_dir", lambda: folder.name)):
+        unittest.addModuleCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, fake)
 
 
 def gate_signature(key):
@@ -5271,6 +5277,52 @@ class TestReadingNotes(ViewerCase):
             out, _, code = self.run_cli("notes")
         self.assertIsNone(code)
         self.assertIn("no longer in the window", out)
+
+    def test_the_state_asks_the_viewer_nothing_until_a_window_was_shown(self):
+        """Every state read would otherwise pay for the viewer's answer, in a session that
+        never opened one."""
+        asked = []
+        with patch.object(F.hunk, "installed", lambda: True), \
+                patch.object(F.hunk, "in_tmux", lambda: True), \
+                patch.object(F.hunk, "owner_id", lambda: "me"), \
+                patch.object(F, "viewer_window_state", lambda slug, iid: asked.append(iid) or {"open": False}):
+            state = {"iid": 1, "slug": "s", "topics": [], "threads": {}}
+            self.assertIsNone(F.state_json(state)["hunk"])
+            F.hunk.mark_open(F.viewer_record_dir(), "mr1")         # `mark_shown`
+            self.assertEqual(F.state_json(state)["hunk"], {"open": False})
+        self.assertEqual(asked, [1])
+
+    def test_once_a_closed_windows_notes_are_read_the_state_asks_the_viewer_nothing(self):
+        """Notes do not just appear: with the window closed and its notes handed over,
+        nothing more comes from it until the session opens the next one."""
+        with patch.object(F.hunk, "owner_id", lambda: "me"):
+            F.hunk.mark_open(F.viewer_record_dir(), "mr1")
+            with patch.object(F, "viewer_window", lambda: None), \
+                    patch.object(F.hunk, "installed", lambda: True), \
+                    patch.object(F.hunk, "closed_viewer_notes",
+                                 lambda repo, tag: [("/k/7.json", [("a.py", "new", 3, "why?", "user:5")])]), \
+                    patch.object(F.hunk, "forget_viewer_files", lambda paths: None):
+                self.assertTrue(F.viewer_ever_shown(1))
+                self.run_cli("notes")
+                self.assertFalse(F.viewer_ever_shown(1))
+
+    def test_the_window_state_counts_what_waits_and_takes_nothing_out(self):
+        """For the card's button, as rework-mr's: notes `notes` printed already are read, a
+        kept one and one left in a window the user closed still wait; nothing is dropped."""
+        F.save(F.kept_notes_path(self.CTX, 1), [{"topic": "t2", "file": "a.py", "side": "new",
+                                                 "line": 1, "text": "x", "id": "user:0"}])
+        w = FakeViewer([FakeViewer.note("user:1", "user", "read already"),
+                        FakeViewer.note("user:2", "user", "new")],
+                       shows=self.shows(topic="t3", printed=["user:1"]))
+        closed = [("/k/7.json", [("b.py", "new", 2, "why?", "user:5")])]
+        with w.patches(), patch.object(F.hunk, "owner_id", lambda: "me"), \
+                patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: closed):
+            got = F.viewer_window_state(self.CTX["slug"], 1)
+            other = F.viewer_window_state(self.CTX["slug"], 2)
+        self.assertEqual(got, {"open": True, "topic": "t3", "notes": 3})
+        self.assertEqual(other["open"], False)                    # it shows another MR
+        self.assertEqual(len(w.notes), 2)
+        self.assertTrue(os.path.exists(F.kept_notes_path(self.CTX, 1)))
 
     def test_a_window_the_user_closed_hands_its_notes_to_the_chat_once(self):
         """Closing it is the user saying they have seen enough of that diff: their notes are

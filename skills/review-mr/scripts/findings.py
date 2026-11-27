@@ -120,7 +120,7 @@ from lib.fences import (LINK_ICON, SUGGESTION_INFO, YOU, block_lang, fence, sugg
                         card_text_args, diff_info, gitlab_note_body, lang_for, note_md, quoted_fence, segments, upload_links, uploads_at,
                         suggestion_diff, when_of)
 from lib.cli import iid_option  # noqa: E402
-from lib.gitlab import (after_posting, api, api_post, approve, context, current_user, die, file_at, mr_base,  # noqa: E402
+from lib.gitlab import (after_posting, api, api_post, approve, context, current_user, die, file_at, local_slug, mr_base,  # noqa: E402
                         remember_user, mr_head, mr_object, mr_status, mr_view, posted_but, versions, web_base)
 from lib.mr_common import (DEFAULT_LANG, LANG_GIVEAWAYS, MR_LEVEL, first_name, instant, people,  # noqa: E402
                            hold, load, mr_json, mr_news, topic_handles, loc_md, num, plain_text, reads_as,
@@ -3028,7 +3028,13 @@ def state_json(state):
             "own_review": state.get("own_review"), "proposals": proposals,
             "own_threads": own, "thread": thread,
             "in_round": bool(state.get("in_round")),
-            "inbox": inbox_json(state, topics), "judge": judge_list(state)}
+            "inbox": inbox_json(state, topics), "judge": judge_list(state),
+            # The diff viewer window, for its button on the card of the topic it shows.
+            # Asked only once this session has opened its window for the MR: before that there
+            # is nothing in it, and every state read would pay for the viewer's answer.
+            "hunk": viewer_window_state(state.get("slug") or "", state.get("iid"))
+            if viewer_ever_shown(state.get("iid")) and hunk.installed() and hunk.in_tmux()
+            else None}
 
 
 def diff_position(ctx, iid, path, line):
@@ -3833,6 +3839,7 @@ def mark_shown(sid, iid, tid, args, text):
     """Record on the window that it now shows `args` for topic `tid`, holding the diff
     `text`. The same loaded again keeps the record of which notes were printed and
     answered."""
+    hunk.mark_open(viewer_record_dir(), f"mr{iid}")
     prev = viewer_shows(sid)
     shows = {"iid": iid, "topic": tid, "load": list(args), "digest": _digest([text])}
     if _same_load(prev, args, text):
@@ -3909,6 +3916,45 @@ def viewer_notes(ctx, iid):
         _set_shows(sid, {**shows, "printed": printed})
     hunk.forget_notes(kept_path)
     hunk.forget_viewer_files([p for p, _notes in closed])
+    if not sid:
+        # No window, and every note it left handed over: nothing more can come from it until
+        # the next window opens (`mark_shown` records that), so the state asks it nothing.
+        hunk.mark_shut(viewer_record_dir(), f"mr{iid}")
+
+
+def viewer_record_dir():
+    """Where this session's record of having opened its viewer window for an MR is kept
+    (`hunk.mark_open`, by `mark_shown`): until then the state asks the viewer nothing."""
+    return os.path.join(STATE_ROOT, "hunk-window")
+
+
+def viewer_ever_shown(iid):
+    path = hunk.session_file(viewer_record_dir(), f"mr{iid}")
+    return bool(path) and os.path.exists(path)
+
+
+def viewer_window_state(slug, iid):
+    """This session's diff viewer window for MR `iid`, as rework-mr's card reads its own:
+    whether it is open, the topic it shows, and how many of the user's notes wait to be read
+    (None where the viewer could not be asked) — in it and not printed yet, kept from a
+    diff it moved on from, or left in a window the user closed. Only reads: `notes` is what
+    hands them over."""
+    sid = viewer_window()
+    shows = viewer_shows(sid) if sid else {}
+    if sid and shows.get("iid") not in (None, iid):
+        sid, shows = None, {}             # it shows another MR's review
+    live = hunk.user_notes(sid) if sid else []
+    printed = set(shows.get("printed") or [])
+    waiting = {n[4] for n in live or [] if n[4] not in printed}
+    seen = {n[4] for n in live or []}
+    path = state_file(STATE_ROOT, slug, iid, "viewer-notes.json", False)
+    waiting |= {n.get("id") for n in _kept_notes(path) if n.get("id") not in seen}
+    owner = hunk.owner_id()
+    if hunk.installed() and owner:
+        waiting |= {n[4] for _p, notes in hunk.closed_viewer_notes(None, f"{owner}{hunk.VIEW_TAG}")
+                    for n in notes if n[4] not in seen}
+    return {"open": bool(sid), "topic": shows.get("topic"),
+            "notes": None if live is None else len(waiting)}
 
 
 def reply_note(number, text):
@@ -5042,6 +5088,9 @@ def main():
     pt.add_argument("text", help="what to say there")
     pt.add_argument("--old", action="store_true", help="a removed line, by its old number")
     pt.add_argument("--iid", type=int)
+    sub.add_parser("hunk-window", help="whether your diff viewer window is open, the topic it "
+                   "shows and how many of the user's notes wait to be read, as JSON; reads "
+                   "only, and nothing but the viewer")
     sub.add_parser("notes", help="the user said done: their notes in your viewer window not "
                    "yet answered, numbered for `reply`, and those from diffs it has moved on "
                    "from, to answer in the chat").add_argument("--iid", type=int)
@@ -5218,6 +5267,12 @@ def main():
         ctx = context()
         for line in prune_worktrees(ctx, skip_iid=args.iid):
             print(line)
+        return
+
+    if cmd == "hunk-window":              # offline, and cheap: the mod asks every few seconds
+        if args.iid is None:
+            die("hunk-window needs --iid")
+        print(json.dumps(viewer_window_state(local_slug(), args.iid)))
         return
 
     ctx, iid, path, state = resolve_state(args)

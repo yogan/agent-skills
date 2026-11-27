@@ -152,7 +152,8 @@ export type ReviewState = {
   url?: string | null       // the MR on GitLab
   // rework-mr, a fix waiting for its push: the diff viewer's window for it, and how many
   // notes the user left there (null where the viewer could not be asked).
-  hunk?: { open: boolean; notes: number | null } | null
+  // The diff viewer window: rework-mr's for the fix shown, review-mr's for `topic`.
+  hunk?: { open: boolean; notes: number | null; topic?: string | null } | null
   // review-mr: the current topic's draft, while it is not posted yet: the sidebar shows it
   // under the lines it will be posted on.
   draft_text?: string | null

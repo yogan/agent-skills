@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { ReviewCard, ReviewHost, ReviewOutcome, ReviewJudging, ReviewNote, ReviewNotice, ReviewPlaced, ReviewSession, ReviewState } from '../types'
 import {
-  argsFor, boxLookOf, buttonsFor, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, untilOf, waitingLine, waitingOf,
+  argsFor, boxLookOf, buttonsFor, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, untilOf, waitingLine, waitingOf,
   type BandButton, type InboxLine,
 } from './review.ts'
 import {
@@ -370,7 +370,65 @@ const setReview = async ($: EngineInterface, state: ReviewState, s?: ReviewSessi
   if (isOpenGone && s && next) await pickOwn($, s, next, true)
 }
 
+// The viewer's check (`HUNK_PROBE_MS`): the card's viewer button follows the window. Never
+// beside a turn, a press or a move, which read the notes themselves (`hunk-notes`, `notes`);
+// writes the state only where the answer changed, so nothing is drawn again for nothing.
+//
+// Only while the window is open: a closed one takes no new note, and reading its notes reads
+// the state again anyway. A window left open with nothing happening is asked less often
+// (`HUNK_IDLE_EVERY` periods), as soon as nothing changed for `HUNK_IDLE_MS`; any change,
+// from this check or another state read, makes it frequent again.
+let isProbing = false
+let probeSeen = ''
+let probeChangedAt = 0
+let probePeriods = 0
+const probeHunk = async ($: EngineInterface) => {
+  if (isProbing || isMoving || isPressing) return
+  const { s, r } = await known($)
+  const h = r?.hunk
+  if (!s || !h?.open) return
+  if ((await read($, working)) || (await read($, busy)) || (await read($, cleanedUp))) return
+  const now = await $.clock.now()
+  const seen = JSON.stringify(h)
+  if (seen !== probeSeen) { probeSeen = seen; probeChangedAt = now; probePeriods = 0 }
+  probePeriods += 1
+  if (now - probeChangedAt > HUNK_IDLE_MS && probePeriods % HUNK_IDLE_EVERY !== 0) return
+  isProbing = true
+  try {
+    const out = await runScript($, s, ['hunk-window'], undefined, 8_000)
+    if (out.exitCode !== 0) return
+    const got = JSON.parse(out.stdout) as { open?: unknown; notes?: unknown; topic?: unknown }
+    const next = {
+      open: got.open === true,
+      notes: typeof got.notes === 'number' ? got.notes : null,
+      ...('topic' in got ? { topic: typeof got.topic === 'string' ? got.topic : null } : {}),
+    }
+    const now = await read($, review)
+    if (!now?.hunk || (await read($, working)) || (await read($, busy))) return
+    const merged = { ...now.hunk, ...next }
+    if (merged.open === now.hunk.open && merged.notes === now.hunk.notes && merged.topic === now.hunk.topic) return
+    await update($, review, prev => (prev?.hunk ? { ...prev, hunk: { ...prev.hunk, ...next } } : prev))
+  } catch {
+    // the next period asks again
+  } finally {
+    isProbing = false
+  }
+}
+
+// One update check at a time: one that outlasts its period would otherwise ask GitLab again
+// beside it.
+let isChecking = false
 const check = async ($: EngineInterface) => {
+  if (isChecking) return
+  isChecking = true
+  try {
+    await checkOnce($)
+  } finally {
+    isChecking = false
+  }
+}
+
+const checkOnce = async ($: EngineInterface) => {
   try {
     await flushSeen($)
     await flushRevealed($)
@@ -379,11 +437,9 @@ const check = async ($: EngineInterface) => {
     // one would only queue behind it (the scripts take turns on the state file) and draw an
     // answer older than the press. The next period checks.
     if (!s || !r || (await read($, working)) || (await read($, busy)) || (await read($, cleanedUp))) return
-    // A fix waiting for its push: the person may open the diff viewer and write notes there
-    // at any time, which make reading them the recommended press, so the state is read
-    // again (locally; GitLab is not asked). Not only once the viewer is known to be open:
-    // that is learnt from this same read, so the notes showed up only after another press.
-    if (r.hunk) await refresh($, s)
+    // A rework fix waiting for its push: its card (the checks, the viewer) is read again
+    // locally, GitLab not asked. The viewer's own button follows faster (`probeHunk`).
+    if (r.skill === 'rework-mr' && r.hunk) await refresh($, s)
     // A merged or closed MR has nothing more to say: GitLab is not asked again.
     if (r.mr?.state === 'merged' || r.mr?.state === 'closed') return
     const n = (await read($, ticks)) + 1
@@ -2236,6 +2292,7 @@ export const register: Register = on => {
     const tick = Number(await $.env.get('REVIEW_UI_TICK_MS'))
     if (tick > 0) tickMs = tick
     $.clock.every(tickMs, () => { void check($) })
+    $.clock.every(HUNK_PROBE_MS, () => { void probeHunk($) })
     await $.tool.register({
       name: SHOW_TOPIC,
       // The argument is spelled out here too: Claude Code may list the tool by name alone
