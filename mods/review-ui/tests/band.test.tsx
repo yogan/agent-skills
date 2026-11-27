@@ -3608,7 +3608,7 @@ test('rework-mr: once the person left notes in the diff viewer, reading them com
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 2 } })])
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Ack and push', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
   expect(w.prompts[0]).toMatch(/hunk-notes.*Pushing is my press/)
@@ -3626,7 +3626,7 @@ test('rework-mr: notes left in a diff viewer closed since are still read first',
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: false, notes: 1 } })])
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Ack and push', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
   await ui.unmount()
 })
 
@@ -3647,7 +3647,7 @@ test('rework-mr: while a fix waits for its push, each update check reads the sta
   states[0] = fixed({ open: true, notes: 1 })          // the person opened the viewer and wrote
   await tick()
   const after = await mountStep($, 'terminal')
-  expect(await labels(after)).toEqual(['Read hunk notes (1)', 'Ack and push', 'Show sidebar'])
+  expect(await labels(after)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
   await after.unmount()
 })
 
@@ -3669,7 +3669,7 @@ test('rework-mr: the diff viewer is asked on its own every few seconds, and the 
   expect(ran).toEqual(['hunk-window'])
   expect(w.prompts).toEqual([])
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Ack and push', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
   await ui.unmount()
 })
 
@@ -3710,6 +3710,38 @@ test('rework-mr: a diff viewer left open with nothing changing is asked less oft
   const after = asked()
   await period()
   expect(asked()).toBe(after + 1)                       // changed: every period again
+})
+
+// The push refuses while notes wait (threads.py's `push`): the card offers none until they are
+// read, and offers it again as soon as they are.
+test('rework-mr: no push is offered while notes wait, and it comes back once they are read', async ($, on) => {
+  const fixed = (hunk: object) => reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk })
+  const states = [fixed({ open: false, notes: 2 })]
+  const w = world(on, states)
+  await openRework($, w, reworkView('t1'))
+  const before = await mountStep($, 'terminal')
+  expect(await labels(before)).toEqual(['Read hunk notes (2)', 'Show sidebar'])
+  await before.press({ key: 'hunk-notes' })
+  await before.unmount()
+  expect(w.prompts[0]).toMatch(/hunk-notes.*block exactly as the script prints it/)
+  states[0] = fixed({ open: false, notes: 0 })        // read: the model's call reads the state again
+  await openRework($, w, reworkView('t1'))
+  const after = await mountStep($, 'terminal')
+  expect(await labels(after)).toEqual(['Ack and push', 'Review in hunk', 'Show sidebar'])
+  await after.unmount()
+})
+
+test("rework-mr: notes on a pushed fix's view window are read first, at its reply step too", async ($, on) => {
+  const t2 = reworkTopic('t2', 'reply', { pushed: true, fix_kept: true })
+  const w = world(on, [reworkState('t2', [t2], { hunk: { open: true, notes: 2 } })])
+  await openRework($, w, reworkView('t2'))
+  const ui = await mountStep($, 'terminal')
+  const got = await labels(ui)
+  expect(got[0]).toBe('Read hunk notes (2)')
+  expect(got).toContain('“Fixed” + resolve')
+  await ui.press({ key: 'hunk-notes' })
+  await ui.unmount()
+  expect(w.prompts[0]).toMatch(/hunk-notes.*answer them in the chat/i)
 })
 
 test('rework-mr: a fix that differs from the plan agreed is reviewed in hunk first', async ($, on) => {

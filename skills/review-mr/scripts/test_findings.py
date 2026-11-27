@@ -48,6 +48,11 @@ def setUpModule():
         setattr(owner, name, fake)
 
 
+def shown(out):
+    """What the user sees of a command's output: its lines, the paste gate's manifest left out."""
+    return out.split("<!-- paste-gate")[0].rstrip().splitlines()
+
+
 def gate_signature(key):
     """The marker strings the Stop hook looks for in a given gated command's output —
     read from the shipped spec so a render and its gate cannot drift apart silently.
@@ -5243,10 +5248,9 @@ class TestReadingNotes(ViewerCase):
         with w.patches():
             out, _, code = self.run_cli("notes")
         self.assertIsNone(code)
-        self.assertEqual(out.splitlines(), [
-            f"#1  {F.tref('t3')} src/basket.py:4", "    why a list here?",
-            f"written on {F.tref('t2')}, src/cart.py:9 (removed line): no longer in the "
-            "window, answer in the chat", "    this went?"])
+        self.assertEqual(shown(out), [
+            f"{F.note_view.ICON} #1 `src/basket.py:4` · {F.tref('t3')}", "", "> why a list here?", "",
+            f"{F.note_view.ICON} `src/cart.py:9` (removed line) · {F.tref('t2')}", "", "> this went?"])
         self.assertFalse(os.path.exists(kept))
         self.assertEqual(w.shows()["printed"], ["user:1"])
         self.assertEqual(len(w.notes), 1)               # stays until the topic is acked
@@ -5257,7 +5261,7 @@ class TestReadingNotes(ViewerCase):
                        shows=self.shows(printed=["user:2"], answered=["user:2"]))
         with w.patches():
             out, _, _ = self.run_cli("notes")
-        self.assertEqual(out.splitlines(), [f"#2  {F.tref('t2')} src/basket.py:4", "    first"])
+        self.assertEqual(shown(out), [f"{F.note_view.ICON} #2 `src/basket.py:4` · {F.tref('t2')}", "", "> first"])
 
     def test_a_viewer_that_does_not_answer_forgets_nothing(self):
         kept = F.kept_notes_path(self.CTX, 1)
@@ -5276,7 +5280,7 @@ class TestReadingNotes(ViewerCase):
         with patch.object(F, "viewer_window", lambda: None):
             out, _, code = self.run_cli("notes")
         self.assertIsNone(code)
-        self.assertIn("no longer in the window", out)
+        self.assertIn("> x", out)
 
     def test_the_state_asks_the_viewer_nothing_until_a_window_was_shown(self):
         """Every state read would otherwise pay for the viewer's answer, in a session that
@@ -5324,6 +5328,55 @@ class TestReadingNotes(ViewerCase):
         self.assertEqual(len(w.notes), 2)
         self.assertTrue(os.path.exists(F.kept_notes_path(self.CTX, 1)))
 
+    def test_a_note_is_shown_on_the_code_the_window_showed(self):
+        """Read from the commit range the window holds, the note's side's end of it: the
+        line number belongs to that version."""
+        asked = []
+        w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
+                       shows=self.shows(topic="t3", load=["diff", "aaa..bbb", "--", "src/basket.py"]))
+        with w.patches(), patch.object(F, "shown_source", lambda ctx, iid, load, side, path:
+                                       asked.append((load[1], side, path)) or "a\nb\nc\nitems = []\n"):
+            out, _, _ = self.run_cli("notes")
+        self.assertIn("► 4 | items = []", "\n".join(shown(out)))
+        self.assertEqual(asked, [("aaa..bbb", "new", "src/basket.py")])
+
+    def test_the_code_is_read_from_the_end_of_the_range_on_the_notes_side(self):
+        with tempfile.TemporaryDirectory() as wt:
+            def git(*a):
+                return subprocess.run(["git", "-C", wt, *a], check=True, capture_output=True,
+                                      text=True).stdout.strip()
+            git("init", "-q")
+            git("config", "user.email", "t@example.com")
+            git("config", "user.name", "t")
+            for text in ("old\n", "new\n"):
+                with open(os.path.join(wt, "f.py"), "w") as fh:
+                    fh.write(text)
+                git("add", ".")
+                git("commit", "-qm", text.strip())
+            load = ["diff", f"{git('rev-parse', 'HEAD~1')}..{git('rev-parse', 'HEAD')}"]
+            with patch.object(F, "get_worktree", lambda slug, iid: wt):
+                self.assertEqual(F.shown_source(self.CTX, 1, load, "new", "f.py"), "new\n")
+                self.assertEqual(F.shown_source(self.CTX, 1, load, "old", "f.py"), "old\n")
+                self.assertIsNone(F.shown_source(self.CTX, 1, ["patch", "/x.patch"], "new", "f.py"))
+
+    def test_a_closed_windows_notes_are_shown_on_what_it_showed_last(self):
+        with patch.object(F.hunk, "owner_id", lambda: "me"):
+            # As `mark_shown` leaves it: what the window showed last.
+            record = F.hunk.session_file(F.viewer_record_dir(), "mr1")
+            with open(record, "w") as fh:
+                json.dump({"topic": "t3", "load": ["diff", "aaa..bbb"]}, fh)
+            closed = [("/k/7.json", [("src/a.py", "old", 2, "why?", "user:5")])]
+            asked = []
+            with patch.object(F, "viewer_window", lambda: None), \
+                    patch.object(F.hunk, "installed", lambda: True), \
+                    patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: closed), \
+                    patch.object(F.hunk, "forget_viewer_files", lambda paths: None), \
+                    patch.object(F, "shown_source", lambda ctx, iid, load, side, path:
+                                 asked.append((load, side)) or "q\nr\n"):
+                out, _, _ = self.run_cli("notes")
+        self.assertEqual(asked, [(["diff", "aaa..bbb"], "old")])
+        self.assertIn("► 2 | r", "\n".join(shown(out)))
+
     def test_a_window_the_user_closed_hands_its_notes_to_the_chat_once(self):
         """Closing it is the user saying they have seen enough of that diff: their notes are
         answered in the chat, and a window opened later holds none of them."""
@@ -5337,8 +5390,8 @@ class TestReadingNotes(ViewerCase):
                 patch.object(F.hunk, "forget_viewer_files", forgotten.extend):
             out, _, code = self.run_cli("notes")
         self.assertIsNone(code)
-        self.assertEqual(out.splitlines(), [
-            "written in a window you closed, src/a.py:3: answer in the chat", "    why?"])
+        self.assertEqual(shown(out), [
+            f"{F.note_view.ICON} `src/a.py:3`", "", "> why?"])
         self.assertEqual(asked, [(None, f"me{F.hunk.VIEW_TAG}")])
         self.assertEqual(forgotten, ["/k/7.json"])
 

@@ -624,6 +624,40 @@ class TestForbidden(HookCase):
         ])
 
 
+# A note the user left in the diff viewer, as lib/note_view.py renders it: the note's icon, its
+# place, the code it sits on, the note quoted.
+NOTE = "\U000F11D7 `src/a.py:3`\n\n```python\n  2 | b = 1\n► 3 | items = []\n```\n\n> why a list here?"
+NOTE_CRITICAL = ["\U000F11D7 `src/a.py:3`", "2 | b = 1", "► 3 | items = []", "> why a list here?"]
+
+
+class TestNotesShown(HookCase):
+    """An answer to the user's viewer notes shows each note first: where it is, the code it
+    sits on, and the note itself, quoted."""
+
+    def test_an_answer_without_the_note_blocks(self):
+        for cmd in ("python3 $SD/threads.py hunk-notes", "python3 $SD/findings.py notes --iid 2"):
+            with self.subTest(cmd):
+                self.assertBlocked([
+                    user_prompt(), bash_call("u1", cmd),
+                    tool_result("u1", with_manifest(NOTE, NOTE_CRITICAL)),
+                    assistant_text("A list keeps the order the items came in."),
+                ], contains="note block")
+
+    def test_an_answer_under_the_note_allows(self):
+        self.assertAllowed([
+            user_prompt(), bash_call("u1", "python3 $SD/threads.py hunk-notes"),
+            tool_result("u1", with_manifest(NOTE, NOTE_CRITICAL)),
+            assistant_text(NOTE + "\n\nA list keeps the order the items came in."),
+        ])
+
+    def test_no_notes_is_never_gated(self):
+        self.assertAllowed([
+            user_prompt(), bash_call("u1", "python3 $SD/threads.py hunk-notes"),
+            tool_result("u1", ""),
+            assistant_text("No notes: pushing."),
+        ])
+
+
 class TestRequired(HookCase):
     def test_ack_with_pasted_diff_view_allows(self):
         self.assertAllowed([
@@ -795,12 +829,13 @@ class TestShippedSpecs(unittest.TestCase):
         review, rework = specs
         self.assertEqual([g["key"] for g in review["gates"]],
                          ["review-mr:resume", "review-mr:present", "review-mr:todo",
-                          "review-mr:quote", "review-mr:updates", "review-mr:diff"])
+                          "review-mr:quote", "review-mr:updates", "review-mr:diff",
+                          "review-mr:notes"])
         self.assertEqual(len(review["forbidden"]), 4)
         self.assertEqual([g["key"] for g in rework["gates"]],
                          ["rework-mr:present", "rework-mr:todo", "rework-mr:quote",
                           "rework-mr:diff-view", "rework-mr:reply-view",
-                          "rework-mr:change-preview"])
+                          "rework-mr:change-preview", "rework-mr:hunk-notes"])
         self.assertEqual(len(rework["required"]), 1)
         self.assertEqual(len(rework["forbidden"]), 3)
 

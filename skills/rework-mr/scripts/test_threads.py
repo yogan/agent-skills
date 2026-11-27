@@ -47,7 +47,8 @@ def setUpModule():
     unittest.addModuleCleanup(folder.cleanup)
     for owner, name, fake in ((T.hunk, "keep_dir", lambda: None),
                               (T.hunk, "_run", lambda *a, **k: (1, "")),
-                              (T, "WINDOW_DIR", folder.name)):
+                              (T, "WINDOW_DIR", folder.name),
+                              (T, "VIEW_DIR", os.path.join(folder.name, "view"))):
         unittest.addModuleCleanup(setattr, owner, name, getattr(owner, name))
         setattr(owner, name, fake)
 
@@ -520,25 +521,27 @@ class TestHunkNoteHandover(unittest.TestCase):
     there" as permission, so the case worth testing is the one where nothing came back
     because nothing could be ASKED."""
 
-    def test_a_note_is_reported_with_its_file_and_line(self):
-        self.assertEqual(
-            T.hunk_note_lines([("a.py", "new", 42, "why not keep the map?", "n1")]),
-            ["a.py:42: why not keep the map?"],
-        )
+    def test_a_note_is_reported_with_the_code_it_is_on_and_quoted(self):
+        """The chat shows the note above the answer: where it is, the code, the note."""
+        with mock.patch.object(T, "_repo_file", return_value="a\nb\nkeep = {}\nc\n"):
+            md = T.hunk_note_blocks([("a.py", "new", 3, "why not keep the map?", "n1")])
+        self.assertEqual(md.splitlines()[0], f"{T.note_view.ICON} `a.py:3`")
+        self.assertIn("► 3 | keep = {}", md)
+        self.assertTrue(md.endswith("> why not keep the map?"))
 
-    def test_a_note_on_a_removed_line_says_so(self):
+    def test_a_note_on_a_removed_line_says_so_and_shows_the_line_as_it_was(self):
         """Without it the number reads as a line in the file the model is about to edit,
         where the deletion has since put something unrelated."""
-        self.assertEqual(
-            T.hunk_note_lines([("b.py", "old", 7, "why drop this?", "n2")]),
-            ["b.py:7 (on a removed line): why drop this?"],
-        )
+        seen = []
+        with mock.patch.object(T, "_git", lambda *a: seen.append(a) or "x\nold = 1\n"):
+            md = T.hunk_note_blocks([("b.py", "old", 2, "why drop this?", "n2")])
+        self.assertEqual(md.splitlines()[0], f"{T.note_view.ICON} `b.py:2` (removed line)")
+        self.assertIn("► 2 | old = 1", md)
+        self.assertEqual(seen, [("show", "HEAD:b.py")])
 
-    def test_an_mr_level_note_has_no_line_to_print(self):
-        self.assertEqual(
-            T.hunk_note_lines([("c.py", "new", None, "general point", "n3")]),
-            ["c.py: general point"],
-        )
+    def test_an_mr_level_note_has_no_line_nor_code(self):
+        md = T.hunk_note_blocks([("c.py", "new", None, "general point", "n3")])
+        self.assertEqual(md.splitlines(), [f"{T.note_view.ICON} `c.py`", "", "> general point"])
 
     def test_a_clean_window_closes(self):
         self.assertEqual(T.hunk_close_decision([]), (None, True))
@@ -3852,12 +3855,40 @@ class TestPushFix(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes"]), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             T.main()
-        self.assertIn("before its window was closed", out.getvalue())
-        self.assertIn("a.py:3: this is wrong", out.getvalue())
+        self.assertIn("`a.py:3`", out.getvalue())
+        self.assertIn("> this is wrong", out.getvalue())
         drop.assert_not_called()                                           # no viewer to drop from
         self.assertEqual(T.hunk_window(), {"open": False, "notes": 0})     # handed over: spent
         self.push()
         self.checks.commit_fixup.assert_called_once()
+
+    def test_notes_in_the_view_window_of_a_pushed_fix_count_and_are_read_on_its_code(self):
+        """Notes on a pushed fix are questions too: the card counts them, `hunk-notes` shows
+        them on the commit their side is, takes them out of the window, and once that window
+        is closed nothing asks it again until the next opens."""
+        mock.patch.object(T.hunk, "installed", return_value=True).start()
+        mock.patch.object(T.hunk, "owner_id", return_value="me").start()
+        mock.patch.object(T.hunk, "find_session", return_value=None).start()          # no fix window
+        view = mock.patch.object(T.hunk, "find_view", return_value=("v1", "/repo")).start()
+        mock.patch.object(T.hunk, "user_notes", return_value=[("q.ts", "new", 2, "why a string?", "u1")]).start()
+        mock.patch.object(T, "_git", return_value="/repo\n").start()
+        self.assertEqual(T.hunk_window(), {"open": False, "notes": 0})                # none opened
+        T.remember_view("/repo", "t2", ["diff", "aaa..bbb"])
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1})
+        drop = mock.patch.object(T.hunk, "drop_note").start()
+        source = mock.patch.object(T.note_view, "range_source", return_value="a\nkey = 'x'\n").start()
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes"]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            T.main()
+        self.assertIn("► 2 | key = 'x'", out.getvalue())
+        self.assertIn("> why a string?", out.getvalue())
+        source.assert_called_with("/repo", ["diff", "aaa..bbb"], "new", "q.ts")
+        drop.assert_called_once_with("v1", "u1")
+        view.return_value = None                                                       # closed since
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes"]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            T.main()
+        self.assertIsNone(T.shown_view("/repo"))                                       # stops asking
 
     def test_the_window_alone_is_read_without_the_state_and_takes_no_note_out(self):
         """`hunk-window` is what the mod asks every few seconds: the state, GitLab and the
@@ -3899,8 +3930,10 @@ class TestPushFix(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes"]), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             T.main()
-        self.assertEqual(out.getvalue().count("this is wrong"), 1)
-        self.assertIn("b.py:5 (on a removed line): and this", out.getvalue())
+        # Once in what the user sees: the manifest after it names it again for the paste gate.
+        self.assertEqual(out.getvalue().split("<!-- paste-gate")[0].count("this is wrong"), 1)
+        self.assertIn("`b.py:5` (removed line)", out.getvalue())
+        self.assertIn("> and this", out.getvalue())
         forget.assert_called_once_with(["/k/1-1.json"])
         # A note still in the open viewer is its, not also a closed one's.
         session.return_value = "sid"

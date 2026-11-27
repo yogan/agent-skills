@@ -65,6 +65,14 @@
       "cmd": "change-preview\\.sh\\b|threads\\.py\\s+change-view\\b",
       "signature": ["**Change (", "```"],
       "reason": "You ran `change-view` / `change-preview.sh` to illustrate a trivial topic's fix but your message did not include its output. Re-send your message with the FULL change-preview block pasted verbatim — the fenced illustration and the final 'Agreed?' — not a description of the change."
+    },
+    {
+      "key": "hunk-notes",
+      "note": ["The signature is the note icon every note's block opens with (lib/note_view.py):",
+               "no output at all is the common answer, and is never gated."],
+      "cmd": "threads\\.py\\s+hunk-notes\\b",
+      "signature": ["\udb84\uddd7"],
+      "reason": "You ran `threads.py hunk-notes` and it printed the user's notes, but your message did not show them. Re-send your message showing each note block verbatim before your answer to it: the `path:line` heading, the fenced code with the noted line marked, and the user's note as the blockquote. Answer under each one; never paraphrase the note or leave its code out."
     }
   ],
   "forbidden": [

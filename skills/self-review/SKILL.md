@@ -58,7 +58,8 @@ State the plan in one line, then start.
      each fix there instead of showing it. Open the window again only when they ask to see
      the diff; it then holds none of the diff notes already answered.
 3. **Answer, every diff note.** Discuss in chat, one at a time where they need it: answer
-   the question, or recommend the fix. Then put the gist in the window under the note, so
+   the question, or recommend the fix. `sr notes` prints each as a block (where it is, the
+   code it sits on, the author's words quoted): paste it verbatim, then your answer under it. Then put the gist in the window under the note, so
    it reads as answered where they wrote it: `sr reply <number> '<one or two sentences>'`,
    with the number `sr notes` printed. Make no edit until the author has agreed to that
    fix. A diff note is done when it is answered and any fix in it is agreed or declined.

@@ -115,7 +115,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from lib import code_view, critical_manifest, diffsize, fix_refs, focus, hunk, judge, posted, press, tab, ui  # noqa: E402
+from lib import code_view, critical_manifest, diffsize, fix_refs, focus, hunk, judge, note_view, posted, press, tab, ui  # noqa: E402
 from lib.fences import (LINK_ICON, SUGGESTION_INFO, YOU, block_lang, fence, suggestion_reach, suggestion_repeat,  # noqa: E402
                         card_text_args, diff_info, gitlab_note_body, lang_for, note_md, quoted_fence, segments, upload_links, uploads_at,
                         suggestion_diff, when_of)
@@ -3817,21 +3817,21 @@ def clear_notes_before_load(ctx, iid, args, text):
     printed = set(shows.get("printed") or [])
     unread = [n for n in got if n[4] not in printed]
     if unread:
-        keep_viewer_notes(ctx, shows.get("iid") or iid, shows.get("topic"), unread)
+        keep_viewer_notes(ctx, shows.get("iid") or iid, shows.get("topic"), unread, shows.get("load"))
     if not hunk.clear_all_notes(sid):
         raise NotesNotCleared("the notes in the diff viewer could not be cleared, so it was left "
                          "holding what it had")
 
 
-def keep_viewer_notes(ctx, iid, topic, notes):
-    """Add the user's `notes` (`hunk.user_notes`' shape), written on `topic`, to the kept
-    copy; a note kept already is not kept twice."""
+def keep_viewer_notes(ctx, iid, topic, notes, load=None):
+    """Add the user's `notes` (`hunk.user_notes`' shape), written on `topic` with the window
+    holding `load`, to the kept copy; a note kept already is not kept twice."""
     path = kept_notes_path(ctx, iid)
     hold(path)
     data = _kept_notes(path)
     have = {n.get("id") for n in data}
-    data += [{"topic": topic, "file": f, "side": side, "line": line, "text": text, "id": nid}
-             for f, side, line, text, nid in notes if nid not in have]
+    data += [{"topic": topic, "file": f, "side": side, "line": line, "text": text, "id": nid,
+              "load": load} for f, side, line, text, nid in notes if nid not in have]
     _save(path, data)
 
 
@@ -3840,6 +3840,12 @@ def mark_shown(sid, iid, tid, args, text):
     `text`. The same loaded again keeps the record of which notes were printed and
     answered."""
     hunk.mark_open(viewer_record_dir(), f"mr{iid}")
+    # What it shows, beside the window's own mark: once the user closed it, its notes are
+    # still shown on the code they were written on.
+    record = hunk.session_file(viewer_record_dir(), f"mr{iid}")
+    if record:
+        with open(record, "w", encoding="utf-8") as fh:
+            json.dump({"topic": tid, "load": list(args)}, fh)
     prev = viewer_shows(sid)
     shows = {"iid": iid, "topic": tid, "load": list(args), "digest": _digest([text])}
     if _same_load(prev, args, text):
@@ -3864,6 +3870,25 @@ def point_out(iid, tid, path, line, text, side):
 
 def _where(file, side, line):
     return f"{file}:{line}" + (" (removed line)" if side == "old" else "")
+
+
+def shown_source(ctx, iid, load, side, path):
+    """The text of `path` on `side` as the viewer showed it with `load` (a commit range of
+    the review's worktree, `fix_refs.view_args`), or None where that cannot be told: a
+    patch, or a commit no longer in the worktree."""
+    wt = get_worktree(ctx["slug"], iid)
+    return note_view.range_source(wt, load, side, path) if wt and os.path.isdir(wt) else None
+
+
+def last_shown(iid):
+    """{topic, load} the session's viewer window showed last for MR `iid` (`mark_shown`)."""
+    path = hunk.session_file(viewer_record_dir(), f"mr{iid}")
+    try:
+        with open(path or "", encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def viewer_notes(ctx, iid):
@@ -3894,24 +3919,30 @@ def viewer_notes(ctx, iid):
     # A number, once given, stays the note's for as long as the window shows this diff.
     printed += [n[4] for n in live if n[4] and n[4] not in printed]
     topic = tref(shows["topic"]) if shows.get("topic") else "?"
-    lines = []
+    # Each note on the code it was written on, quoted (lib/note_view.py): the chat shows it
+    # above the answer.
+    def block(f, side, line, text, load, **how):
+        return note_view.note_md(f, side, line, text, shown_source(ctx, iid, load, side, f), **how)
+    blocks = []
     for f, side, line, text, nid in live:
         if nid not in answered:
-            lines += [f"#{printed.index(nid) + 1}  {topic} {_where(f, side, line)}",
-                      f"    {text}"]
+            blocks.append(block(f, side, line, text, shows.get("load"),
+                                number=printed.index(nid) + 1, label=topic))
     seen = {n[4] for n in live}
     for n in kept:
         if n.get("id") not in seen:
-            on = tref(n["topic"]) if n.get("topic") else "an earlier diff"
-            lines += [f"written on {on}, {_where(n.get('file'), n.get('side'), n.get('line'))}"
-                      ": no longer in the window, answer in the chat", f"    {n.get('text')}"]
+            on = tref(n["topic"]) if n.get("topic") else ""
+            blocks.append(block(n.get("file"), n.get("side"), n.get("line"), n.get("text"),
+                                n.get("load"), label=on))
+    last = last_shown(iid)
     for _path, notes in closed:
         for f, side, line, text, nid in notes:
             if nid not in seen:
                 seen.add(nid)
-                lines += [f"written in a window you closed, {_where(f, side, line)}: answer "
-                          "in the chat", f"    {text}"]
-    print("\n".join(lines) if lines else "no notes of yours in the diff viewer")
+                blocks.append(block(f, side, line, text, last.get("load"),
+                                    label=tref(last["topic"]) if last.get("topic") else ""))
+    print(critical_manifest.with_manifest(note_view.notes_md(blocks)) if blocks
+          else "no notes of yours in the diff viewer")
     if sid and printed != list(shows.get("printed") or []):
         _set_shows(sid, {**shows, "printed": printed})
     hunk.forget_notes(kept_path)

@@ -510,7 +510,9 @@ Per topic:
 3. On ACK — **first, always, before anything else: `python3 $SD/threads.py hunk-notes`.**
    The user reviews the diff in the viewer window and may answer by leaving notes on the
    lines themselves instead of typing them at you. **Any output at all means do NOT push:**
-   answer each note, change what needs changing, and go back to step 2. No output is the
+   answer each note, change what needs changing, and go back to step 2. Each note prints as
+   a block (where it is, the code it sits on, the note quoted): paste it verbatim, then your
+   answer under it; the Stop hook holds a reply that leaves one out. No output is the
    common case and means go ahead. Run it whatever the user typed — "ack", "check the
    notes", anything — so there is nothing for them to remember.
    **Reading a note takes it out of the window** — it has now been asked and answered, and

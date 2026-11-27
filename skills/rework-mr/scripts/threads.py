@@ -70,7 +70,7 @@ _REPO_ROOT = os.path.dirname(
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from lib import change as change_of, checks, code_view, critical_manifest, diffsize, fix_refs, focus, hunk, judge, posted, press, tab, ui  # noqa: E402
+from lib import change as change_of, checks, code_view, critical_manifest, diffsize, fix_refs, focus, hunk, judge, note_view, posted, press, tab, ui  # noqa: E402
 from lib.ui import analysis_heading  # noqa: E402
 from lib.hunk import diff_stat  # noqa: E402
 from lib.cli import iid_option  # noqa: E402
@@ -151,6 +151,10 @@ STATE_ROOT = state_root("rework-mr")
 # Which working-diff windows this session opened (`hunk.mark_open`): one gone without the
 # agent closing it is the user's close, after which fixes are shown in the chat.
 WINDOW_DIR = os.path.join(STATE_ROOT, "hunk-window")
+# What this session's view window (a pushed fix, `hunk-show --pushed`) showed last, kept from
+# its opening until its notes are handed over with the window closed: the card's viewer
+# button and `hunk-notes` read it, and nothing asks the viewer before it or after.
+VIEW_DIR = os.path.join(STATE_ROOT, "hunk-view")
 # Single source for the three per-status lookups below — this diff previously
 # needed to touch three separate dicts (plus the `keep` sets in `_rows`) just to
 # add one status; keying off one table keeps that to one place.
@@ -1108,18 +1112,28 @@ def diff_view_block(tid, diff, plain=False, notes=(), state=None):
     return render_diff_pointer(tid, stat, f"tmux window {shown[1]}", dropped)
 
 
-def hunk_note_lines(notes):
-    """`hunk-notes`' report for what `hunk.user_notes` handed back.
+def view_note_blocks(root, load, notes):
+    """The view window's notes (a pushed fix, its range `load`) as `hunk_note_blocks` shows
+    the working diff's: on the code of the commit the note's side is."""
+    return note_view.notes_md([
+        note_view.note_md(path, side, line, text, note_view.range_source(root, load, side, path))
+        for path, side, line, text, _nid in notes])
 
-    The side is named only for a note on a REMOVED line, where it changes what the number
-    means: that line is gone from the file the model is about to edit, so the number alone
-    would send it to whatever the change left in its place.
+
+def hunk_note_blocks(notes):
+    """`hunk-notes`' report for what `hunk.user_notes` handed back: each note with the code
+    it sits on and the note quoted (lib/note_view.py), as the chat shows it above the answer.
+
+    The window holds the working diff: a note on its new side is on the working tree, one on
+    a REMOVED line on HEAD. The side is named for the removed line, where it changes what the
+    number means: that line is gone from the file the model is about to edit, so the number
+    alone would send it to whatever the change left in its place.
     """
-    out = []
+    blocks = []
     for path, side, line, text, _nid in notes:
-        where = f"{path}:{line}" if line else path
-        out.append(f"{where}{' (on a removed line)' if side == 'old' else ''}: {text}")
-    return out
+        source = _repo_file(path) if side == "new" else _git("show", f"HEAD:{path}")
+        blocks.append(note_view.note_md(path, side, line, text, source or None))
+    return note_view.notes_md(blocks)
 
 
 def hunk_close_decision(notes):
@@ -1945,14 +1959,52 @@ def viewer_notes(root):
     return sid, live, left, [path for path, _notes in closed]
 
 
+def remember_view(root, topic, load):
+    """The view window now shows `load` (a pushed fix's range) for `topic`."""
+    hunk.mark_open(VIEW_DIR, root)
+    path = hunk.session_file(VIEW_DIR, root)
+    if path:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"topic": topic, "load": load}, fh)
+
+
+def shown_view(root):
+    """{topic, load} the view window showed last, or None where this session opened none
+    for `root` since its notes were last handed over."""
+    path = hunk.session_file(VIEW_DIR, root)
+    try:
+        with open(path or "", encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return None
+
+
+def view_notes(root):
+    """The user's notes in this session's view window (a pushed fix): `(session, live,
+    closed)` — `live` those in it open (None where it could not be asked), `closed` the
+    [(path, notes)] a view window closed since left (`hunk.closed_viewer_notes`). Nothing is
+    asked before a view window was opened (`shown_view`)."""
+    owner = hunk.owner_id()
+    if shown_view(root) is None or not (owner and hunk.installed()):
+        return None, [], []
+    found = hunk.find_view(owner)
+    sid = found[0] if found else None
+    live = hunk.user_notes(sid) if sid else []
+    return sid, live, hunk.closed_viewer_notes(None, f"{owner}{hunk.VIEW_TAG}")
+
+
 def hunk_window():
-    """The diff viewer's window for the fix shown, where this session opened one: whether it
-    is open, and how many notes of the user's wait to be read (None where it could not be
-    asked), those of a viewer closed since among them. Asked while a fix waits for its push,
-    where the card offers to read the notes."""
+    """The diff viewer's windows, where this session opened them: whether one is open, and
+    how many notes of the user's wait to be read (None where it could not be asked), those
+    of a viewer closed since among them — the fix's working-diff window, and the view window
+    of a pushed fix. The card offers to read them."""
     root = (_git("rev-parse", "--show-toplevel") or "").strip()
     sid, live, left, _spent = viewer_notes(root)
-    return {"open": bool(sid), "notes": None if live is None else len(live) + len(left)}
+    vsid, vlive, vclosed = view_notes(root)
+    waiting = None if live is None or vlive is None else (
+        len(live) + len(left) + len(vlive) + sum(len(n) for _p, n in vclosed))
+    return {"open": bool(sid or vsid), "notes": waiting}
 
 
 def you_last(state, t):
@@ -2041,7 +2093,9 @@ def state_json(state):
             # What the current topic's card would say now: one drawn with another is stale.
             "face": card_face(state, t) if t else None,
             "thread_new": thread_new(state, t) if t else 0,
-            "hunk": hunk_window() if t and step_of(state, t) == "fixed" else None,
+            # Asked while a fix waits for its push, or once a pushed fix was opened in the
+            # view window: before that there is nothing in a window to read.
+            "hunk": hunk_window() if t and (step_of(state, t) == "fixed" or shown_view(root) is not None) else None,
             "round": round_order(state) if ui.drawn() else [],
             "pass": pass_now(state), "in_round": bool(state.get("in_round")),
             "mr": mr_json(state.get("mr_status")) and {**mr_json(state.get("mr_status")), "merge": state.get("merge")},
@@ -4113,22 +4167,34 @@ def main():
                 "NOT the same as there being none: do not push. Retry, and if it keeps "
                 "failing ask the user whether they left anything on the diff."
             )
-        if closed:
+        # The view window's too (a pushed fix): questions on it, answered in the chat.
+        vsid, vlive, vclosed = view_notes(root)
+        vlive = vlive or []
+        seen = {n[4] for n in vlive}
+        vclosed_notes = [n for _p, ns in vclosed for n in ns if n[4] not in seen]
+        shown = (shown_view(root) or {}).get("load")
+        blocks = ([hunk_note_blocks([*closed, *notes])] if closed or notes else []) + (
+            [view_note_blocks(root, shown, [*vclosed_notes, *vlive])] if vlive or vclosed_notes else [])
+        if blocks:
             # Written in a viewer the user closed before anything read it: as much a request
             # as one still on screen.
-            print("Left in the diff viewer before its window was closed:")
-        for line in hunk_note_lines([*closed, *notes]):
-            print(line)
+            print(critical_manifest.with_manifest(note_view.notes_md(blocks)))
         # Printed first, dropped second: the note is the user's only copy of the request
         # until this output reaches the model, and a delete that ran before the print
         # would lose it for good on any failure in between.
         for _p, _s, _ln, _t, nid in notes:
             hunk.drop_note(sid, nid)
+        for _p, _s, _ln, _t, nid in vlive:
+            hunk.drop_note(vsid, nid)
         if store := notes_store(root):
             hunk.forget_notes(store)
         # Only the closed viewers' files read above, all of whose notes were just printed;
         # never the open viewer's, which goes on recording the notes still to come.
-        hunk.forget_viewer_files(spent)
+        hunk.forget_viewer_files(spent + [p for p, _ns in vclosed])
+        if not vsid:
+            # No view window, its notes handed over: nothing more can come from it until the
+            # next opens (`remember_view`), so nothing asks it.
+            hunk.mark_shut(VIEW_DIR, root)
         return
 
     if cmd == "hunk-window":
@@ -4384,6 +4450,7 @@ def main():
         shown = fix_refs.show(root, ends, viewer_name(state, args.topic))
         if not shown:
             die(hunk.not_shown())
+        remember_view(root, args.topic, fix_refs.view_args(ends))
         hunk.focus_window(shown[0])
         print(f"the pushed fix for {tref(args.topic)} is in the diff viewer, window {shown[1]}")
     elif cmd == "hunk-show":

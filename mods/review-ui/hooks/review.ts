@@ -159,6 +159,10 @@ export const showFix: BandButton = { key: 'hunk-pushed', label: 'Show fix in hun
 // pushed holds it (its files are in the working tree). Its card has no ✕ then.
 export const isHeldTopic = (t: ReviewTopic | undefined): boolean => t?.step === 'fixed'
 
+// Said with every prompt that reads the person's viewer notes: each is shown as the script
+// prints it (lib/note_view.py), above its answer, so the Stop hook has nothing to send back.
+const SHOW_NOTES = 'Show each note\'s block exactly as the script prints it (its `path:line`, the code, my note quoted), with your answer right under it.'
+
 // Said with every prompt whose answer comes with a card: the person decides on the card, so
 // the answer comes first and the card last.
 const SAY_FIRST = 'Say your answer first, then show the card as the last thing in your reply.'
@@ -300,7 +304,7 @@ export const notesLabel = (n: number | null | undefined): string => (n ? `Read h
 // review-mr: the press that hands the person's viewer notes to the chat.
 const readNotes = (review: ReviewState): BandButton => ({
   key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
-  press: ask(`Read my notes in the diff viewer (\`notes --iid ${review.iid}\`) and answer each: in the chat, and with \`reply <number>\` under each one still in the window; a note from a window I closed is answered in the chat only.`),
+  press: ask(`Read my notes in the diff viewer (\`notes --iid ${review.iid}\`). ${SHOW_NOTES} Then put the gist under each numbered one in the window (\`reply <number>\`); one without a number is answered in the chat only.`),
 })
 
 // The step's own buttons; null where the step is not a topic's (the person's own review, a
@@ -572,6 +576,15 @@ const wayOnSettled = (review: ReviewState, topic: ReviewTopic, others: BandButto
   return [...others, ...(others.length === 0 ? way.map(b => ({ ...b, isPrimary: true as const })) : way)]
 }
 
+// rework-mr, at any step but a fix waiting for its push (which has its own): notes the person
+// wrote in the diff viewer, a pushed fix's, come first, the rest as they are.
+const reworkNotesFirst = (review: ReviewState, t: string, bs: BandButton[]): BandButton[] => {
+  if ((review.hunk?.notes ?? 0) <= 0) return bs
+  const read: BandButton = { key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
+    press: ask(`Read my notes in the diff viewer (\`hunk-notes\`). ${SHOW_NOTES} Answer them in the chat; I decide on ${t}'s card.`) }
+  return [read, ...bs.map(b => (b.isPrimary ? { ...b, isPrimary: undefined } : b))]
+}
+
 const reworkButtons = (review: ReviewState): BandButton[] => {
   const topic = currentTopic(review)
   if (!topic) return []
@@ -644,7 +657,7 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
       // the front (`hunk-show` loads the fix again there), a closed one opened.
       const hunk: BandButton = hasNotes
         ? { key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
-          press: ask(`Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes\`), change the fix where they ask for it (and run its checks again), answer each note, then show the fix again. ${SAY_FIRST} Pushing is my press on its card.`) }
+          press: ask(`Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes\`). ${SHOW_NOTES} Change the fix where they ask for it (and run its checks again), then show the fix again. ${SAY_FIRST} Pushing is my press on its card.`) }
         // A fix that differs from the plan agreed is looked at before it is pushed.
         : { key: 'hunk', label: 'Review in hunk', press: { kind: 'hunk' }, ...(topic.differs && !isOpen ? { isPrimary: true as const } : {}) }
       if (topic.checks !== 'passed') {
@@ -654,12 +667,14 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
         bs = [again, hunk]
       } else {
         // "Ack": the person approves the change; the press pushes it and does nothing else.
-        const isReviewFirst = hasNotes || (topic.differs === true && !isOpen)
+        // Not while notes wait: the push refuses until they are read, and comes back then.
+        const isReviewFirst = topic.differs === true && !isOpen
         // A push that stopped on commits the remote holds would stop the same way again:
         // taking them in is what gets it through, and the person's yes to it.
-        bs = [topic.push_behind
+        const push: BandButton = topic.push_behind
           ? { key: 'take-in', label: 'Take in and push', press: { kind: 'push', take_in: true }, ...(isReviewFirst ? {} : { isPrimary: true as const }) }
-          : { key: 'push', label: 'Ack and push', press: { kind: 'push' }, ...(isReviewFirst ? {} : { isPrimary: true as const }) }, hunk]
+          : { key: 'push', label: 'Ack and push', press: { kind: 'push' }, ...(isReviewFirst ? {} : { isPrimary: true as const }) }
+        bs = hasNotes ? [hunk] : [push, hunk]
       }
       // Made while another topic was current: keeping it is Ack and push, and this the other way.
       if (topic.made_on) bs = [...bs, { key: 'aside', label: 'Put aside', press: { kind: 'aside' } }]
@@ -716,12 +731,12 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
     default:
       // Nothing of the person's to do on it: a pushed fix can still be looked at, which
       // answers nothing, so it is no recommendation.
-      return wayOnSettled(review, topic, topic.fix_kept ? [showFix] : [])
+      return reworkNotesFirst(review, t, wayOnSettled(review, topic, topic.fix_kept ? [showFix] : []))
   }
   // The person wrote last on GitLab by hand (a question back): the topic may wait for the
   // reviewer's answer, one press.
   if (topic.you_last) bs = [...bs, handled('Wait for reviewer', 'wrote last on GitLab; it waits on the reviewer', 'You chose to wait for the reviewer')]
-  return [...primary(bs), ...wayOn(review, topic)]
+  return reworkNotesFirst(review, t, [...primary(bs), ...wayOn(review, topic)])
 }
 
 // The script arguments a press runs, for the presses that run one. `copy` takes more than

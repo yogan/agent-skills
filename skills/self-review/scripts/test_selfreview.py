@@ -722,8 +722,16 @@ class TestClosedWindow(Repo):
         self.remember("1", "x")
         said, _ = self.run_cmd(S.notes)
         self.assertIn("the author closed the window: answer these in the chat", said)
-        self.assertIn("#1  f.txt:2\n    rename it", said)
+        # The question first, then what the author wrote since the answer.
+        self.assertIn(f"{S.note_view.ICON} #1 `f.txt:2`\n\n> why?\n\n> rename it", said)
         self.assertEqual(self.forgotten, ["/k/777.json"])
+
+    def test_a_note_is_shown_on_the_code_of_the_piece_it_was_written_on(self):
+        """Commit 1 changed line 2 of f.txt to B: the note sits on that line as reviewed."""
+        self.remember("1", S.commits(self.clone)[0][0])
+        said, _ = self.run_cmd(S.notes)
+        self.assertIn("```\n  1 | a\n► 2 | B\n  3 | c\n```", said)
+        self.assertIn("> rename it", said)
 
     def test_a_reply_or_a_pointer_goes_in_the_chat_once_the_author_closed_the_window(self):
         self.remember("1", "x")

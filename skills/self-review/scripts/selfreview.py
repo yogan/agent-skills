@@ -41,7 +41,7 @@ _REPO_ROOT = os.path.dirname(
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from lib import hunk, tmux  # noqa: E402
+from lib import hunk, note_view, tmux  # noqa: E402
 from lib.cli import die  # noqa: E402
 from lib.git import default_base, git  # noqa: E402
 from lib.mr_common import state_root  # noqa: E402
@@ -592,6 +592,15 @@ def require_all_shown(sid, cwd=None):
             "hidden files again (hunk-mark-read: \"Hide/show read files\") and say done")
 
 
+def piece_source(shows, is_work, side, path, cwd=None):
+    """The text of `path` on `side` of the piece the window shows (`shows`: the commit, or
+    the snapshot of the uncommitted change), or None: a diff note's line is that version's."""
+    if not shows:
+        return None
+    ref = (shows if side == "new" else ("HEAD" if is_work else f"{shows}^"))
+    return git("show", f"{ref}:{path}", cwd=cwd, check=False)
+
+
 def notes(cwd=None):
     sid, kept = window_or_kept(cwd)
     if sid:
@@ -600,17 +609,30 @@ def notes(cwd=None):
         if got is None:
             die("the Hunk window did not answer; nothing can be concluded about its diff "
                 "notes")
+        shows = hunk.mark(sid, SHOWN)
+        is_work = hunk.loaded_input(sid) == ("vcs", None)
     else:
         got = kept[1]
+        piece = remembered_piece(root(cwd))
+        shows, is_work = piece.get("shows"), piece.get("target") == "work"
         print("the author closed the window: answer these in the chat, where they are "
               "handed over once and then gone from the window's copy")
     waiting = open_threads(got)
     if not waiting:
         print("no diff notes awaiting an answer")
-    for number, _, where, texts in waiting:
-        print(f"#{number}  {where}")
-        for t in texts:
-            print(f"    {t}")
+    # Each on the code it was written on, quoted (lib/note_view.py): the chat shows it above
+    # the answer.
+    by_id = {n["id"]: n for n in got}
+    blocks = []
+    for number, tid, _where, texts in waiting:
+        head = by_id[tid]
+        source = piece_source(shows, is_work, head["side"], head["file"], cwd)
+        # The author's own first words lead, then what they wrote since the last answer.
+        said = texts if not is_author(head) or texts[:1] == [head["text"]] else [head["text"], *texts]
+        blocks.append(note_view.note_md(head["file"], head["side"], head["line"], said,
+                                        source, number=number, end=head.get("end")))
+    if blocks:
+        print(note_view.notes_md(blocks))
     if not sid:
         # Printed, they have reached the chat: a window opened later starts without them.
         hunk.forget_viewer_files(kept[0])
