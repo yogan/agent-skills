@@ -257,8 +257,9 @@ const ICON: Record<string, string> = {
 // stays marked as being judged by a call that is gone.
 export const judgingOf = (j: { run: string | null; topics: string[] }, run: string): string[] => (j.run === run ? j.topics : [])
 
+// A count after a label, "Read hunk notes (2)", leaves its icon the label's.
 export const iconOf = (label: string): string | undefined =>
-  ICON[label] ?? (/^(?:Open t\d+|Decide \d+)$/.test(label) ? '\u{F040A}' // md-play: the box's way into the topics
+  ICON[label.replace(/ \(\d+\)$/, '')] ?? (/^(?:Open t\d+|Decide \d+)$/.test(label) ? '\u{F040A}' // md-play: the box's way into the topics
     : label.startsWith('Merge into ') ? '\u{F0F5C}' // md-merge
     : label.startsWith('Link as ') ? '\u{F0339}' : undefined) // md-link_variant
 
@@ -289,9 +290,12 @@ export const viewerNotesWait = (review: ReviewState | null, tid: string): boolea
   return !!h && (h.notes ?? 0) > 0 && (h.topic === tid || !h.open || !h.topic)
 }
 
+// The label of the press that reads the person's viewer notes, with how many wait where known.
+export const notesLabel = (n: number | null | undefined): string => (n ? `Read hunk notes (${n})` : 'Read hunk notes')
+
 // review-mr: the press that hands the person's viewer notes to the chat.
 const readNotes = (review: ReviewState): BandButton => ({
-  key: 'hunk-notes', label: 'Read hunk notes', isPrimary: true,
+  key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
   press: ask(`Read my notes in the diff viewer (\`notes --iid ${review.iid}\`) and answer each: in the chat, and with \`reply <number>\` under each one still in the window; a note from a window I closed is answered in the chat only.`),
 })
 
@@ -635,7 +639,7 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
       // Notes to read, or the viewer to look in: an open window without notes is brought to
       // the front (`hunk-show` loads the fix again there), a closed one opened.
       const hunk: BandButton = hasNotes
-        ? { key: 'hunk-notes', label: 'Read hunk notes', isPrimary: true,
+        ? { key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
           press: ask(`Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes\`), change the fix where they ask for it (and run its checks again), answer each note, then show the fix again. ${SAY_FIRST} Pushing is my press on its card.`) }
         // A fix that differs from the plan agreed is looked at before it is pushed.
         : { key: 'hunk', label: 'Review in hunk', press: { kind: 'hunk' }, ...(topic.differs && !isOpen ? { isPrimary: true as const } : {}) }

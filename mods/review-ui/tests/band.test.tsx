@@ -289,7 +289,7 @@ test('review-mr: notes waiting in the diff viewer are read first, on a press, an
     { hunk: { open: true, topic: 't2', notes: 2 } })])
   await openReview($, w, view('t2'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes', 'Accept + resolve', 'Not enough…', 'Show fix in hunk', 'Analyse more', 'Next', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Accept + resolve', 'Not enough…', 'Show fix in hunk', 'Analyse more', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
   expect(w.prompts[0]).toMatch(/notes --iid 42.*in the chat/)
@@ -304,7 +304,7 @@ for (const [hunk, has, about] of [
     const w = world(on, [stateOf('t2', [topic('t1', 'open'), { ...topic('t2', 'needs_ack'), verdict: 'settled' } as Topic], { hunk })])
     await openReview($, w, view('t2'))
     const ui = await mountStep($, 'terminal')
-    expect((await labels(ui)).includes('Read hunk notes')).toBe(has)
+    expect((await labels(ui)).some(l => String(l).startsWith('Read hunk notes'))).toBe(has)
     await ui.unmount()
   })
 }
@@ -3375,8 +3375,8 @@ test("rework-mr: a fix's files are an area of an eighth of the sidebar, scrollin
 for (const [hunk, label, about] of [
   [{ open: false, notes: 0 }, /Review in hunk$/, 'closed'],
   [{ open: true, notes: 0 }, /Review in hunk$/, 'open'],
-  [{ open: true, notes: 2 }, /Read hunk notes$/, 'open with notes'],
-  [{ open: false, notes: 1 }, /Read hunk notes$/, 'closed with notes waiting'],
+  [{ open: true, notes: 2 }, /Read hunk notes \(2\)$/, 'open with notes'],
+  [{ open: false, notes: 1 }, /Read hunk notes \(1\)$/, 'closed with notes waiting'],
 ] as const) {
   test(`rework-mr: the sidebar's diff viewer key follows the viewer: ${about}`, async ($, on) => {
     const fix = codeOf(20, [3, 3], { mode: 'fix', file: 'src/f1.ts', commented: 'src/f1.ts', fix_files: [['src/f1.ts', 1, 1]] })
@@ -3608,10 +3608,15 @@ test('rework-mr: once the person left notes in the diff viewer, reading them com
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 2 } })])
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes', 'Ack and push', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Ack and push', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
   expect(w.prompts[0]).toMatch(/hunk-notes.*Pushing is my press/)
+})
+
+test('the count after Read hunk notes leaves its icon the same', () => {
+  expect(iconOf('Read hunk notes (2)')).toBe(iconOf('Read hunk notes'))
+  expect(iconOf('Read hunk notes')).toBeDefined()
 })
 
 // The viewer forgets its notes with its window; the script keeps them, and the card must not
@@ -3620,7 +3625,7 @@ test('rework-mr: notes left in a diff viewer closed since are still read first',
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: false, notes: 1 } })])
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes', 'Ack and push', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Ack and push', 'Show sidebar'])
   await ui.unmount()
 })
 
@@ -3641,7 +3646,7 @@ test('rework-mr: while a fix waits for its push, each update check reads the sta
   states[0] = fixed({ open: true, notes: 1 })          // the person opened the viewer and wrote
   await tick()
   const after = await mountStep($, 'terminal')
-  expect(await labels(after)).toEqual(['Read hunk notes', 'Ack and push', 'Show sidebar'])
+  expect(await labels(after)).toEqual(['Read hunk notes (1)', 'Ack and push', 'Show sidebar'])
   await after.unmount()
 })
 
@@ -3663,7 +3668,7 @@ test('rework-mr: the diff viewer is asked on its own every few seconds, and the 
   expect(ran).toEqual(['hunk-window'])
   expect(w.prompts).toEqual([])
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes', 'Ack and push', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Ack and push', 'Show sidebar'])
   await ui.unmount()
 })
 
