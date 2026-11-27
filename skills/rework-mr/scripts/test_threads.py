@@ -4865,6 +4865,20 @@ class TestFixStoredWithoutTheMod(unittest.TestCase):
         self.assertEqual((t["fix"]["fixup"], t["fix"]["new"]), (["abc123 feat: a"], ["fix: b"]))
         self.assertEqual(t["proposal"]["why"], "judged meanwhile")
 
+    def test_a_fix_its_commits_cannot_hold_is_not_shown_or_stored(self):
+        state = TestRounds.state(1)
+        state["diff_base"] = "base0"
+        gap = "the fix changes lines from branch commits it does not name"
+        with mock.patch.object(T, "_git", return_value=""), \
+                mock.patch.object(T, "repo_root", return_value="/repo"), \
+                mock.patch.object(T.checks, "fixup_gaps", return_value=gap) as gaps, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                self.assertRaises(SystemExit):
+            self.run_view(state, state)
+        self.assertEqual(gaps.call_args.args, ("/repo", "base0", ["abc123 feat: a"], ["fix: b"]))
+        self.assertIn(f"not shown: {gap}", err.getvalue())
+        self.assertNotIn("fix", T.topic_for(state, "t1"))
+
 
 class TestIidEitherSide(unittest.TestCase):
     """`--iid` before the subcommand as well as after it, as a model writes it first (`threads.py

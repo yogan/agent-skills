@@ -30,6 +30,8 @@ import subprocess
 import tempfile
 import time
 
+from lib import parallel
+
 # The hooks `--no-verify` skips: the ones this module runs ahead of time, or itself.
 GATED = ("pre-commit", "commit-msg", "pre-push")
 
@@ -496,6 +498,96 @@ def commit_fixup(root, record, stamp, target):
         raise Stop(f"git commit failed: {(r.stdout + r.stderr).strip()}")
 
 
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
+
+
+def _old_hunks(root):
+    """{path at HEAD: [(first line, count)]} of the working tree's change against HEAD,
+    on HEAD's side: the lines it removes or rewrites, or, for a pure addition (count 0), the
+    line it goes in after. Files new to the change have no HEAD side and are left out."""
+    diff = _out(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames",
+                "--src-prefix=a/", "--dst-prefix=b/", "HEAD") or ""
+    hunks, path = {}, None
+    for line in diff.splitlines():
+        if line.startswith("--- "):
+            path = line[6:] if line.startswith("--- a/") else None
+        elif path and (m := _HUNK.match(line)):
+            hunks.setdefault(path, []).append((int(m[1]), 1 if m[2] is None else int(m[2])))
+    return hunks
+
+
+def _blame(root, path, spans):
+    """The commit each line of `spans` ([(first, last)]) at HEAD comes from, by line."""
+    args = [a for s in spans for a in ("-L", f"{s[0]},{s[1]}")]
+    with parallel.slot():
+        r = git(root, "blame", "--porcelain", *args, "HEAD", "--", path)
+    by_line = {}
+    for line in r.stdout.splitlines() if r.returncode == 0 else ():
+        parts = line.split()
+        if len(parts) >= 3 and re.fullmatch(r"[0-9a-f]{40}", parts[0]):
+            by_line[int(parts[2])] = parts[0]
+    return by_line
+
+
+def fixup_gaps(root, base, fixups, new=()):
+    """Why the working tree's fix cannot go into the commits named for it, or None where it
+    can: every line it removes or rewrites comes, by blame at HEAD, from a `fixups` commit,
+    or from before the branch point `base` where a `new` commit is named for it. A line from
+    a branch commit left out is what makes squashing conflict (the fixup touches lines its
+    commit never had), so it is said before the fix is shown, not after the push. A pure
+    addition is judged by the line it goes in after (the file's first line, for one at the
+    top): its commit must be named, as the addition does not apply where that line is
+    missing. Beside a line older than the branch it needs nothing named: it adds to old
+    code rather than changing it, and squashes into any commit."""
+    branch = set((_out(root, "rev-list", f"{base}..HEAD") or "").split())
+    named = {_out(root, "rev-parse", "--verify", "--quiet", f"{f.split()[0]}^{{commit}}")
+             for f in fixups if f.split()}
+    hunks = _old_hunks(root)
+    if not branch or not hunks:
+        return None
+
+    def spans_of(path):
+        out = []
+        for first, count in hunks[path]:
+            if count:
+                out.append((first, first + count - 1, False))
+            else:
+                # After line `first`; at the very top (0), the file's first line.
+                at = max(first, 1)
+                out.append((at, at, True))
+        return out
+
+    def blame(path):
+        return _blame(root, path, spans_of(path))
+    blamed = dict(zip(hunks, parallel.each(blame, list(hunks))))
+    missing, old = {}, []
+    for path, spans in ((p, spans_of(p)) for p in hunks):
+        for first, last, added in spans:
+            where = f"{path}:{first}" if first == last else f"{path}:{first}-{last}"
+            shas = {blamed[path].get(n) for n in range(first, last + 1)} - {None}
+            for sha in sorted(shas):
+                if sha in named:
+                    continue
+                if sha in branch:
+                    missing.setdefault(sha, []).append(where)
+                elif not new and not added and where not in old:
+                    old.append(where)
+    if not missing and not old:
+        return None
+    said = []
+    if missing:
+        said.append("the fix changes lines from branch commits it does not name, so "
+                    "squashing it would conflict: "
+                    + "; ".join(f"{sha[:8]} (\"{_subject(root, sha)}\") for {', '.join(w)}"
+                                for sha, w in missing.items())
+                    + ". Name every commit the changed lines come from, one `--fixup "
+                    "'<sha> <subject>'` each")
+    if old:
+        said.append("the fix changes lines older than the branch (" + ", ".join(old)
+                    + "): that is a new commit, named with `--new-commit '<subject>'`")
+    return "; and ".join(said) + "."
+
+
 def skips_commit_hooks(record):
     """Whether commits made outside `commit_fixup` may skip the repository's commit hooks:
     only where the record is trusted and its pre-commit hook, if any, ran ahead of time.
@@ -518,6 +610,34 @@ def check_messages(root, base):
                        f"(\"{_subject(root, sha)}\"); nothing is pushed:\n{out}")
 
 
+def _conflict(root):
+    """A stopped rebase's conflict in one sentence, read before it is aborted: the step it
+    stopped on (squashing a fixup into its commit, or replaying a later commit over the
+    squashed one) and the files in conflict. The rebase's own output is long and says
+    neither plainly, and it is what the card shows."""
+    files = (_out(root, "diff", "--name-only", "--diff-filter=U") or "").split()
+    done = _path(root, _out(root, "rev-parse", "--git-path", "rebase-merge/done") or "")
+    try:
+        with open(done) as fh:
+            step = (fh.read().strip().splitlines() or [""])[-1].split(maxsplit=2)
+    except OSError:
+        step = []
+    # Newer git writes the subject as a comment: `fixup <sha> # fixup! <subject>`.
+    subject = step[2].removeprefix("# ") if len(step) == 3 else ""
+    if step and step[0] in ("fixup", "f", "squash", "s"):
+        while subject.startswith(("fixup! ", "squash! ")):
+            subject = subject.split(" ", 1)[1]
+        what = (f"squashing the fixup into \"{subject}\" conflicts, as that commit does not "
+                "have every line the fix changes: the fix most likely belongs in more than one "
+                "commit, one `git commit --fixup` each")
+    elif subject:
+        what = (f"after the fixup is squashed in, replaying \"{subject}\" over it conflicts: "
+                "that commit changes lines the fix changes too, and the fix belongs in it as well")
+    else:
+        what = "squashing the fixup into its commit conflicts"
+    return what + (f" (in {', '.join(files)})" if files else "")
+
+
 def autosquash(root, target, tree):
     """Squash the fixups into their commits. The tree must come out as `tree`."""
     base = f"{target}^" if _out(root, "rev-parse", "--verify", "--quiet", f"{target}^") else "--root"
@@ -532,9 +652,9 @@ def autosquash(root, target, tree):
     env ={**_clean_env(), "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"}
     r = git(root, "rebase", "-i", "--autosquash", base, env=env)
     if r.returncode != 0:
+        why = _conflict(root)
         git(root, "rebase", "--abort")
-        raise Stop("squashing the fixup into its commit conflicts; the fixup commit is made, "
-                   f"nothing is pushed:\n{(r.stdout + r.stderr).strip()[-2000:]}")
+        raise Stop(f"{why}; the fixup commit is made, nothing is pushed")
     if _out(root, "rev-parse", "HEAD^{tree}") != tree:
         raise Stop("after squashing, the branch's files are not the ones checked; nothing is pushed")
 

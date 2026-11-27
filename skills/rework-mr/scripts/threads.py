@@ -4271,6 +4271,15 @@ def main():
                 diff_view_block(args.topic, diff)          # dies with the reason
             if args.as_agreed and args.differs:
                 die("--as-agreed and --differs say opposite things: pass one")
+            # The commits named must hold every line the fix changes, or the push's squash
+            # conflicts after the user has already said yes. Checked against the MR's base
+            # as last read, where the branch still stands on it.
+            base = state.get("diff_base")
+            if (args.fixup or args.new_commit) and base and _git(
+                    "merge-base", "--is-ancestor", base, "HEAD") is not None:
+                gap = checks.fixup_gaps(repo_root(), base, args.fixup, args.new_commit)
+                if gap:
+                    die(f"not shown: {gap} Then run diff-view.sh again.")
             # Read again once held: a background judgment or a refresh may have written since.
             hold(path)
             state = load(path)

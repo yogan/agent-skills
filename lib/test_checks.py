@@ -506,5 +506,71 @@ class TestPush(Case):
         self.assertEqual(sh(self.r.root, "git", "rev-list", "--count", "HEAD"), "2")
 
 
+class TestFixupTargets(Case):
+    """A rename whose definition came in one branch commit and whose callers came in the
+    next: the fix belongs in both, and naming one of them is said before the fix is shown,
+    or, where it is pushed anyway, in a sentence instead of the rebase's output."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = sh(self.r.root, "git", "rev-parse", "HEAD")
+        self.define = self.commit("lib.txt", "def oldName():\n    pass\n", "feat: define oldName")
+        self.call = self.commit("use.txt", "oldName()\noldName()\n", "feat: call oldName")
+
+    def commit(self, path, text, subject):
+        self.r.write(path, text)
+        sh(self.r.root, "git", "add", path)
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-m", subject)
+        return f"{sh(self.r.root, 'git', 'rev-parse', 'HEAD')} {subject}"
+
+    def rename(self):
+        self.r.write("lib.txt", "def newName():\n    pass\n")
+        self.r.write("use.txt", "newName()\nnewName()\n")
+
+    def gaps(self, fixups, new=()):
+        return checks.fixup_gaps(self.r.root, self.base, fixups, new)
+
+    def test_a_hunk_from_a_commit_not_named_is_refused_naming_it(self):
+        self.rename()
+        gap = self.gaps([self.define])
+        self.assertIn(f'{self.call[:8]} ("feat: call oldName") for use.txt:1-2', gap)
+        self.assertNotIn(self.define[:8], gap)
+
+    def test_every_commit_named_is_accepted(self):
+        self.rename()
+        self.assertIsNone(self.gaps([self.define, self.call]))
+        # Named by a short sha, as the agent names it.
+        self.assertIsNone(self.gaps([f"{self.define[:7]} x", f"{self.call[:7]} y"]))
+
+    def test_lines_older_than_the_branch_want_a_new_commit(self):
+        self.r.write("a.txt", "uno\n")
+        self.assertIn("older than the branch (a.txt:1)", self.gaps([self.define]))
+        self.assertIsNone(self.gaps([], new=["fix: a"]))
+
+    def test_a_pure_addition_goes_with_the_line_it_follows(self):
+        self.r.write("use.txt", "oldName()\noldName()\noldName()\n")
+        self.assertIsNone(self.gaps([self.call]))
+        self.assertIn(self.call[:8], self.gaps([self.define]))
+        # Beside old code it changes none of it: no new commit wanted.
+        self.r.write("a.txt", "one\nmore\n")
+        self.assertIsNone(self.gaps([self.call]))
+
+    def test_a_squash_that_conflicts_says_which_commit_and_files_in_a_sentence(self):
+        self.rename()
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-am", "rename")
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "--amend",
+           "-m", "fixup! feat: define oldName")
+        head = sh(self.r.root, "git", "rev-parse", "HEAD")
+        with self.assertRaises(checks.Stop) as e:
+            checks.autosquash(self.r.root, self.define.split()[0],
+                              sh(self.r.root, "git", "rev-parse", "HEAD^{tree}"))
+        self.assertEqual(str(e.exception),
+                         'squashing the fixup into "feat: define oldName" conflicts, as that '
+                         "commit does not have every line the fix changes: the fix most likely "
+                         "belongs in more than one commit, one `git commit --fixup` each "
+                         "(in use.txt); the fixup commit is made, nothing is pushed")
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "HEAD"), head)
+
+
 if __name__ == "__main__":
     unittest.main()
