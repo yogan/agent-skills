@@ -3781,13 +3781,11 @@ def kept_notes_path(ctx, iid, make=True):
 
 
 def _kept_notes(path):
-    try:
-        data = load(path)
-    except (OSError, ValueError):
-        return []
-    return [n for n in data if isinstance(n, dict)] if isinstance(data, list) else []
+    return hunk.moved_notes(path)
 
 
+# Mirrors threads.py's `clear_view_before_load`: rework-mr's view window has no record of
+# printed notes (its `hunk-notes` takes them out of the window) and keeps a closed one's too.
 def clear_notes_before_load(ctx, iid, args, text):
     """Ready this agent's diff viewer window to load `args` (see `VIEWER_MARK`), which holds
     the diff `text`.
@@ -3828,11 +3826,7 @@ def keep_viewer_notes(ctx, iid, topic, notes, load=None):
     holding `load`, to the kept copy; a note kept already is not kept twice."""
     path = kept_notes_path(ctx, iid)
     hold(path)
-    data = _kept_notes(path)
-    have = {n.get("id") for n in data}
-    data += [{"topic": topic, "file": f, "side": side, "line": line, "text": text, "id": nid,
-              "load": load} for f, side, line, text, nid in notes if nid not in have]
-    _save(path, data)
+    hunk.keep_moved_notes(path, topic, load, notes)
 
 
 def mark_shown(sid, iid, tid, args, text):

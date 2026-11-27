@@ -3890,6 +3890,73 @@ class TestPushFix(unittest.TestCase):
             T.main()
         self.assertIsNone(T.shown_view("/repo"))                                       # stops asking
 
+    def _view_window_on_t1(self, notes):
+        """A view window showing t1's pushed fix (`aaa..bbb`) and holding `notes`, about to
+        be asked for t2's (`ccc..ddd`): the mocks for `user_notes`, `clear_all_notes` and
+        `fix_refs.show`, attached to one parent so their order can be told."""
+        mock.patch.object(T.hunk, "installed", return_value=True).start()
+        mock.patch.object(T.hunk, "owner_id", return_value="me").start()
+        mock.patch.object(T.hunk, "find_session", return_value=None).start()          # no fix window
+        mock.patch.object(T.hunk, "find_view", return_value=("v1", "/repo")).start()
+        mock.patch.object(T.hunk, "focus_window").start()
+        mock.patch.object(T, "_git", return_value="/repo\n").start()
+        mock.patch.object(T, "kept_fix", return_value=("ccc", "ddd")).start()
+        mock.patch.object(T, "viewer_name", return_value=("t2", "")).start()
+        state = {"topics": [{"id": "t1"}, {"id": "t2"}]}
+        mock.patch.object(T, "resolve_state", return_value=({"slug": "g-p"}, 3, "/state", state)).start()
+        order = mock.Mock()
+        order.attach_mock(mock.patch.object(T.hunk, "user_notes", return_value=notes).start(), "user_notes")
+        order.attach_mock(mock.patch.object(T.hunk, "clear_all_notes", return_value=True).start(), "clear")
+        order.attach_mock(mock.patch.object(T.fix_refs, "show", return_value=("v1", "9 (x)")).start(), "show")
+        T.remember_view("/repo", "t1", ["diff", "aaa..bbb"])
+        # Its own files only, while owner_id still answers (the patches stop after this).
+        for path in (T.hunk.session_file(T.VIEW_DIR, "/repo"), T.moved_view_path("/repo")):
+            self.addCleanup(T.hunk.forget_notes, path)
+        return order
+
+    def _main(self, *argv):
+        with mock.patch.object(sys, "argv", ["threads.py", *argv]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            T.main()
+        return out.getvalue()
+
+    def test_another_fix_loaded_over_unread_notes_keeps_them_on_their_own_fix_and_topic(self):
+        """Hunk re-anchors a window's notes by line number when it loads another range: a
+        note on t1's fix was shown on t2's code. Kept with t1 and t1's range before the
+        window is cleared and t2's fix goes in, counted on the card, shown on t1's code by
+        `hunk-notes`, and gone once handed over."""
+        order = self._view_window_on_t1([("q.ts", "new", 2, "why a string?", "u1")])
+        self._main("hunk-show", "t2", "--pushed")
+        self.assertEqual([c[0] for c in order.mock_calls], ["user_notes", "clear", "show"])
+        order.clear.assert_called_once_with("v1")
+        self.assertEqual([(n["topic"], n["load"], n["id"]) for n in T.moved_view_notes("/repo")],
+                         [("t1", ["diff", "aaa..bbb"], "u1")])
+        order.user_notes.return_value = []                                             # cleared
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1})
+        source = mock.patch.object(T.note_view, "range_source", return_value="a\nkey = 'x'\n").start()
+        mock.patch.object(T.hunk, "drop_note").start()
+        out = self._main("hunk-notes")
+        self.assertIn("> why a string?", out)
+        self.assertIn(T.tref("t1"), out)
+        source.assert_called_once_with("/repo", ["diff", "aaa..bbb"], "new", "q.ts")
+        self.assertEqual(T.moved_view_notes("/repo"), [])
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 0})
+        self.assertEqual(self._main("hunk-notes"), "")                                 # once only
+
+    def test_the_same_fix_loaded_again_leaves_its_notes_in_the_window(self):
+        order = self._view_window_on_t1([("q.ts", "new", 2, "why a string?", "u1")])
+        T.kept_fix.return_value = ("aaa", "bbb")
+        self._main("hunk-show", "t1", "--pushed")
+        order.clear.assert_not_called()
+        self.assertEqual(T.moved_view_notes("/repo"), [])
+
+    def test_a_view_window_that_cannot_say_its_notes_is_not_loaded_over(self):
+        order = self._view_window_on_t1(None)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self._main("hunk-show", "t2", "--pushed")
+        order.clear.assert_not_called()
+        order.show.assert_not_called()
+
     def test_the_window_alone_is_read_without_the_state_and_takes_no_note_out(self):
         """`hunk-window` is what the mod asks every few seconds: the state, GitLab and the
         checks are not touched, and the notes stay for `hunk-notes` to hand over."""

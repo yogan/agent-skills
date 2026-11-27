@@ -589,6 +589,37 @@ def prune_session_files(folder, now=None):
             pass
 
 
+def moved_notes(path):
+    """The user's notes kept at `path` by `keep_moved_notes`, each a dict of `topic`,
+    `file`, `side`, `line`, `text`, `id` and `load`; [] where there are none."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    return [n for n in data if isinstance(n, dict)] if isinstance(data, list) else []
+
+
+def keep_moved_notes(path, topic, load, notes):
+    """Add the user's `notes` (`user_notes`' shape), written on `topic` while the window held
+    `load`, to the copy at `path`; a note kept already is not kept twice.
+
+    The viewer re-anchors its notes by line number when its window loads another diff, so a
+    note left on one diff lands on unrelated code in the next. A caller about to load a
+    different diff keeps the unread notes here first, then clears the window: the copy says
+    where each was written, so it is shown on its own code when it is handed over, and goes
+    with `forget_notes` once it has been."""
+    data = moved_notes(path)
+    have = {n.get("id") for n in data}
+    data += [{"topic": topic, "file": f, "side": side, "line": line, "text": text, "id": nid,
+              "load": load} for f, side, line, text, nid in notes if nid not in have]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def forget_notes(path):
     """The kept copy goes, once its notes have reached the model."""
     try:

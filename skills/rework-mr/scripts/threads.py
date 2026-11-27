@@ -1120,6 +1120,16 @@ def view_note_blocks(root, load, notes):
         for path, side, line, text, _nid in notes])
 
 
+def moved_note_blocks(root, notes):
+    """Notes kept from pushed fixes the view window has moved on from (`moved_view_notes`),
+    each on its own fix's code and named with the topic it was written on."""
+    return note_view.notes_md([
+        note_view.note_md(n.get("file"), n.get("side"), n.get("line"), n.get("text"),
+                          note_view.range_source(root, n.get("load"), n.get("side"), n.get("file")),
+                          label=tref(n["topic"]) if n.get("topic") else "")
+        for n in notes])
+
+
 def hunk_note_blocks(notes):
     """`hunk-notes`' report for what `hunk.user_notes` handed back: each note with the code
     it sits on and the note quoted (lib/note_view.py), as the chat shows it above the answer.
@@ -1994,6 +2004,55 @@ def view_notes(root):
     return sid, live, hunk.closed_viewer_notes(None, f"{owner}{hunk.VIEW_TAG}")
 
 
+def moved_view_path(root):
+    """Where the user's notes on a pushed fix the view window has since moved on from are
+    kept (`clear_view_before_load`), until `hunk-notes` hands them over."""
+    return hunk.session_file(os.path.join(VIEW_DIR, "moved"), root)
+
+
+def moved_view_notes(root, seen=()):
+    """The notes kept from loads the view window moved on from (`hunk.moved_notes`' dicts),
+    but those whose id is in `seen`: still in a window, and read from there."""
+    path = moved_view_path(root)
+    return [n for n in (hunk.moved_notes(path) if path else []) if n.get("id") not in seen]
+
+
+# Mirrors findings.py's `clear_notes_before_load`: here `hunk-notes` takes every note it
+# printed out of the window, so all of them are unread, and what the window holds is
+# `shown_view`'s file, not a mark on the window.
+def clear_view_before_load(root, load):
+    """Ready this session's view window to load `load` (a pushed fix's range).
+
+    The viewer re-anchors its notes by line number when it loads another range, so a note
+    on one topic's fix would land on unrelated code in the next. The user's notes in the
+    window, and those a view window closed since left, are kept first with the topic and
+    range they were written on (`hunk.keep_moved_notes`), the window is cleared, and only
+    then may the load go in. The same range again moves nothing, and every note stays.
+
+    Dies where the window cannot say which notes it holds, or cannot clear them: it is left
+    as it is, and nothing is loaded into it."""
+    shown = shown_view(root)
+    owner = hunk.owner_id()
+    if not shown or shown.get("load") == load or not (owner and hunk.installed()):
+        return
+    found = hunk.find_view(owner)
+    sid = found[0] if found else None
+    live = hunk.user_notes(sid) if sid else []
+    if live is None:
+        die("the diff viewer did not answer, so it was left showing the fix it had, any "
+            "notes of yours in it included")
+    closed = hunk.closed_viewer_notes(None, f"{owner}{hunk.VIEW_TAG}")
+    seen = {n[4] for n in live}
+    notes = [*live, *(n for _p, ns in closed for n in ns if n[4] not in seen)]
+    path = moved_view_path(root)
+    if notes and path:
+        hunk.keep_moved_notes(path, shown.get("topic"), shown.get("load"), notes)
+    hunk.forget_viewer_files([p for p, _ns in closed])
+    if sid and not hunk.clear_all_notes(sid):
+        die("the notes in the diff viewer could not be cleared, so it was left showing the "
+            "fix it had")
+
+
 def hunk_window():
     """The diff viewer's windows, where this session opened them: whether one is open, and
     how many notes of the user's wait to be read (None where it could not be asked), those
@@ -2003,7 +2062,8 @@ def hunk_window():
     sid, live, left, _spent = viewer_notes(root)
     vsid, vlive, vclosed = view_notes(root)
     waiting = None if live is None or vlive is None else (
-        len(live) + len(left) + len(vlive) + sum(len(n) for _p, n in vclosed))
+        len(live) + len(left) + len(vlive) + sum(len(n) for _p, n in vclosed)
+        + len(moved_view_notes(root, {n[4] for n in [*vlive, *(n for _p, ns in vclosed for n in ns)]})))
     return {"open": bool(sid or vsid), "notes": waiting}
 
 
@@ -4173,7 +4233,10 @@ def main():
         seen = {n[4] for n in vlive}
         vclosed_notes = [n for _p, ns in vclosed for n in ns if n[4] not in seen]
         shown = (shown_view(root) or {}).get("load")
+        # Written on a pushed fix the view window has moved on from: on that fix's code.
+        moved = moved_view_notes(root, seen | {n[4] for n in vclosed_notes})
         blocks = ([hunk_note_blocks([*closed, *notes])] if closed or notes else []) + (
+            [moved_note_blocks(root, moved)] if moved else []) + (
             [view_note_blocks(root, shown, [*vclosed_notes, *vlive])] if vlive or vclosed_notes else [])
         if blocks:
             # Written in a viewer the user closed before anything read it: as much a request
@@ -4188,6 +4251,8 @@ def main():
             hunk.drop_note(vsid, nid)
         if store := notes_store(root):
             hunk.forget_notes(store)
+        if moved_path := moved_view_path(root):
+            hunk.forget_notes(moved_path)
         # Only the closed viewers' files read above, all of whose notes were just printed;
         # never the open viewer's, which goes on recording the notes still to come.
         hunk.forget_viewer_files(spent + [p for p, _ns in vclosed])
@@ -4447,6 +4512,9 @@ def main():
         root = (_git("rev-parse", "--show-toplevel") or "").strip()
         ends = kept_fix(state, t, args.push) or die(f"{tref(args.topic)} has no pushed fix kept "
                                                     "in git to show: its diff link is all there is")
+        # Its notes on another fix kept and cleared first: loaded over, they would move onto
+        # this fix's lines.
+        clear_view_before_load(root, fix_refs.view_args(ends))
         shown = fix_refs.show(root, ends, viewer_name(state, args.topic))
         if not shown:
             die(hunk.not_shown())

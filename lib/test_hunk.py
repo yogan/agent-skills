@@ -813,6 +813,15 @@ class TestNotesOutliveTheirViewer(unittest.TestCase):
         hunk.keep_notes(self.path, "s2", [])
         self.assertEqual(hunk.kept_notes(self.path, but="s2"), [self.note])
 
+    def test_notes_a_window_moved_on_from_keep_their_topic_and_load_once_each(self):
+        hunk.keep_moved_notes(self.path, "t1", ["diff", "a..b"], [self.note])
+        hunk.keep_moved_notes(self.path, "t2", ["diff", "c..d"], [self.note])   # kept already
+        self.assertEqual(hunk.moved_notes(self.path), [
+            {"topic": "t1", "file": "a.py", "side": "new", "line": 3,
+             "text": "stop, this is wrong", "id": "n1", "load": ["diff", "a..b"]}])
+        hunk.forget_notes(self.path)
+        self.assertEqual(hunk.moved_notes(self.path), [])
+
     def test_handed_over_the_copy_goes(self):
         hunk.keep_notes(self.path, "s1", [self.note])
         hunk.forget_notes(self.path)
