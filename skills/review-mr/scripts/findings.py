@@ -3033,8 +3033,7 @@ def state_json(state):
             # Asked only once this session has opened its window for the MR: before that there
             # is nothing in it, and every state read would pay for the viewer's answer.
             "hunk": viewer_window_state(state.get("slug") or "", state.get("iid"))
-            if viewer_ever_shown(state.get("iid")) and hunk.installed() and hunk.in_tmux()
-            else None}
+            if notes_may_wait(state) else None}
 
 
 def diff_position(ctx, iid, path, line):
@@ -3885,63 +3884,60 @@ def last_shown(iid):
         return {}
 
 
-def viewer_notes(ctx, iid):
-    """The user's notes for the model, as lines: those in the window not yet answered,
-    numbered for `reply`, then those kept from diffs it has moved on from, to answer in the
-    chat. Printed before the kept copy is forgotten; a note in the window stays there until
-    its topic is acked."""
-    sid = viewer_window()
+def viewer_notes(ctx, iid, tid=None, current=None):
+    """The user's notes on topic `tid` for the model, as lines (every topic's where `tid` is
+    None): those in the window not yet answered, numbered for `reply`, then those kept from
+    diffs it has moved on from, and those a window closed since left, to answer in the chat.
+    Printed before the kept copy is forgotten; a note in the window stays there until its
+    topic is acked. Another topic's notes stay where they are, for its own card."""
     kept_path = kept_notes_path(ctx, iid, make=False)
     if os.path.exists(kept_path):
         hold(kept_path)
-    kept = _kept_notes(kept_path)
-    # A window the user closed: they have seen enough of that diff, and what they wrote in
-    # it is answered in the chat, handed over once from the keep-notes extension's copy.
-    closed = hunk.closed_viewer_notes(None, f"{hunk.owner_id()}{hunk.VIEW_TAG}") \
-        if hunk.installed() and hunk.owner_id() else []
-    if not sid and not kept and not any(notes for _p, notes in closed):
-        hunk.forget_viewer_files([p for p, _notes in closed])
+    u = unread_notes(ctx["slug"], iid)
+    sid, shows = u["sid"], u["shows"]
+    if not sid and not u["kept"] and not u["closed"]:
+        hunk.forget_viewer_files(u["paths"])
         die(no_viewer("there are no notes to read"))
-    live, shows = [], {}
-    if sid:
-        live = hunk.user_notes(sid)
-        if live is None:
-            die("the diff viewer did not answer; nothing can be said about the notes in it")
-        shows = viewer_shows(sid)
+    if not u["known"]:
+        die("the diff viewer did not answer; nothing can be said about the notes in it")
+
+    def mine(topic):
+        return tid is None or topic == tid or (not topic and tid == current)
     printed = list(shows.get("printed") or [])
     answered = set(shows.get("answered") or [])
+    in_window = mine(u["topic"])
     # A number, once given, stays the note's for as long as the window shows this diff.
-    printed += [n[4] for n in live if n[4] and n[4] not in printed]
-    topic = tref(shows["topic"]) if shows.get("topic") else "?"
+    if in_window:
+        printed += [n[4] for n in u["live"] if n[4] and n[4] not in printed]
+    topic = tref(u["topic"]) if u["topic"] else "?"
     # Each note on the code it was written on, quoted (lib/note_view.py): the chat shows it
     # above the answer.
     def block(f, side, line, text, load, **how):
         return note_view.note_md(f, side, line, text, shown_source(ctx, iid, load, side, f), **how)
     blocks = []
-    for f, side, line, text, nid in live:
+    for f, side, line, text, nid in u["live"] if in_window else []:
         if nid not in answered:
             blocks.append(block(f, side, line, text, shows.get("load"),
                                 number=printed.index(nid) + 1, label=topic))
-    seen = {n[4] for n in live}
+    kept = [n for n in u["kept"] if mine(n.get("topic"))]
     for n in kept:
-        if n.get("id") not in seen:
-            on = tref(n["topic"]) if n.get("topic") else ""
-            blocks.append(block(n.get("file"), n.get("side"), n.get("line"), n.get("text"),
-                                n.get("load"), label=on))
+        on = tref(n["topic"]) if n.get("topic") else ""
+        blocks.append(block(n.get("file"), n.get("side"), n.get("line"), n.get("text"),
+                            n.get("load"), label=on))
+    closed_mine = mine(u["closed_topic"])
     last = last_shown(iid)
-    for _path, notes in closed:
-        for f, side, line, text, nid in notes:
-            if nid not in seen:
-                seen.add(nid)
-                blocks.append(block(f, side, line, text, last.get("load"),
-                                    label=tref(last["topic"]) if last.get("topic") else ""))
+    for f, side, line, text, _nid in u["closed"] if closed_mine else []:
+        blocks.append(block(f, side, line, text, last.get("load"),
+                            label=tref(u["closed_topic"]) if u["closed_topic"] else ""))
     print(critical_manifest.with_manifest(note_view.notes_md(blocks)) if blocks
           else "no notes of yours in the diff viewer")
     if sid and printed != list(shows.get("printed") or []):
         _set_shows(sid, {**shows, "printed": printed})
-    hunk.forget_notes(kept_path)
-    hunk.forget_viewer_files([p for p, _notes in closed])
-    if not sid:
+    if kept:
+        hunk.forget_moved(kept_path, [n.get("id") for n in kept])
+    if closed_mine:
+        hunk.forget_viewer_files(u["paths"])
+    if not sid and closed_mine and len(kept) == len(u["kept"]):
         # No window, and every note it left handed over: nothing more can come from it until
         # the next window opens (`mark_shown` records that), so the state asks it nothing.
         hunk.mark_shut(viewer_record_dir(), f"mr{iid}")
@@ -3958,28 +3954,111 @@ def viewer_ever_shown(iid):
     return bool(path) and os.path.exists(path)
 
 
-def viewer_window_state(slug, iid):
-    """This session's diff viewer window for MR `iid`, as rework-mr's card reads its own:
-    whether it is open, the topic it shows, and how many of the user's notes wait to be read
-    (None where the viewer could not be asked) — in it and not printed yet, kept from a
-    diff it moved on from, or left in a window the user closed. Only reads: `notes` is what
-    hands them over."""
+# What counts as a note of the user's waiting to be read lives here alone, for every reader:
+# the card's count and the buttons it hides (`viewer_window_state`), the commands that refuse
+# while one waits on their topic (`refuse_while_notes`), and `notes`, which hands them over.
+# Today a note waits from the moment it is written until `notes` printed it.
+# Mirrors threads.py's `unread_notes`: there `hunk-notes` takes what it printed out of the
+# window, and the working diff is a window of its own.
+def unread_notes(slug, iid):
+    """The user's notes for MR `iid` not read yet, each with the topic it was written on
+    ("" where that cannot be told):
+
+    - `live`: those in this session's viewer window `sid` (all of them; `unprinted` those
+      `notes` has not printed yet), on the topic it shows (`topic`, from `shows`, the
+      window's `VIEWER_MARK`);
+    - `kept`: those kept from diffs the window moved on from, each a dict with its `topic`;
+    - `closed`: those a window the user closed left (their files `paths`), on the topic
+      that window showed last (`closed_topic`);
+    - `known`: False where the window could not be asked, which is never "none"."""
     sid = viewer_window()
     shows = viewer_shows(sid) if sid else {}
     if sid and shows.get("iid") not in (None, iid):
         sid, shows = None, {}             # it shows another MR's review
     live = hunk.user_notes(sid) if sid else []
     printed = set(shows.get("printed") or [])
-    waiting = {n[4] for n in live or [] if n[4] not in printed}
     seen = {n[4] for n in live or []}
     path = state_file(STATE_ROOT, slug, iid, "viewer-notes.json", False)
-    waiting |= {n.get("id") for n in _kept_notes(path) if n.get("id") not in seen}
+    kept = [n for n in _kept_notes(path) if n.get("id") not in seen]
+    seen |= {n.get("id") for n in kept}
     owner = hunk.owner_id()
-    if hunk.installed() and owner:
-        waiting |= {n[4] for _p, notes in hunk.closed_viewer_notes(None, f"{owner}{hunk.VIEW_TAG}")
-                    for n in notes if n[4] not in seen}
-    return {"open": bool(sid), "topic": shows.get("topic"),
-            "notes": None if live is None else len(waiting)}
+    closed = hunk.closed_viewer_notes(None, f"{owner}{hunk.VIEW_TAG}") \
+        if hunk.installed() and owner else []
+    return {"known": live is not None, "sid": sid, "shows": shows, "live": live or [],
+            "unprinted": [n for n in live or [] if n[4] not in printed],
+            "topic": shows.get("topic") or "", "kept": kept,
+            "closed": [n for _p, ns in closed for n in ns if n[4] not in seen],
+            "paths": [p for p, _ns in closed],
+            "closed_topic": last_shown(iid).get("topic") or ""}
+
+
+def notes_by_topic(u):
+    """{topic: how many of its notes wait} of `unread_notes`, "" for notes whose topic cannot
+    be told, counted as the current topic's (`hunk.notes_on`); None where the window could
+    not be asked. Mirrors threads.py's."""
+    if not u["known"]:
+        return None
+    by = {}
+    for topic, n in [(u["topic"], len(u["unprinted"])), (u["closed_topic"], len(u["closed"])),
+                     *((k.get("topic") or "", 1) for k in u["kept"])]:
+        if n:
+            by[topic] = by.get(topic, 0) + n
+    return by
+
+
+def viewer_window_state(slug, iid):
+    """This session's diff viewer window for MR `iid`, as rework-mr's card reads its own:
+    whether it is open, the topic it shows, how many of the user's notes wait to be read
+    (None where the viewer could not be asked) — in it and not printed yet, kept from a
+    diff it moved on from, or left in a window the user closed — and how many of them are
+    each topic's (`notes_by_topic`). Only reads: `notes` is what hands them over."""
+    u = unread_notes(slug, iid)
+    by = notes_by_topic(u)
+    return {"open": bool(u["sid"]), "topic": u["shows"].get("topic"),
+            "notes": None if by is None else sum(by.values()), "by_topic": by}
+
+
+def notes_may_wait(state):
+    """Whether this session's viewer could hold notes for the user: it opened its window for
+    the MR, or notes are kept from one. Before that nothing asks the viewer, so the state read
+    and every command stay as cheap as without one."""
+    return ((viewer_ever_shown(state.get("iid"))
+             or os.path.exists(state_file(STATE_ROOT, state.get("slug") or "", state.get("iid"),
+                                          "viewer-notes.json", False)))
+            and hunk.installed() and hunk.in_tmux())
+
+
+def acted_on(cmd, args):
+    """The topics a command does something on, beyond showing it: what each button of a card
+    runs (post, resolve, ack, drop, wait for the author, the checks of a comment posted by
+    hand, follow up, merge, marking another reviewer's thread read), and what the model runs
+    for one (a draft stored). The background judgment stores its verdict whatever waits: only
+    a press's `verdict` is refused. Mirrors threads.py's."""
+    if cmd in ("post", "resolve", "drop", "posted", "link", "follow-up"):
+        return [args.topic]
+    if cmd == "set" and (args.draft is not None or args.state in ("acked", "dropped")):
+        return [args.topic]
+    if cmd == "verdict" and press.claimed():
+        return [args.topic]
+    if cmd == "merge":
+        return [args.into, *args.others]
+    if cmd == "leave" and args.ack:
+        return [args.ack]
+    return []
+
+
+def refuse_while_notes(state, tid):
+    """Dies where topic `tid` has notes of the user's in the diff viewer not read yet: a note
+    may be what they need answered first, so nothing is done on that topic until they are
+    read. A viewer that cannot be asked holds nothing: it would hold everything for as long
+    as it is gone. Mirrors threads.py's."""
+    if not tid or not notes_may_wait(state):
+        return
+    by = notes_by_topic(unread_notes(state.get("slug") or "", state.get("iid")))
+    n = hunk.notes_on(by, tid, current_topic(state))
+    if n:
+        die(f"{tref(tid)} has {n} note{'' if n == 1 else 's'} of yours in the diff viewer not "
+            f"read yet: read them first (`findings.py notes {tid}`), then go on with it.")
 
 
 def reply_note(number, text):
@@ -5116,9 +5195,12 @@ def main():
     sub.add_parser("hunk-window", help="whether your diff viewer window is open, the topic it "
                    "shows and how many of the user's notes wait to be read, as JSON; reads "
                    "only, and nothing but the viewer")
-    sub.add_parser("notes", help="the user said done: their notes in your viewer window not "
-                   "yet answered, numbered for `reply`, and those from diffs it has moved on "
-                   "from, to answer in the chat").add_argument("--iid", type=int)
+    pn = sub.add_parser("notes", help="the user said done: their notes on <topic> (the "
+                        "current one where none is named) in your viewer window not yet "
+                        "answered, numbered for `reply`, and those from diffs it has moved on "
+                        "from, to answer in the chat")
+    pn.add_argument("topic", nargs="?")
+    pn.add_argument("--iid", type=int)
     pry = sub.add_parser("reply", help="answer the user's note <number>, as `notes` numbers "
                          "it, under it in the viewer window")
     pry.add_argument("number")
@@ -5301,6 +5383,8 @@ def main():
         return
 
     ctx, iid, path, state = resolve_state(args)
+    for tid in acted_on(cmd, args):
+        refuse_while_notes(state, tid)
     if cmd == "state":                    # offline, and asked for after every view
         print(json.dumps(state_json(state)))
         return
@@ -5347,7 +5431,7 @@ def main():
                         "old" if args.old else "new"))
         return
     if cmd == "notes":
-        viewer_notes(ctx, iid)
+        viewer_notes(ctx, iid, args.topic or current_topic(state), current_topic(state))
         return
     if cmd == "reply":
         print(reply_note(args.number, args.text))

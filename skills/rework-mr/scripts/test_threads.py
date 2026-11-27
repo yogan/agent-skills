@@ -3296,6 +3296,7 @@ class TestFixAgainstThePlan(unittest.TestCase):
         self.hunk = mock.patch.object(T, "hunk").start()
         self.hunk.find_session.return_value = None
         self.hunk.MAX_NOTES = 3
+        self.hunk.session_file.return_value = None      # no session: nothing kept on disk
 
     def show(self, *flags):
         argv = ["threads.py", "diff-view", "t1", "--did", "Renamed it.", *flags]
@@ -3845,9 +3846,9 @@ class TestPushFix(unittest.TestCase):
         mock.patch.object(T.hunk, "owner_id", return_value="me").start()
         mock.patch.object(T.hunk, "user_notes", return_value=[("a.py", "new", 3, "this is wrong", "n1")]).start()
         mock.patch.object(T, "_git", return_value="/repo\n").start()
-        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1})     # seen while open
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1, "by_topic": {"": 1}})     # seen while open
         session.return_value = None                                        # the user closes it
-        self.assertEqual(T.hunk_window(), {"open": False, "notes": 1})
+        self.assertEqual(T.hunk_window(), {"open": False, "notes": 1, "by_topic": {"": 1}})
         with self.assertRaisesRegex(T.Handoff, "hunk-notes"):
             self.push()
         self.checks.commit_fixup.assert_not_called()
@@ -3858,7 +3859,7 @@ class TestPushFix(unittest.TestCase):
         self.assertIn("`a.py:3`", out.getvalue())
         self.assertIn("> this is wrong", out.getvalue())
         drop.assert_not_called()                                           # no viewer to drop from
-        self.assertEqual(T.hunk_window(), {"open": False, "notes": 0})     # handed over: spent
+        self.assertEqual(T.hunk_window(), {"open": False, "notes": 0, "by_topic": {}})     # handed over: spent
         self.push()
         self.checks.commit_fixup.assert_called_once()
 
@@ -3872,9 +3873,9 @@ class TestPushFix(unittest.TestCase):
         view = mock.patch.object(T.hunk, "find_view", return_value=("v1", "/repo")).start()
         mock.patch.object(T.hunk, "user_notes", return_value=[("q.ts", "new", 2, "why a string?", "u1")]).start()
         mock.patch.object(T, "_git", return_value="/repo\n").start()
-        self.assertEqual(T.hunk_window(), {"open": False, "notes": 0})                # none opened
+        self.assertEqual(T.hunk_window(), {"open": False, "notes": 0, "by_topic": {}})                # none opened
         T.remember_view("/repo", "t2", ["diff", "aaa..bbb"])
-        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1})
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1, "by_topic": {"t2": 1}})
         drop = mock.patch.object(T.hunk, "drop_note").start()
         source = mock.patch.object(T.note_view, "range_source", return_value="a\nkey = 'x'\n").start()
         with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes"]), \
@@ -3932,7 +3933,7 @@ class TestPushFix(unittest.TestCase):
         self.assertEqual([(n["topic"], n["load"], n["id"]) for n in T.moved_view_notes("/repo")],
                          [("t1", ["diff", "aaa..bbb"], "u1")])
         order.user_notes.return_value = []                                             # cleared
-        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1})
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 1, "by_topic": {"t1": 1}})
         source = mock.patch.object(T.note_view, "range_source", return_value="a\nkey = 'x'\n").start()
         mock.patch.object(T.hunk, "drop_note").start()
         out = self._main("hunk-notes")
@@ -3940,7 +3941,7 @@ class TestPushFix(unittest.TestCase):
         self.assertIn(T.tref("t1"), out)
         source.assert_called_once_with("/repo", ["diff", "aaa..bbb"], "new", "q.ts")
         self.assertEqual(T.moved_view_notes("/repo"), [])
-        self.assertEqual(T.hunk_window(), {"open": True, "notes": 0})
+        self.assertEqual(T.hunk_window(), {"open": True, "notes": 0, "by_topic": {}})
         self.assertEqual(self._main("hunk-notes"), "")                                 # once only
 
     def test_the_same_fix_loaded_again_leaves_its_notes_in_the_window(self):
@@ -3970,7 +3971,7 @@ class TestPushFix(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["threads.py", "hunk-window", "--iid", "3"]), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             T.main()
-        self.assertEqual(json.loads(out.getvalue()), {"open": True, "notes": 1})
+        self.assertEqual(json.loads(out.getvalue()), {"open": True, "notes": 1, "by_topic": {"": 1}})
         state.assert_not_called()
         drop.assert_not_called()
 
@@ -3988,7 +3989,7 @@ class TestPushFix(unittest.TestCase):
         T.hunk.keep_notes(T.notes_store("/repo"), "s0", [note])       # an earlier read's copy
         closed = mock.patch.object(T.hunk, "closed_viewer_notes",
                                    return_value=[("/k/1-1.json", [note, other])]).start()
-        self.assertEqual(T.hunk_window(), {"open": False, "notes": 2})
+        self.assertEqual(T.hunk_window(), {"open": False, "notes": 2, "by_topic": {"": 2}})
         closed.assert_called_with("/repo", "me")
         with self.assertRaisesRegex(T.Handoff, "hunk-notes"):
             self.push()
@@ -5071,6 +5072,102 @@ class TestResolveWithNoReply(unittest.TestCase):
         self.assertIn("closed: ", out.getvalue())
         self.assertIn("You resolved it", out.getvalue())
         self.assertIn("reacting on the praise failed: 403 Forbidden", err.getvalue())
+
+
+class TestNotesHoldTheirTopic(unittest.TestCase):
+    """A topic whose notes in the diff viewer are not read yet does nothing but read them,
+    and notes belong to the topic they were written on: the working-diff window's to the
+    topic whose fix it shows, the view window's to the pushed fix it shows. t1's fix is in
+    the working-diff window and t2's pushed fix in the view window, each with a note."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(T, "STATE_ROOT", folder.name).start()
+        mock.patch.object(T, "WINDOW_DIR", os.path.join(folder.name, "window")).start()
+        mock.patch.object(T, "VIEW_DIR", os.path.join(folder.name, "view")).start()
+        mock.patch.object(T.hunk, "installed", return_value=True).start()
+        mock.patch.object(T.hunk, "owner_id", return_value="me").start()
+        mock.patch.object(T.hunk, "find_session", return_value="w1").start()
+        self.view = mock.patch.object(T.hunk, "find_view", return_value=("v1", "/repo")).start()
+        mock.patch.object(T.hunk, "closed_viewer_notes", return_value=[]).start()
+        mock.patch.object(T, "_git", return_value="/repo\n").start()
+        mock.patch.object(T.note_view, "range_source", return_value=None).start()
+        self.windows = {"w1": [("a.py", "new", 3, "is this the fix?", "w:1")],
+                        "v1": [("q.ts", "new", 2, "why a string?", "v:1"),
+                               ("q.ts", "new", 4, "and here?", "v:2")]}
+        self.user_notes = mock.patch.object(
+            T.hunk, "user_notes", side_effect=lambda sid: self.windows.get(sid)).start()
+        mock.patch.object(T.hunk, "drop_note", side_effect=lambda sid, nid: self.windows.__setitem__(
+            sid, [n for n in self.windows[sid] if n[4] != nid])).start()
+        T.remember_work("/repo", "t1")
+        T.remember_view("/repo", "t2", ["diff", "aaa..bbb"])
+        self.state = {"topics": [{"id": "t1"}, {"id": "t2"}]}
+        mock.patch.object(T, "current_topic", return_value="t1").start()
+        mock.patch.object(T, "step_of", return_value="plan").start()
+        mock.patch.object(T, "local_state", return_value=("/state", self.state)).start()
+
+    def notes(self, *argv):
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes", *argv]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            T.main()
+        return out.getvalue()
+
+    def refused(self, tid):
+        try:
+            with redirect_stderr(io.StringIO()) as err:
+                T.refuse_while_notes(self.state, tid)
+        except SystemExit:
+            return err.getvalue()
+        return None
+
+    def test_each_topic_counts_its_own_notes(self):
+        self.assertEqual(T.hunk_window(self.state), {"open": True, "notes": 3, "by_topic": {"t1": 1, "t2": 2}})
+
+    def test_reading_one_topic_s_notes_hands_over_its_own_and_leaves_the_other_s(self):
+        out = self.notes("t1")
+        self.assertIn("is this the fix?", out)
+        self.assertNotIn("why a string?", out)
+        self.assertEqual(T.hunk_window(self.state)["by_topic"], {"t2": 2})
+        out = self.notes("t2")
+        self.assertIn("why a string?", out)
+        self.assertIn("and here?", out)
+        self.assertEqual(T.hunk_window(self.state)["by_topic"], {})
+
+    def test_a_topic_with_notes_waiting_refuses_until_they_are_read(self):
+        self.assertIn("hunk-notes t2", self.refused("t2"))
+        self.assertIn("hunk-notes t1", self.refused("t1"))
+        self.notes("t1")
+        self.assertIsNone(self.refused("t1"))                   # read: back at once
+        self.assertIsNotNone(self.refused("t2"))                # t2's still wait
+
+    def test_every_press_on_the_topic_is_refused_while_its_notes_wait(self):
+        mock.patch.object(T, "resolve_state", return_value=({}, 3, "/state", self.state)).start()
+        save = mock.patch.object(T, "save").start()
+        for argv in (["agree", "t2"], ["wait", "t2"], ["post", "t2"], ["resolve", "t2"],
+                     ["posted", "t2", "--ok"], ["drop-fix", "t2", "--aside", "--why", "later"],
+                     ["set", "t2", "--reply", "-"], ["merge", "t1", "t2"]):
+            with self.subTest(argv=argv), mock.patch.object(sys, "argv", ["threads.py", *argv]), \
+                    redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                T.main()
+            self.assertIn("read them first", err.getvalue())
+        save.assert_not_called()
+
+    def test_a_viewer_that_cannot_be_asked_holds_nothing_but_the_push(self):
+        self.windows["v1"] = None
+        self.assertEqual(T.hunk_window(self.state)["notes"], None)
+        self.assertIsNone(self.refused("t2"))
+
+    def test_notes_of_no_known_topic_are_the_current_topic_s(self):
+        os.remove(T.work_topic_path("/repo"))
+        self.assertEqual(T.hunk_window()["by_topic"], {"": 1, "t2": 2})
+        self.assertIsNotNone(self.refused("t1"))                # t1 is current
+        self.view.return_value = None
+        self.windows["v1"] = []
+        T.hunk.mark_shut(T.VIEW_DIR, "/repo")
+        mock.patch.object(T, "current_topic", return_value="t2").start()
+        self.assertIsNone(self.refused("t1"))                   # no longer current
 
 
 if __name__ == "__main__":

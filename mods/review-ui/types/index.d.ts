@@ -150,10 +150,12 @@ export type ReviewState = {
   iid: number
   title: string | null
   url?: string | null       // the MR on GitLab
-  // rework-mr, a fix waiting for its push: the diff viewer's window for it, and how many
-  // notes the user left there (null where the viewer could not be asked).
-  // The diff viewer window: rework-mr's for the fix shown, review-mr's for `topic`.
-  hunk?: { open: boolean; notes: number | null; topic?: string | null } | null
+  // The diff viewer's windows this session opened (rework-mr's for the fix shown and for a
+  // pushed fix, review-mr's for `topic`): whether one is open, how many notes the user left
+  // there that are not read yet (null where the viewer could not be asked), and how many of
+  // them each topic has (`by_topic`; "" for notes whose topic could not be told, which are
+  // the current topic's). A topic with notes offers nothing but to read them.
+  hunk?: { open: boolean; notes: number | null; topic?: string | null; by_topic?: Record<string, number> | null } | null
   // review-mr: the current topic's draft, while it is not posted yet: the sidebar shows it
   // under the lines it will be posted on.
   draft_text?: string | null

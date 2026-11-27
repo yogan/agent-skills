@@ -822,6 +822,15 @@ class TestNotesOutliveTheirViewer(unittest.TestCase):
         hunk.forget_notes(self.path)
         self.assertEqual(hunk.moved_notes(self.path), [])
 
+    def test_one_topic_s_moved_notes_go_and_another_s_stay(self):
+        other = ("b.py", "new", 7, "and here?", "n2")
+        hunk.keep_moved_notes(self.path, "t1", ["diff", "a..b"], [self.note])
+        hunk.keep_moved_notes(self.path, "t2", ["diff", "c..d"], [other])
+        hunk.forget_moved(self.path, ["n1"])
+        self.assertEqual([n["id"] for n in hunk.moved_notes(self.path)], ["n2"])
+        hunk.forget_moved(self.path, ["n2"])
+        self.assertFalse(os.path.exists(self.path))                     # the last one: the file goes
+
     def test_handed_over_the_copy_goes(self):
         hunk.keep_notes(self.path, "s1", [self.note])
         hunk.forget_notes(self.path)

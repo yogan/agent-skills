@@ -620,6 +620,31 @@ def keep_moved_notes(path, topic, load, notes):
     os.replace(tmp, path)
 
 
+def notes_on(by, tid, current):
+    """How many of the user's notes wait on topic `tid`, of `by` ({topic: count}, a skill's
+    count of its unread notes; "" for those whose topic cannot be told): its own, and those
+    of no known topic where it is the current one. None where `by` is (the viewer could not
+    be asked). Mirrors review.ts's `notesOn`."""
+    if by is None:
+        return None
+    return by.get(tid, 0) + (by.get("", 0) if tid == current else 0)
+
+
+def forget_moved(path, ids):
+    """Take the notes of these ids out of the copy at `path` (`keep_moved_notes`), once they
+    have reached the model; the rest stay, and the file goes with the last of them. A topic's
+    notes are handed over on their own, so the copy can hold another topic's still."""
+    ids = set(ids)
+    left = [n for n in moved_notes(path) if n.get("id") not in ids]
+    if not left:
+        forget_notes(path)
+        return
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(left, fh, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def forget_notes(path):
     """The kept copy goes, once its notes have reached the model."""
     try:

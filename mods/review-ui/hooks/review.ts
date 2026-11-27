@@ -272,7 +272,13 @@ export const iconOf = (label: string): string | undefined =>
     : label.startsWith('Link as ') ? '\u{F0339}' : undefined) // md-link_variant
 
 export const buttonsFor = (review: ReviewState | null): BandButton[] => {
-  if (review?.skill === 'rework-mr') return ordered(reworkButtons(review))
+  const all = review?.skill === 'rework-mr' ? ordered(reworkButtons(review)) : reviewButtons(review)
+  const topic = currentTopic(review)
+  const n = topic && review ? notesOn(review, topic.id) : 0
+  return topic && review && n ? notesOnly(review, topic, n, all) : all
+}
+
+const reviewButtons = (review: ReviewState | null): BandButton[] => {
   const buttons = stepButtons(review)
   const topic = currentTopic(review)
   // Every topic the person has open can be put off: to the end of the round, and once
@@ -282,30 +288,56 @@ export const buttonsFor = (review: ReviewState | null): BandButton[] => {
   // The author's push that changed its lines, to look at: never the recommendation.
   // (Another reviewer's thread offers it among its own, `peerButtons`.)
   const look = topic.fix_kept && !topic.peer ? [showFix] : []
-  // Notes of the person's in the diff viewer, waiting to be read: reading them comes first,
-  // as on rework-mr's card. In the window showing this topic, or in one they closed.
-  const notes = viewerNotesWait(review, topic.id) ? [readNotes(review)] : []
-  const lead = (bs: BandButton[]): BandButton[] => notes.length
-    ? [...notes, ...bs.map(b => (b.isPrimary ? { ...b, isPrimary: undefined } : b))] : bs
-  if (stepOf(topic) === 'none') return ordered(lead(wayOnSettled(review, topic, look)))
-  return ordered(lead([...buttons, ...look, ...(hasNext(review, topic.id) ? [{ key: 'next', label: 'Next', press: { kind: 'next' } } as BandButton] : [])]))
+  if (stepOf(topic) === 'none') return ordered(wayOnSettled(review, topic, look))
+  return ordered([...buttons, ...look, ...(hasNext(review, topic.id) ? [{ key: 'next', label: 'Next', press: { kind: 'next' } } as BandButton] : [])])
 }
 
-// review-mr: whether the person's notes in the diff viewer wait to be read on topic `tid`'s
-// card: those of the window showing it, or of one they closed, whatever it showed.
-export const viewerNotesWait = (review: ReviewState | null, tid: string): boolean => {
-  const h = review?.hunk
-  return !!h && (h.notes ?? 0) > 0 && (h.topic === tid || !h.open || !h.topic)
+// How many of the person's notes in the diff viewer wait to be read on topic `tid`: those
+// written on it, and those whose topic the scripts could not tell ("") where it is the
+// current one. Null where the viewer could not be asked: then nothing is hidden, and the
+// script behind a press decides. A state without the count per topic has all of them on
+// the current topic. Mirrors lib/hunk.py's `notes_on`.
+export const notesOn = (review: ReviewState, tid: string): number | null => {
+  const h = review.hunk
+  if (!h || h.notes === undefined) return 0
+  if (h.notes === null) return null
+  if (!h.by_topic) return tid === review.current ? h.notes : 0
+  return (h.by_topic[tid] ?? 0) + (tid === review.current ? h.by_topic[''] ?? 0 : 0)
 }
+
+// The way on from a card, which a topic whose notes wait keeps: Next (or the round its box
+// would open), Previous, another reviewer's thread's Next or Close.
+const WAY_ON = ['next', 'own-prev', 'peer-next']
+
+// A topic whose notes in the diff viewer wait to be read does nothing but read them (a note
+// may be what the person needs answered first): reading them is its card's one answer, and
+// the way on stays, so another topic can be worked on meanwhile. Every other press is
+// hidden, and the script behind it refuses for this topic until they are read (threads.py's
+// and findings.py's `refuse_while_notes`). Marking another reviewer's thread read on the way
+// on is something done on it: that way on leaves it as it is.
+const notesOnly = (review: ReviewState, topic: ReviewTopic, n: number, bs: BandButton[]): BandButton[] => [
+  readNotes(review, topic, n),
+  ...bs.filter(b => WAY_ON.includes(b.key)).map(b => ({
+    ...b, isPrimary: undefined,
+    ...(b.press.kind === 'peer-next' ? { press: { kind: 'peer-next' as const, to: b.press.to } } : {}),
+  })),
+]
 
 // The label of the press that reads the person's viewer notes, with how many wait where known.
 export const notesLabel = (n: number | null | undefined): string => (n ? `Read hunk notes (${n})` : 'Read hunk notes')
 
-// review-mr: the press that hands the person's viewer notes to the chat.
-const readNotes = (review: ReviewState): BandButton => ({
-  key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
-  press: ask(`Read my notes in the diff viewer (\`notes --iid ${review.iid}\`). ${SHOW_NOTES} Then put the gist under each numbered one in the window (\`reply <number>\`); one without a number is answered in the chat only.`),
-})
+// The press that hands topic `t`'s viewer notes to the chat, and only its: another topic's
+// wait for that topic's card. review-mr's stay in the window, where the agent answers them;
+// rework-mr's are answered in the chat, and on a fix waiting for its push may change it.
+const readNotes = (review: ReviewState, topic: ReviewTopic, n: number): BandButton => {
+  const t = topic.id
+  const prompt = review.skill !== 'rework-mr'
+    ? `Read my notes on ${t} in the diff viewer (\`notes ${t} --iid ${review.iid}\`). ${SHOW_NOTES} Then put the gist under each numbered one in the window (\`reply <number>\`); one without a number is answered in the chat only.`
+    : topic.step === 'fixed'
+      ? `Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes ${t}\`). ${SHOW_NOTES} Change the fix where they ask for it (and run its checks again), then show the fix again. ${SAY_FIRST} Pushing is my press on its card.`
+      : `Read my notes on ${t} in the diff viewer (\`hunk-notes ${t}\`). ${SHOW_NOTES} Answer them in the chat; I decide on ${t}'s card.`
+  return { key: 'hunk-notes', label: notesLabel(n), isPrimary: true, press: ask(prompt) }
+}
 
 // The step's own buttons; null where the step is not a topic's (the person's own review, a
 // comment of theirs to match), which are not put off.
@@ -576,15 +608,6 @@ const wayOnSettled = (review: ReviewState, topic: ReviewTopic, others: BandButto
   return [...others, ...(others.length === 0 ? way.map(b => ({ ...b, isPrimary: true as const })) : way)]
 }
 
-// rework-mr, at any step but a fix waiting for its push (which has its own): notes the person
-// wrote in the diff viewer, a pushed fix's, come first, the rest as they are.
-const reworkNotesFirst = (review: ReviewState, t: string, bs: BandButton[]): BandButton[] => {
-  if ((review.hunk?.notes ?? 0) <= 0) return bs
-  const read: BandButton = { key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
-    press: ask(`Read my notes in the diff viewer (\`hunk-notes\`). ${SHOW_NOTES} Answer them in the chat; I decide on ${t}'s card.`) }
-  return [read, ...bs.map(b => (b.isPrimary ? { ...b, isPrimary: undefined } : b))]
-}
-
 const reworkButtons = (review: ReviewState): BandButton[] => {
   const topic = currentTopic(review)
   if (!topic) return []
@@ -650,16 +673,12 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
       // The diff viewer: opened on a press, then read on one, once the person wrote there.
       // A change of mind is a prompt or a note in the viewer, so there is no Redo.
       // Notes wait whether the viewer is still open or not: the script keeps what the person
-      // wrote in one they closed since, and holds the push until it is read.
+      // wrote in one they closed since, and the card offers only to read them (`notesOnly`).
       const isOpen = review.hunk?.open === true
-      const hasNotes = (review.hunk?.notes ?? 0) > 0
-      // Notes to read, or the viewer to look in: an open window without notes is brought to
-      // the front (`hunk-show` loads the fix again there), a closed one opened.
-      const hunk: BandButton = hasNotes
-        ? { key: 'hunk-notes', label: notesLabel(review.hunk?.notes), isPrimary: true,
-          press: ask(`Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes\`). ${SHOW_NOTES} Change the fix where they ask for it (and run its checks again), then show the fix again. ${SAY_FIRST} Pushing is my press on its card.`) }
-        // A fix that differs from the plan agreed is looked at before it is pushed.
-        : { key: 'hunk', label: 'Review in hunk', press: { kind: 'hunk' }, ...(topic.differs && !isOpen ? { isPrimary: true as const } : {}) }
+      // The viewer to look in: an open window is brought to the front (`hunk-show` loads
+      // the fix again there), a closed one opened. A fix that differs from the plan agreed
+      // is looked at before it is pushed.
+      const hunk: BandButton = { key: 'hunk', label: 'Review in hunk', press: { kind: 'hunk' }, ...(topic.differs && !isOpen ? { isPrimary: true as const } : {}) }
       if (topic.checks !== 'passed') {
         // Push only for a fix whose checks passed on exactly these files.
         const again: BandButton = { key: 'check', label: topic.checks === 'failed' ? 'Fix the checks' : 'Run the checks',
@@ -667,14 +686,13 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
         bs = [again, hunk]
       } else {
         // "Ack": the person approves the change; the press pushes it and does nothing else.
-        // Not while notes wait: the push refuses until they are read, and comes back then.
         const isReviewFirst = topic.differs === true && !isOpen
         // A push that stopped on commits the remote holds would stop the same way again:
         // taking them in is what gets it through, and the person's yes to it.
         const push: BandButton = topic.push_behind
           ? { key: 'take-in', label: 'Take in and push', press: { kind: 'push', take_in: true }, ...(isReviewFirst ? {} : { isPrimary: true as const }) }
           : { key: 'push', label: 'Ack and push', press: { kind: 'push' }, ...(isReviewFirst ? {} : { isPrimary: true as const }) }
-        bs = hasNotes ? [hunk] : [push, hunk]
+        bs = [push, hunk]
       }
       // Made while another topic was current: keeping it is Ack and push, and this the other way.
       if (topic.made_on) bs = [...bs, { key: 'aside', label: 'Put aside', press: { kind: 'aside' } }]
@@ -731,12 +749,12 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
     default:
       // Nothing of the person's to do on it: a pushed fix can still be looked at, which
       // answers nothing, so it is no recommendation.
-      return reworkNotesFirst(review, t, wayOnSettled(review, topic, topic.fix_kept ? [showFix] : []))
+      return wayOnSettled(review, topic, topic.fix_kept ? [showFix] : [])
   }
   // The person wrote last on GitLab by hand (a question back): the topic may wait for the
   // reviewer's answer, one press.
   if (topic.you_last) bs = [...bs, handled('Wait for reviewer', 'wrote last on GitLab; it waits on the reviewer', 'You chose to wait for the reviewer')]
-  return reworkNotesFirst(review, t, [...primary(bs), ...wayOn(review, topic)])
+  return [...primary(bs), ...wayOn(review, topic)]
 }
 
 // The script arguments a press runs, for the presses that run one. `copy` takes more than

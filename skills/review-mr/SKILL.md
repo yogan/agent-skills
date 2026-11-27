@@ -711,7 +711,10 @@ write it, and every `reply`, as plain text, since the viewer shows backticks and
 typed. Then answer in the chat in a sentence or two, saying where the note is. Only the places
 they asked about, never a review of your own. Where `point` refuses (no window, it shows another
 topic, a line its diff does not show), name `file:line` in the chat instead. When they say done,
-or press Read hunk notes (the card offers it while notes wait), run `notes --iid <n>`. Each note
+or press Read hunk notes (the card offers it while notes wait), run `notes <t> --iid <n>`: `<t>`'s
+notes alone (the current topic's where none is named), as notes belong to the topic they were
+written on and another topic's wait for its own card. While a topic has notes not read yet,
+every command that acts on it (post, resolve, ack, drop, a draft stored) refuses until they are. Each note
 prints as a block (where it is, the code it sits on, the note quoted): paste it verbatim and answer
 under it in the chat, then `reply <number> '<gist>' --iid <n>`
 under it; a note without a `#number` (from a diff the window moved on from, or a window the

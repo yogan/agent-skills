@@ -507,7 +507,7 @@ Per topic:
    mind by the time the message was written. A `Stop` hook enforces the diff-view block actually
    reaching the user, the same way it does for `present`/`quote`/`reply-view`/`change-preview` —
    and it blocks an ACK request that has no `diff-view.sh` run behind it at all.)
-3. On ACK — **first, always, before anything else: `python3 $SD/threads.py hunk-notes`.**
+3. On ACK — **first, always, before anything else: `python3 $SD/threads.py hunk-notes <t>`.**
    The user reviews the diff in the viewer window and may answer by leaving notes on the
    lines themselves instead of typing them at you. **Any output at all means do NOT push:**
    answer each note, change what needs changing, and go back to step 2. Each note prints as
@@ -627,6 +627,10 @@ diff opens in a tmux window of its own — placed directly right of the one you 
 in — instead of filling the chat; `hunk-notes` reads back what the user wrote on the lines
 there, and `hunk-close` closes the window once the push lands. Without either, `diff-view.sh`
 prints the diff inline exactly as before — nothing to configure, and nothing else changes.
+**Notes belong to the topic they were written on** (the fix a window showed): `hunk-notes <t>`
+hands over `<t>`'s alone (the current topic's where none is named), and another topic's wait for
+its own card. While a topic has notes not read yet, every command that acts on it (agree, post,
+resolve, push, wait, a plan or a reply stored) refuses and names the `hunk-notes` to run first.
 **A window the user closed stays closed:** they have seen enough of the code. `hunk-notes`
 hands its notes over once, answer them in the chat, and `diff-view.sh` prints every fix
 inline from then on, until the user asks to see one in the viewer: `threads.py hunk-show <t>`.

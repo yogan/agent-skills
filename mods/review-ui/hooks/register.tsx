@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { ReviewCard, ReviewHost, ReviewOutcome, ReviewJudging, ReviewNote, ReviewNotice, ReviewPlaced, ReviewSession, ReviewState } from '../types'
 import {
-  argsFor, boxLookOf, buttonsFor, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, untilOf, waitingLine, waitingOf,
+  argsFor, boxLookOf, buttonsFor, notesOn, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, untilOf, waitingLine, waitingOf,
   type BandButton, type InboxLine,
 } from './review.ts'
 import {
@@ -397,16 +397,18 @@ const probeHunk = async ($: EngineInterface) => {
   try {
     const out = await runScript($, s, ['hunk-window'], undefined, 8_000)
     if (out.exitCode !== 0) return
-    const got = JSON.parse(out.stdout) as { open?: unknown; notes?: unknown; topic?: unknown }
+    const got = JSON.parse(out.stdout) as { open?: unknown; notes?: unknown; topic?: unknown; by_topic?: unknown }
     const next = {
       open: got.open === true,
       notes: typeof got.notes === 'number' ? got.notes : null,
       ...('topic' in got ? { topic: typeof got.topic === 'string' ? got.topic : null } : {}),
+      ...('by_topic' in got ? { by_topic: got.by_topic && typeof got.by_topic === 'object' ? got.by_topic as Record<string, number> : null } : {}),
     }
     const now = await read($, review)
     if (!now?.hunk || (await read($, working)) || (await read($, busy))) return
     const merged = { ...now.hunk, ...next }
-    if (merged.open === now.hunk.open && merged.notes === now.hunk.notes && merged.topic === now.hunk.topic) return
+    if (merged.open === now.hunk.open && merged.notes === now.hunk.notes && merged.topic === now.hunk.topic
+      && JSON.stringify(merged.by_topic ?? null) === JSON.stringify(now.hunk.by_topic ?? null)) return
     await update($, review, prev => (prev?.hunk ? { ...prev, hunk: { ...prev.hunk, ...next } } : prev))
   } catch {
     // the next period asks again
@@ -846,6 +848,8 @@ const askPlan = async ($: EngineInterface) => {
   const r = await read($, review)
   const t = tid && r?.skill === 'rework-mr' && r.current === tid ? r.topics.find(x => x.id === tid) : undefined
   if (!t?.plan_due || (await read($, working)) || (await read($, busy))) return
+  // Notes on it wait to be read: that comes first, and `propose` refuses until it has.
+  if (r && (notesOn(r, t.id) ?? 0) > 0) return
   // Still being judged: whether it needs the person is not known yet.
   if ((r?.judge?.topics ?? []).includes(t.id) && !(await read($, judging)).failed.includes(t.id)) return
   const key = `${t.id}@${t.plan_due}`
@@ -1769,8 +1773,9 @@ const WAY_KEYS = ['own-prev', 'next']
 
 // The keys that open the fix in the diff viewer, which the sidebar's files area carries too.
 const HUNK_KEYS = ['hunk', 'hunk-notes', 'hunk-pushed']
-// The key that reads the person's notes while some wait: the card's, not the sidebar's.
-const isNotesKey = (b: { key: string }, r: ReviewState): boolean => b.key === 'hunk-notes' && (r.hunk?.notes ?? 0) > 0
+// The key that reads the person's notes while some wait on the current topic: the card's,
+// not the sidebar's.
+const isNotesKey = (b: { key: string }, r: ReviewState): boolean => b.key === 'hunk-notes' && (notesOn(r, r.current ?? '') ?? 0) > 0
 
 // A view in its frame. A topic's title line is drawn in colour, as the panel draws the
 // topic's row: the severity icon in the severity's colour, the handle in the accent colour.

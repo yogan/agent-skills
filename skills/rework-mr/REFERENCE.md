@@ -57,7 +57,7 @@ push's `Fixed:` link.
    by the time the message was written. A `Stop` hook enforces the diff-view block actually
    reaching the user, the same way it does for `present`/`quote`/`reply-view`/`change-preview` —
    and it blocks an ACK request that has no `diff-view.sh` run behind it at all.)
-6. On ACK, **read the viewer's notes first**: `python3 $SD/threads.py hunk-notes`. The user
+6. On ACK, **read the viewer's notes first**: `python3 $SD/threads.py hunk-notes <t>`. The user
    may answer on the diff's own lines rather than in chat, and any output at all means do not
    push — answer each note and go back to step 5. No output means go ahead. Run it whatever
    they typed, so there is nothing for them to remember. Reading a note **removes it from

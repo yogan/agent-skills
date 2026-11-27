@@ -4,6 +4,7 @@ table, topic status derivation, and thread reconciliation.
 
 Run: `python3 skills/review-mr/scripts/test_findings.py` (stdlib only).
 """
+import argparse
 import contextlib
 import hashlib
 import io
@@ -5065,6 +5066,12 @@ class ViewerCase(unittest.TestCase):
         stub = patch.object(F, "STATE_ROOT", tmp.name)
         stub.start()
         self.addCleanup(stub.stop)
+        # Each test's own record of the windows it showed: what one window showed last
+        # decides whose topic its notes are, so a record left by another test would decide.
+        os.makedirs(os.path.join(tmp.name, "hunk-window"))
+        record = patch.object(F, "viewer_record_dir", lambda: os.path.join(tmp.name, "hunk-window"))
+        record.start()
+        self.addCleanup(record.stop)
 
     def kept(self):
         return F._kept_notes(F.kept_notes_path(self.CTX, 1, make=False))
@@ -5238,6 +5245,73 @@ class TestPointingOut(ViewerCase):
         self.assertIn("no diff viewer window of yours is open", err)
 
 
+class TestNotesHoldTheirTopic(ViewerCase):
+    """A topic whose notes in the diff viewer are not read yet does nothing but read them,
+    and notes belong to the topic they were written on: the window's to the topic it shows
+    (t3), a kept one to the topic it was kept with (t2). t2 is the current topic."""
+
+    def setUp(self):
+        super().setUp()
+        F.save(F.kept_notes_path(self.CTX, 1), [{"topic": "t2", "file": "a.py", "side": "new",
+                                                 "line": 1, "text": "was this asked?", "id": "user:0"}])
+        self.w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
+                            shows=self.shows(topic="t3"))
+        for p in (self.w.patches(), patch.object(F.hunk, "installed", lambda: True),
+                  patch.object(F.hunk, "in_tmux", lambda: True),
+                  patch.object(F.hunk, "owner_id", lambda: "me"),
+                  patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: [])):
+            p.__enter__()
+            self.addCleanup(p.__exit__, None, None, None)
+        F.hunk.mark_open(F.viewer_record_dir(), "mr1")         # `mark_shown`
+        self.state = new_state(slug=self.CTX["slug"], topics=[{"id": "t2", "thread_ids": []},
+                                                              {"id": "t3", "thread_ids": []}])
+
+    def refused(self, tid):
+        try:
+            with redirect_stderr(io.StringIO()) as err:
+                F.refuse_while_notes(self.state, tid)
+        except SystemExit:
+            return err.getvalue()
+        return None
+
+    def test_each_topic_counts_its_own_notes(self):
+        self.assertEqual(F.viewer_window_state(self.CTX["slug"], 1)["by_topic"], {"t3": 1, "t2": 1})
+
+    def test_every_press_on_the_topic_is_refused_while_its_notes_wait(self):
+        for argv in (["post", "t3"], ["resolve", "t3"], ["drop", "t3"], ["link", "t3"],
+                     ["posted", "t3", "--ok"], ["follow-up", "t3", "none"],
+                     ["set", "t3", "--state", "acked"], ["set", "t3", "--draft", "x"],
+                     ["merge", "t3", "t2"], ["leave", "--ack", "t3"]):
+            with self.subTest(argv=argv):
+                _out, err, code = self.run_cli(*argv, state=self.state)
+                self.assertEqual(code, 1)
+                self.assertIn("read them first (`findings.py notes t3`)", err)
+
+    def test_reading_one_topic_s_notes_frees_it_and_leaves_the_other_s(self):
+        self.assertIsNotNone(self.refused("t2"))
+        self.assertIsNotNone(self.refused("t3"))
+        out, _, _ = self.run_cli("notes", "t2", state=self.state)
+        self.assertIn("> was this asked?", out)
+        self.assertNotIn("why a list here?", out)
+        self.assertIsNone(self.refused("t2"))                   # read: back at once
+        self.assertIsNotNone(self.refused("t3"))                # t3's still wait
+        self.assertEqual(F.viewer_window_state(self.CTX["slug"], 1)["by_topic"], {"t3": 1})
+        self.run_cli("notes", "t3", state=self.state)
+        self.assertIsNone(self.refused("t3"))                   # printed is read: it stays in the window
+        self.assertEqual(len(self.w.notes), 1)
+
+    def test_the_background_judgment_is_not_refused(self):
+        with patch.object(F.press, "claimed", lambda: False):
+            self.assertEqual(F.acted_on("verdict", argparse.Namespace(topic="t3")), [])
+        with patch.object(F.press, "claimed", lambda: True):
+            self.assertEqual(F.acted_on("verdict", argparse.Namespace(topic="t3")), ["t3"])
+
+    def test_a_viewer_that_cannot_be_asked_holds_nothing(self):
+        self.w.answers = False
+        self.assertIsNone(F.viewer_window_state(self.CTX["slug"], 1)["notes"])
+        self.assertIsNone(self.refused("t3"))
+
+
 class TestReadingNotes(ViewerCase):
     def test_live_notes_are_numbered_and_kept_ones_named_as_gone(self):
         kept = F.kept_notes_path(self.CTX, 1)
@@ -5246,10 +5320,13 @@ class TestReadingNotes(ViewerCase):
         w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
                        shows=self.shows(topic="t3"))
         with w.patches():
-            out, _, code = self.run_cli("notes")
-        self.assertIsNone(code)
+            out, _, code = self.run_cli("notes", "t3")
+            self.assertIsNone(code)
+            self.assertEqual(shown(out), [
+                f"{F.note_view.ICON} #1 `src/basket.py:4` · {F.tref('t3')}", "", "> why a list here?"])
+            self.assertTrue(os.path.exists(kept))       # t2's: for t2's card
+            out, _, code = self.run_cli("notes", "t2")
         self.assertEqual(shown(out), [
-            f"{F.note_view.ICON} #1 `src/basket.py:4` · {F.tref('t3')}", "", "> why a list here?", "",
             f"{F.note_view.ICON} `src/cart.py:9` (removed line) · {F.tref('t2')}", "", "> this went?"])
         self.assertFalse(os.path.exists(kept))
         self.assertEqual(w.shows()["printed"], ["user:1"])
@@ -5323,7 +5400,7 @@ class TestReadingNotes(ViewerCase):
                 patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: closed):
             got = F.viewer_window_state(self.CTX["slug"], 1)
             other = F.viewer_window_state(self.CTX["slug"], 2)
-        self.assertEqual(got, {"open": True, "topic": "t3", "notes": 3})
+        self.assertEqual(got, {"open": True, "topic": "t3", "notes": 3, "by_topic": {"t3": 1, "t2": 1, "": 1}})
         self.assertEqual(other["open"], False)                    # it shows another MR
         self.assertEqual(len(w.notes), 2)
         self.assertTrue(os.path.exists(F.kept_notes_path(self.CTX, 1)))
@@ -5336,7 +5413,7 @@ class TestReadingNotes(ViewerCase):
                        shows=self.shows(topic="t3", load=["diff", "aaa..bbb", "--", "src/basket.py"]))
         with w.patches(), patch.object(F, "shown_source", lambda ctx, iid, load, side, path:
                                        asked.append((load[1], side, path)) or "a\nb\nc\nitems = []\n"):
-            out, _, _ = self.run_cli("notes")
+            out, _, _ = self.run_cli("notes", "t3")
         self.assertIn("► 4 | items = []", "\n".join(shown(out)))
         self.assertEqual(asked, [("aaa..bbb", "new", "src/basket.py")])
 
@@ -5373,7 +5450,7 @@ class TestReadingNotes(ViewerCase):
                     patch.object(F.hunk, "forget_viewer_files", lambda paths: None), \
                     patch.object(F, "shown_source", lambda ctx, iid, load, side, path:
                                  asked.append((load, side)) or "q\nr\n"):
-                out, _, _ = self.run_cli("notes")
+                out, _, _ = self.run_cli("notes", "t3")
         self.assertEqual(asked, [(["diff", "aaa..bbb"], "old")])
         self.assertIn("► 2 | r", "\n".join(shown(out)))
 

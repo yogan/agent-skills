@@ -1,8 +1,9 @@
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
+import type { ReviewState } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import { inboxMark } from '../hooks/panel.ts'
-import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, proposePrompt, sentenceOf, untilOf } from '../hooks/review.ts'
+import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, proposePrompt, sentenceOf, untilOf } from '../hooks/review.ts'
 import { BAR_LOWER, BAR_UPPER, barPaint, type BarLook, type BarSpec } from '../hooks/sidebar.ts'
 
 // The test runtime's timer, which the engine's types leave out (a mod has no timers of its own).
@@ -282,21 +283,32 @@ test("review-mr: the author's push that changed the topic's lines is shown in th
   expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('hunk-show t2 --pushed --iid 42')
 })
 
-// review-mr catches up with rework-mr: notes waiting in its diff viewer are read first, on the
-// card of the topic the window shows, or whatever card is up for a window the person closed.
-test('review-mr: notes waiting in the diff viewer are read first, on a press, answered in the chat', async ($, on) => {
+// A topic whose notes wait in the diff viewer does nothing but read them, in review-mr as in
+// rework-mr: a note may be what the person needs answered first. The way on stays.
+test('review-mr: notes waiting in the diff viewer are all its card offers, read on a press, answered in the chat', async ($, on) => {
   const w = world(on, [stateOf('t2', [{ ...topic('t2', 'needs_ack'), verdict: 'settled', fix_kept: true } as Topic],
-    { hunk: { open: true, topic: 't2', notes: 2 } })])
+    { hunk: { open: true, topic: 't2', notes: 2, by_topic: { t2: 2 } } })])
   await openReview($, w, view('t2'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Accept + resolve', 'Not enough…', 'Show fix in hunk', 'Analyse more', 'Next', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/notes --iid 42.*in the chat/)
+  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*in the chat/)
+})
+
+// Another reviewer's thread with notes on it: its way on stays, and marks nothing read on
+// the way, which is something done on it.
+test("review-mr: another reviewer's thread with notes waiting keeps its way on, marking nothing read", () => {
+  const peer = { ...topic('t2', 'needs_ack'), peer: true, watching: true, peer_view: { says: 'needs', advice: 'reply' } } as Topic
+  const state = JSON.parse(stateOf('t2', [peer, { ...topic('t3', 'open'), peer: true, watching: true } as Topic],
+    { hunk: { open: true, topic: 't2', notes: 1, by_topic: { t2: 1 } } })) as ReviewState
+  const got = buttonsFor(state)
+  expect(got.map(b => b.label)).toEqual(['Read hunk notes (1)', 'Next'])
+  expect(got[1]?.press).toEqual({ kind: 'peer-next', to: 't3' })
 })
 
 for (const [hunk, has, about] of [
-  [{ open: true, topic: 't1', notes: 1 }, false, "another topic's notes in an open window stay off this card"],
+  [{ open: true, topic: 't1', notes: 1, by_topic: { t1: 1 } }, false, "another topic's notes in an open window stay off this card"],
   [{ open: false, topic: null, notes: 1 }, true, "a closed window's notes come to the card that is up"],
   [{ open: true, topic: 't2', notes: 0 }, false, 'an open window with nothing written offers no reading'],
 ] as const) {
@@ -3731,17 +3743,67 @@ test('rework-mr: no push is offered while notes wait, and it comes back once the
   await after.unmount()
 })
 
-test("rework-mr: notes on a pushed fix's view window are read first, at its reply step too", async ($, on) => {
+test("rework-mr: notes on a pushed fix's view window are all its card offers, at its reply step too", async ($, on) => {
   const t2 = reworkTopic('t2', 'reply', { pushed: true, fix_kept: true })
-  const w = world(on, [reworkState('t2', [t2], { hunk: { open: true, notes: 2 } })])
+  const w = world(on, [reworkState('t2', [t2], { hunk: { open: true, notes: 2, by_topic: { t2: 2 } } })])
   await openRework($, w, reworkView('t2'))
   const ui = await mountStep($, 'terminal')
-  const got = await labels(ui)
-  expect(got[0]).toBe('Read hunk notes (2)')
-  expect(got).toContain('“Fixed” + resolve')
+  expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/hunk-notes.*answer them in the chat/i)
+  expect(w.prompts[0]).toMatch(/hunk-notes t2.*answer them in the chat/i)
+})
+
+// Notes belong to the topic they were written on: t1's wait on t1's card alone, t2's on t2's,
+// and reading one topic's leaves the other's waiting. Each card comes back whole the moment
+// its own notes are read.
+test('rework-mr: each topic with notes offers only to read its own, and gets its buttons back once read', async ($, on) => {
+  const t1 = reworkTopic('t1', 'reply', { pushed: true, fix_kept: true })
+  const t2 = reworkTopic('t2', 'fix')
+  const t3 = reworkTopic('t3', 'fix')
+  const at = (current: string, by_topic: Record<string, number>) =>
+    reworkState(current, [t1, t2, t3], { pass: 'fix', hunk: { open: true, notes: Object.values(by_topic).reduce((a, b) => a + b, 0), by_topic } })
+  const states = [at('t1', { t1: 1, t2: 2 })]
+  const w = world(on, states)
+  await openRework($, w, reworkView('t1'))
+  const t1Card = await mountStep($, 'terminal')
+  expect(await labels(t1Card)).toEqual(['Read hunk notes (1)', 'Next', 'Show sidebar'])
+  await t1Card.press({ key: 'hunk-notes' })
+  await t1Card.unmount()
+  expect(w.prompts[0]).toContain('`hunk-notes t1`')
+  states[0] = at('t1', { t2: 2 })                       // t1's read: the read command reads the state again
+  await openRework($, w, reworkView('t1'))
+  const back = await mountStep($, 'terminal')
+  expect(await labels(back)).toContain('“Fixed” + resolve')
+  expect(await labels(back)).not.toContain('Read hunk notes (2)')
+  await back.unmount()
+  states[0] = at('t2', { t2: 2 })                       // on to t2: its own still wait
+  await openRework($, w, reworkView('t2'))
+  const t2Card = await mountStep($, 'terminal')
+  expect(await labels(t2Card)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
+  await t2Card.unmount()
+  states[0] = at('t3', { t2: 2 })                       // a topic with none is as ever
+  await openRework($, w, reworkView('t3'))
+  const t3Card = await mountStep($, 'terminal')
+  expect(await labels(t3Card)).toEqual(['Fix it', 'Next', 'Show sidebar'])
+  await t3Card.unmount()
+})
+
+// A viewer that cannot be asked must not hide a card's buttons for as long as it is gone:
+// they stay, and the script behind a press decides.
+test('rework-mr: a viewer that cannot be asked hides nothing', async ($, on) => {
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: null, by_topic: null } })])
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Ack and push', 'Review in hunk', 'Show sidebar'])
+  await ui.unmount()
+})
+
+test('notes of no known topic are the current topic\'s', () => {
+  const r = { skill: 'rework-mr', current: 't1', topics: [], hunk: { open: true, notes: 3, by_topic: { '': 1, t2: 2 } } } as unknown as ReviewState
+  expect(notesOn(r, 't1')).toBe(1)
+  expect(notesOn(r, 't2')).toBe(2)
+  expect(notesOn({ ...r, hunk: { open: true, notes: null, by_topic: null } }, 't1')).toBeNull()
 })
 
 test('rework-mr: a fix that differs from the plan agreed is reviewed in hunk first', async ($, on) => {
