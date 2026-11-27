@@ -220,9 +220,11 @@ def show(target, cwd=None, after_amend=False, again=False):
     if sid:
         # Before the reload: notes on hidden files would not be taken along by `move_notes`.
         require_all_shown(sid, cwd)
-    # A window the author closed left its notes on disk: they go back into the new one,
-    # which therefore has to show the piece they were written on.
+    # A window the author closed left its notes on disk: those still waiting for an answer
+    # go back into the new one, which therefore has to show the piece they were written on.
+    # An exchange the agent answered stays in the closed window: a reopened one starts fresh.
     kept_paths, kept = ([], []) if sid else closed_notes(repo)
+    kept = [n for e in hunk.waiting(kept, is_author) for n in e["notes"]]
     saved = remembered_piece(repo) if kept else {}
     if kept and saved.get("target") not in (None, target):
         die(f"the window was closed holding {len(threads(kept))} diff note(s) on "
@@ -250,8 +252,9 @@ def show(target, cwd=None, after_amend=False, again=False):
     if kept:
         for line in restore_notes(shown[0], kept, saved.get("shows"), shows, files, cwd):
             print(line)
-        # Every note is in the new window now, or printed above: the copy has done its job.
-        hunk.forget_viewer_files(kept_paths)
+    # Every waiting note is in the new window now, or printed above: the copy has done its
+    # job, and what it held besides was answered.
+    hunk.forget_viewer_files(kept_paths)
 
 
 HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -388,8 +391,8 @@ def recreate(sid, thread, line, label):
 
 
 def restore_notes(sid, kept, old, new, files, cwd=None):
-    """Put the threads a closed window left (`kept`, in `hunk.notes`' shape) into the new
-    window `sid`, each onto where its code is now; return one line for the agent to pass on.
+    """Put the threads a closed window left waiting (`kept`, in `hunk.notes`' shape) into the
+    new window `sid`, each onto where its code is now; return one line for the agent to pass on.
 
     `old` is what the closed window showed (None when unknown: then every note keeps its
     line), `new` what the new one shows. A thread that cannot go back — its file no longer
@@ -447,10 +450,7 @@ def guard_switch(repo, args, cwd=None):
 
 def top_of(n, all_notes):
     """The id of the first note of the thread `n` is in."""
-    by_id = {m["id"]: m for m in all_notes}
-    while n["parent"] in by_id:
-        n = by_id[n["parent"]]
-    return n["id"]
+    return hunk.thread_root(n, all_notes)
 
 
 def is_author(n):
@@ -460,30 +460,16 @@ def is_author(n):
 
 def threads(all_notes):
     """[(number, root_id, location, waiting)] for every thread in the window, numbered from 1
-    in the order they were started.
-
-    A thread is a note plus the replies under it, however deep. `waiting` is what the author
-    has written since the agent last answered in it — empty once answered, and non-empty
-    again when the author answers back inside an answered thread.
-
-    The number is how a thread is referred to. A note's id (`user:1792059099183-1`) has to
-    be copied exactly, and a model copying it drops the `user:` prefix often enough to
-    matter; a small number does not get mangled. It stays put while the author adds notes,
-    which only ever adds a number at the end — but a thread that `move_notes` re-created
-    counts as started then, so after an amend the numbers are read afresh.
-    """
-    by_id = {n["id"]: n for n in all_notes}
-    grouped = {}
-    for n in all_notes:  # oldest first, so a thread's root comes before its replies
-        grouped.setdefault(top_of(n, all_notes), []).append(n)
+    in the order they were started (`hunk.exchanges`, the author's notes told by
+    `is_author`). `waiting` is what the author has written since the agent last answered in
+    it. A thread that `move_notes` re-created counts as started then, so after an amend the
+    numbers are read afresh."""
     out = []
-    for number, (tid, thread) in enumerate(grouped.items(), 1):
-        waiting = []
-        for n in thread:
-            waiting = waiting + [n["text"]] if is_author(n) else []
-        head = by_id[tid]
+    for e in hunk.exchanges(all_notes, is_author):
+        head = e["root"]
         side = "" if head["side"] == "new" else " (removed line)"
-        out.append((number, tid, f"{head['file']}:{head['line']}{side}", waiting))
+        out.append((e["number"], head["id"], f"{head['file']}:{head['line']}{side}",
+                    e["waiting"]))
     return out
 
 
@@ -510,8 +496,8 @@ def own_session(cwd=None):
     sid = hunk.installed() and hunk.find_session(repo, hunk.owner_id())
     if not sid:
         _, kept = closed_notes(repo)
-        if kept:
-            die(f"the window was closed; read its {len(threads(kept))} diff note(s) with "
+        if open_threads(kept):
+            die(f"the window was closed; read its {len(open_threads(kept))} diff note(s) with "
                 "`notes` and answer them in the chat")
         if user_closed(repo):
             die("the author closed the window: answer in the chat, and name places as "
@@ -622,15 +608,15 @@ def notes(cwd=None):
         print("no diff notes awaiting an answer")
     # Each on the code it was written on, quoted (lib/note_view.py): the chat shows it above
     # the answer.
-    by_id = {n["id"]: n for n in got}
+    # Open, the thread is in the window: its first words, then the author's since the last
+    # answer. Closed, the chat is all that is left of it: the whole exchange.
     blocks = []
-    for number, tid, _where, texts in waiting:
-        head = by_id[tid]
+    for e in hunk.waiting(got, is_author):
+        head = e["root"]
         source = piece_source(shows, is_work, head["side"], head["file"], cwd)
-        # The author's own first words lead, then what they wrote since the last answer.
-        said = texts if not is_author(head) or texts[:1] == [head["text"]] else [head["text"], *texts]
-        blocks.append(note_view.note_md(head["file"], head["side"], head["line"], said,
-                                        source, number=number, end=head.get("end")))
+        blocks.append(note_view.exchange_md(e, source, whole=not sid,
+                                            number=e["number"] if sid else None,
+                                            is_user=is_author))
     if blocks:
         print(note_view.notes_md(blocks))
     if not sid:
@@ -639,16 +625,9 @@ def notes(cwd=None):
 
 
 def answering(tid, all_notes):
-    """The note an answer to thread `tid` goes under: the author's latest in it, or its
-    first note when the author has written nothing there.
-
-    Under the first note it would be a sibling of every reply already there, and the
-    viewer shows an agent's replies above the author's among siblings, whatever their
-    age — so an answer to the author's reply would appear above the reply it answers.
-    Nested under that reply, it reads in order.
-    """
-    mine = [n for n in all_notes if top_of(n, all_notes) == tid and is_author(n)]
-    return mine[-1]["id"] if mine else tid
+    """The note an answer to thread `tid` goes under (`hunk.answering`)."""
+    return hunk.answering(next(e for e in hunk.exchanges(all_notes, is_author)
+                               if e["root"]["id"] == tid), is_author)
 
 
 def reply(ref, text, cwd=None):

@@ -3751,7 +3751,7 @@ test("rework-mr: notes on a pushed fix's view window are all its card offers, at
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/hunk-notes t2.*answer them in the chat/i)
+  expect(w.prompts[0]).toMatch(/hunk-notes t2.*`hunk-reply <number>`.*in the chat only/)
 })
 
 // Notes belong to the topic they were written on: t1's wait on t1's card alone, t2's on t2's,

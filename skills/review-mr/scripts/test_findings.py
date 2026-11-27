@@ -5011,12 +5011,6 @@ class FakeViewer:
         self.notes.append(self.note(nid, "agent", text, file, line, side, parent))
         return nid
 
-    def user_notes(self, sid):
-        if not self.answers:
-            return None
-        return [(n["file"], n["side"], n["line"], n["text"], n["id"]) for n in self.notes
-                if n["source"] == "user"]
-
     def all_notes(self, sid):
         return [dict(n) for n in self.notes] if self.answers else None
 
@@ -5046,7 +5040,7 @@ class FakeViewer:
     def patches(self, window="s1"):
         stack = contextlib.ExitStack()
         stack.enter_context(patch.object(F, "viewer_window", lambda: window))
-        for name, fn in (("user_notes", self.user_notes), ("notes", self.all_notes),
+        for name, fn in (("notes", self.all_notes),
                          ("clear_all_notes", self.clear_all_notes), ("drop_note", self.drop_note),
                          ("reply", self.reply), ("point", self.point),
                          ("mark", lambda sid, key: self.marks.get(key, "")),
@@ -5112,14 +5106,24 @@ class TestViewerMovesOn(ViewerCase):
         self.assertEqual([(n["topic"], n["file"], n["line"], n["text"]) for n in self.kept()],
                          [("t2", "src/basket.py", 4, "why a list here?")])
 
-    def test_a_note_notes_printed_already_is_not_kept(self):
-        """It has reached the model, and was answered there: kept, it came back as
-        unanswered on the next `notes`, once the window had moved on."""
-        w = FakeViewer([self.USER], shows=self.shows(printed=["user:1"], answered=["user:1"]))
+    def test_a_note_answered_in_the_window_is_not_kept(self):
+        """It has been read, and answered under it: kept, it came back as unanswered on the
+        next `notes`, once the window had moved on."""
+        answer = FakeViewer.note("mcp:9", "agent", "it keeps the order", parent="user:1")
+        w = FakeViewer([self.USER, answer], shows=self.shows())
         with w.patches():
             F.clear_notes_before_load(self.CTX, 1, ["patch", "/d/diff-t3.patch"], "new patch")
         self.assertEqual(w.notes, [])
         self.assertEqual(self.kept(), [])
+
+    def test_a_reply_to_the_answer_is_kept_with_its_whole_thread(self):
+        answer = FakeViewer.note("mcp:9", "agent", "it keeps the order", parent="user:1")
+        again = FakeViewer.note("user:9", "user", "so should we remove it?", parent="mcp:9")
+        w = FakeViewer([self.USER, answer, again], shows=self.shows())
+        with w.patches():
+            F.clear_notes_before_load(self.CTX, 1, ["patch", "/d/diff-t3.patch"], "new patch")
+        self.assertEqual([(n["id"], n["topic"]) for n in self.kept()],
+                         [("user:1", "t2"), ("mcp:9", "t2"), ("user:9", "t2")])
 
     def test_a_note_kept_once_is_not_kept_twice(self):
         w = FakeViewer([self.USER], shows=self.shows(), clears=False)
@@ -5252,14 +5256,14 @@ class TestNotesHoldTheirTopic(ViewerCase):
 
     def setUp(self):
         super().setUp()
-        F.save(F.kept_notes_path(self.CTX, 1), [{"topic": "t2", "file": "a.py", "side": "new",
-                                                 "line": 1, "text": "was this asked?", "id": "user:0"}])
+        F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note(
+            "user:0", "user", "was this asked?", file="a.py", line=1), "topic": "t2"}])
         self.w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
                             shows=self.shows(topic="t3"))
         for p in (self.w.patches(), patch.object(F.hunk, "installed", lambda: True),
                   patch.object(F.hunk, "in_tmux", lambda: True),
                   patch.object(F.hunk, "owner_id", lambda: "me"),
-                  patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: [])):
+                  patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: ([], []))):
             p.__enter__()
             self.addCleanup(p.__exit__, None, None, None)
         F.hunk.mark_open(F.viewer_record_dir(), "mr1")         # `mark_shown`
@@ -5285,7 +5289,7 @@ class TestNotesHoldTheirTopic(ViewerCase):
             with self.subTest(argv=argv):
                 _out, err, code = self.run_cli(*argv, state=self.state)
                 self.assertEqual(code, 1)
-                self.assertIn("read them first (`findings.py notes t3`)", err)
+                self.assertIn("read them first (`findings.py notes t3`) and answer each", err)
 
     def test_reading_one_topic_s_notes_frees_it_and_leaves_the_other_s(self):
         self.assertIsNotNone(self.refused("t2"))
@@ -5297,8 +5301,13 @@ class TestNotesHoldTheirTopic(ViewerCase):
         self.assertIsNotNone(self.refused("t3"))                # t3's still wait
         self.assertEqual(F.viewer_window_state(self.CTX["slug"], 1)["by_topic"], {"t3": 1})
         self.run_cli("notes", "t3", state=self.state)
-        self.assertIsNone(self.refused("t3"))                   # printed is read: it stays in the window
-        self.assertEqual(len(self.w.notes), 1)
+        self.assertIsNotNone(self.refused("t3"))                # printed, not answered: it waits
+        self.run_cli("reply", "1", "order matters", state=self.state)
+        self.assertIsNone(self.refused("t3"))                   # answered in the window
+        self.assertEqual(len(self.w.notes), 2)                  # and both stay there
+        self.w._add("mcp:n1", "src/basket.py", 4, "new", "so should we remove it?")
+        self.w.notes[-1]["source"] = "user"
+        self.assertIsNotNone(self.refused("t3"))                # the user answered back
 
     def test_the_background_judgment_is_not_refused(self):
         with patch.object(F.press, "claimed", lambda: False):
@@ -5315,8 +5324,8 @@ class TestNotesHoldTheirTopic(ViewerCase):
 class TestReadingNotes(ViewerCase):
     def test_live_notes_are_numbered_and_kept_ones_named_as_gone(self):
         kept = F.kept_notes_path(self.CTX, 1)
-        F.save(kept, [{"topic": "t2", "file": "src/cart.py", "side": "old", "line": 9,
-                       "text": "this went?", "id": "user:0"}])
+        F.save(kept, [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",
+                                         line=9, side="old"), "topic": "t2"}])
         w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
                        shows=self.shows(topic="t3"))
         with w.patches():
@@ -5329,21 +5338,36 @@ class TestReadingNotes(ViewerCase):
         self.assertEqual(shown(out), [
             f"{F.note_view.ICON} `src/cart.py:9` (removed line) · {F.tref('t2')}", "", "> this went?"])
         self.assertFalse(os.path.exists(kept))
-        self.assertEqual(w.shows()["printed"], ["user:1"])
         self.assertEqual(len(w.notes), 1)               # stays until the topic is acked
 
     def test_a_number_stays_the_notes_and_an_answered_one_is_not_repeated(self):
         w = FakeViewer([FakeViewer.note("user:1", "user", "first"),
+                        FakeViewer.note("mcp:1", "agent", "answered", parent="user:1"),
                         FakeViewer.note("user:2", "user", "second")],
-                       shows=self.shows(printed=["user:2"], answered=["user:2"]))
+                       shows=self.shows())
         with w.patches():
             out, _, _ = self.run_cli("notes")
-        self.assertEqual(shown(out), [f"{F.note_view.ICON} #2 `src/basket.py:4` · {F.tref('t2')}", "", "> first"])
+        self.assertEqual(shown(out), [f"{F.note_view.ICON} #2 `src/basket.py:4` · {F.tref('t2')}", "", "> second"])
+
+    def test_a_reply_to_the_answer_waits_and_is_shown_after_the_words_it_answers(self):
+        """In demo !2 such a reply was counted and shown alone, "so should we remove it?",
+        with nothing to say what "it" was."""
+        w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?"),
+                        FakeViewer.note("mcp:1", "agent", "order matters", parent="user:1"),
+                        FakeViewer.note("user:2", "user", "so should we remove it?", parent="mcp:1")],
+                       shows=self.shows())
+        with w.patches():
+            self.assertEqual(F.viewer_window_state(self.CTX["slug"], 1)["notes"], 1)
+            out, _, _ = self.run_cli("notes")
+            self.assertEqual(shown(out), [f"{F.note_view.ICON} #1 `src/basket.py:4` · {F.tref('t2')}",
+                                          "", "> why a list here?", "", "> so should we remove it?"])
+            self.run_cli("reply", "1", "yes, the order is kept elsewhere")
+            self.assertEqual(w.notes[-1]["parent"], "user:2")      # under the reply it answers
+            self.assertEqual(F.viewer_window_state(self.CTX["slug"], 1)["notes"], 0)
 
     def test_a_viewer_that_does_not_answer_forgets_nothing(self):
         kept = F.kept_notes_path(self.CTX, 1)
-        F.save(kept, [{"topic": "t2", "file": "a.py", "side": "new", "line": 1, "text": "x",
-                       "id": "user:0"}])
+        F.save(kept, [{**FakeViewer.note("user:0", "user", "x", file="a.py", line=1), "topic": "t2"}])
         w = FakeViewer(shows=self.shows(), answers=False)
         with w.patches():
             _, err, code = self.run_cli("notes")
@@ -5352,8 +5376,8 @@ class TestReadingNotes(ViewerCase):
         self.assertTrue(os.path.exists(kept))
 
     def test_kept_notes_are_read_without_a_window(self):
-        F.save(F.kept_notes_path(self.CTX, 1), [{"topic": "t2", "file": "a.py", "side": "new",
-                                                 "line": 1, "text": "x", "id": "user:0"}])
+        F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "x", file="a.py", line=1),
+                                                 "topic": "t2"}])
         with patch.object(F, "viewer_window", lambda: None):
             out, _, code = self.run_cli("notes")
         self.assertIsNone(code)
@@ -5380,29 +5404,31 @@ class TestReadingNotes(ViewerCase):
             F.hunk.mark_open(F.viewer_record_dir(), "mr1")
             with patch.object(F, "viewer_window", lambda: None), \
                     patch.object(F.hunk, "installed", lambda: True), \
-                    patch.object(F.hunk, "closed_viewer_notes",
-                                 lambda repo, tag: [("/k/7.json", [("a.py", "new", 3, "why?", "user:5")])]), \
+                    patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: (
+                        ["/k/7.json"], [FakeViewer.note("user:5", "user", "why?", file="a.py", line=3)])), \
                     patch.object(F.hunk, "forget_viewer_files", lambda paths: None):
                 self.assertTrue(F.viewer_ever_shown(1))
                 self.run_cli("notes")
                 self.assertFalse(F.viewer_ever_shown(1))
 
     def test_the_window_state_counts_what_waits_and_takes_nothing_out(self):
-        """For the card's button, as rework-mr's: notes `notes` printed already are read, a
-        kept one and one left in a window the user closed still wait; nothing is dropped."""
-        F.save(F.kept_notes_path(self.CTX, 1), [{"topic": "t2", "file": "a.py", "side": "new",
-                                                 "line": 1, "text": "x", "id": "user:0"}])
-        w = FakeViewer([FakeViewer.note("user:1", "user", "read already"),
+        """For the card's button, as rework-mr's: a note answered in the window waits no
+        more, a kept one and one left in a window the user closed still wait; nothing is
+        dropped."""
+        F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "x", file="a.py", line=1),
+                                                 "topic": "t2"}])
+        w = FakeViewer([FakeViewer.note("user:1", "user", "answered already"),
+                        FakeViewer.note("mcp:1", "agent", "this is why", parent="user:1"),
                         FakeViewer.note("user:2", "user", "new")],
-                       shows=self.shows(topic="t3", printed=["user:1"]))
-        closed = [("/k/7.json", [("b.py", "new", 2, "why?", "user:5")])]
+                       shows=self.shows(topic="t3"))
+        closed = (["/k/7.json"], [FakeViewer.note("user:5", "user", "why?", file="b.py", line=2)])
         with w.patches(), patch.object(F.hunk, "owner_id", lambda: "me"), \
-                patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: closed):
+                patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: closed):
             got = F.viewer_window_state(self.CTX["slug"], 1)
             other = F.viewer_window_state(self.CTX["slug"], 2)
         self.assertEqual(got, {"open": True, "topic": "t3", "notes": 3, "by_topic": {"t3": 1, "t2": 1, "": 1}})
         self.assertEqual(other["open"], False)                    # it shows another MR
-        self.assertEqual(len(w.notes), 2)
+        self.assertEqual(len(w.notes), 3)
         self.assertTrue(os.path.exists(F.kept_notes_path(self.CTX, 1)))
 
     def test_a_note_is_shown_on_the_code_the_window_showed(self):
@@ -5442,11 +5468,12 @@ class TestReadingNotes(ViewerCase):
             record = F.hunk.session_file(F.viewer_record_dir(), "mr1")
             with open(record, "w") as fh:
                 json.dump({"topic": "t3", "load": ["diff", "aaa..bbb"]}, fh)
-            closed = [("/k/7.json", [("src/a.py", "old", 2, "why?", "user:5")])]
+            closed = (["/k/7.json"], [FakeViewer.note("user:5", "user", "why?", file="src/a.py",
+                                                      line=2, side="old")])
             asked = []
             with patch.object(F, "viewer_window", lambda: None), \
                     patch.object(F.hunk, "installed", lambda: True), \
-                    patch.object(F.hunk, "closed_viewer_notes", lambda repo, tag: closed), \
+                    patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: closed), \
                     patch.object(F.hunk, "forget_viewer_files", lambda paths: None), \
                     patch.object(F, "shown_source", lambda ctx, iid, load, side, path:
                                  asked.append((load, side)) or "q\nr\n"):
@@ -5458,17 +5485,27 @@ class TestReadingNotes(ViewerCase):
         """Closing it is the user saying they have seen enough of that diff: their notes are
         answered in the chat, and a window opened later holds none of them."""
         forgotten, asked = [], []
-        closed = [("/k/7.json", [("src/a.py", "new", 3, "why?", "user:5")])]
+        n = FakeViewer.note
+        closed = (["/k/7.json"], [n("user:5", "user", "why?", file="src/a.py", line=3),
+                                  n("user:6", "user", "done with", file="src/a.py", line=9),
+                                  n("mcp:6", "agent", "noted", parent="user:6"),
+                                  n("user:7", "user", "but here?", file="src/a.py", line=12),
+                                  n("mcp:7", "agent", "it is the cap", parent="user:7"),
+                                  n("user:8", "user", "raise it then", parent="mcp:7")])
         with patch.object(F, "viewer_window", lambda: None), \
                 patch.object(F.hunk, "installed", lambda: True), \
                 patch.object(F.hunk, "owner_id", lambda: "me"), \
-                patch.object(F.hunk, "closed_viewer_notes",
+                patch.object(F.hunk, "closed_viewer_threads",
                              lambda repo, tag: asked.append((repo, tag)) or closed), \
                 patch.object(F.hunk, "forget_viewer_files", forgotten.extend):
             out, _, code = self.run_cli("notes")
         self.assertIsNone(code)
+        # What waits, the whole exchange each, the agent's answers in it; the answered one
+        # is not handed over. No number: nothing in that window can be answered any more.
         self.assertEqual(shown(out), [
-            f"{F.note_view.ICON} `src/a.py:3`", "", "> why?"])
+            f"{F.note_view.ICON} `src/a.py:3`", "", "> why?", "",
+            f"{F.note_view.ICON} `src/a.py:12`", "", "> but here?", "",
+            f"{F.note_view.AGENT} it is the cap", "", "> raise it then"])
         self.assertEqual(asked, [(None, f"me{F.hunk.VIEW_TAG}")])
         self.assertEqual(forgotten, ["/k/7.json"])
 
@@ -5482,19 +5519,18 @@ class TestReadingNotes(ViewerCase):
 
     def test_a_reply_goes_under_the_numbered_note(self):
         w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
-                       shows=self.shows(printed=["user:1"]))
+                       shows=self.shows())
         with w.patches():
             out, _, code = self.run_cli("reply", "#1", "order matters here")
         self.assertIsNone(code)
         self.assertEqual([(n["parent"], n["text"]) for n in w.notes if n["source"] == "agent"],
                          [("user:1", "order matters here")])
-        self.assertEqual(w.shows()["answered"], ["user:1"])
         self.assertEqual(out.strip(), "answered #1 under the note on src/basket.py:4")
 
     def test_a_number_notes_never_gave_is_refused(self):
         w = FakeViewer([FakeViewer.note("user:1", "user", "x")], shows=self.shows())
         with w.patches():
-            _, err, code = self.run_cli("reply", "1", "y")
+            _, err, code = self.run_cli("reply", "2", "y")
         self.assertEqual(code, 1)
         self.assertIn("`notes` numbers them", err)
 
@@ -5512,19 +5548,19 @@ class TestAckClearsTheViewer(ViewerCase):
         with w.patches():
             return self.run_cli("set", topic, "--state", "acked")
 
-    def test_the_agents_notes_and_the_printed_users_go(self):
-        w = FakeViewer(self.notes(), shows=self.shows(printed=["user:1", "user:2"]))
+    def test_the_agents_notes_and_the_answered_users_go(self):
+        w = FakeViewer(self.notes()[:3] + self.notes()[3:4], shows=self.shows())
         _, _, code = self.ack(w)
         self.assertIsNone(code)
         self.assertEqual(w.notes, [])
 
-    def test_a_note_never_printed_stays_with_the_thread_above_it(self):
-        w = FakeViewer(self.notes(), shows=self.shows(printed=["user:1"]))
+    def test_a_note_not_answered_stays_with_the_thread_above_it(self):
+        w = FakeViewer(self.notes(), shows=self.shows())
         self.ack(w)
         self.assertEqual([n["id"] for n in w.notes], ["mcp:c", "user:2"])
 
     def test_a_window_on_another_topic_is_left_alone(self):
-        w = FakeViewer(self.notes(), shows=self.shows(topic="t3", printed=["user:1"]))
+        w = FakeViewer(self.notes(), shows=self.shows(topic="t3"))
         self.ack(w)
         self.assertEqual(len(w.notes), 5)
 

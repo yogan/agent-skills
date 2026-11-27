@@ -709,7 +709,7 @@ class TestNotes(unittest.TestCase):
             self.assertEqual(hunk.add_notes("s1", []), 0)
             run.assert_not_called()
 
-    def test_user_notes_are_read_back_with_their_anchor(self):
+    def test_notes_are_read_back_with_their_anchor(self):
         """The payload here is CAPTURED from `hunk session comment list --type all --json`,
         not written from the docs. An invented fixture is what hid the bug this replaces:
         `comment add` TAKES `newLine`/`summary`, so a hand-made fixture naturally used
@@ -727,7 +727,8 @@ class TestNotes(unittest.TestCase):
                  "hunkIndex": 1, "oldRange": [7, 9], "body": "this one",
                  "createdAt": "2026-09-17T08:07:00.000Z", "editable": True}]})
         with patch.object(hunk, "_run", run):
-            self.assertEqual(hunk.user_notes("s1"),
+            self.assertEqual([(n["file"], n["side"], n["line"], n["text"], n["id"])
+                              for n in hunk.notes("s1")],
                              [("a.tsx", "new", 42, "why not keep the map?", "mcp:abc"),
                               ("b.tsx", "old", 7, "this one", "mcp:def")])
 
@@ -739,12 +740,12 @@ class TestNotes(unittest.TestCase):
         with patch.object(hunk, "_run", lambda *a, **k: (0, _json.dumps({"comments": [
                 {"noteId": "n1", "filePath": "b.tsx", "oldRange": [7, 9],
                  "body": "why drop this?"}]}))):
-            self.assertEqual(hunk.user_notes("s1")[0][1], "old")
+            self.assertEqual(hunk.notes("s1")[0]["side"], "old")
 
-    def test_no_user_notes_reads_as_an_empty_list(self):
+    def test_no_notes_reads_as_an_empty_list(self):
         import json as _json
         with patch.object(hunk, "_run", lambda *a, **k: (0, _json.dumps({"comments": []}))):
-            self.assertEqual(hunk.user_notes("s1"), [])
+            self.assertEqual(hunk.notes("s1"), [])
 
     def test_a_viewer_that_cannot_be_asked_is_not_an_empty_window(self):
         """The one that matters. Callers read [] as "nothing to answer, push it", so a
@@ -752,7 +753,7 @@ class TestNotes(unittest.TestCase):
         None — otherwise a user who wrote "don't push this yet" is overruled by a hiccup."""
         for bad in [(1, ""), (0, "not json"), (0, "{}"), (0, '{"comments": null}')]:
             with patch.object(hunk, "_run", lambda *a, **k: bad):
-                self.assertIsNone(hunk.user_notes("s1"), bad)
+                self.assertIsNone(hunk.notes("s1"), bad)
 
     def test_dropping_a_note_is_a_call_of_its_own(self):
         """Separate from the read on purpose: the caller prints first and drops after, so
@@ -773,7 +774,7 @@ class TestNotes(unittest.TestCase):
             return 0, _json.dumps({"comments": [
                 {"noteId": "n1", "filePath": "a.py", "newRange": [1, 1], "body": "x"}]})
         with patch.object(hunk, "_run", run):
-            hunk.user_notes("s1")
+            hunk.notes("s1")
         self.assertEqual(calls, ["list"])
 
     def test_a_refused_drop_says_so(self):
@@ -787,6 +788,12 @@ class TestNotes(unittest.TestCase):
             run.assert_not_called()
 
 
+def note(nid, text, file="a.py", line=3, side="new", source="user", parent=None):
+    """A note in `hunk.notes`' shape."""
+    return {"id": nid, "parent": parent, "source": source, "author": source, "file": file,
+            "side": side, "line": line, "end": line, "text": text, "at": nid}
+
+
 class TestNotesOutliveTheirViewer(unittest.TestCase):
     """The viewer holds notes in memory and forgets them with its window: the copy each read
     leaves on disk is what a note closed over is read from."""
@@ -795,7 +802,7 @@ class TestNotesOutliveTheirViewer(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.path = os.path.join(self._tmp.name, "kept", "notes.json")
-        self.note = ("a.py", "new", 3, "stop, this is wrong", "n1")
+        self.note = note("n1", "stop, this is wrong")
 
     def test_a_note_seen_in_a_live_viewer_is_there_once_the_viewer_is_gone(self):
         hunk.keep_notes(self.path, "s1", [self.note])
@@ -813,17 +820,25 @@ class TestNotesOutliveTheirViewer(unittest.TestCase):
         hunk.keep_notes(self.path, "s2", [])
         self.assertEqual(hunk.kept_notes(self.path, but="s2"), [self.note])
 
+    def test_a_copy_from_before_the_agent_s_notes_were_kept_reads_as_the_user_s(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as fh:
+            json.dump({"s1": [["a.py", "old", 3, "why?", "n1"]]}, fh)
+        got = hunk.kept_notes(self.path)
+        self.assertEqual([(n["id"], n["source"], n["side"], n["text"]) for n in got],
+                         [("n1", "user", "old", "why?")])
+        self.assertEqual(len(hunk.waiting(got)), 1)
+
     def test_notes_a_window_moved_on_from_keep_their_topic_and_load_once_each(self):
         hunk.keep_moved_notes(self.path, "t1", ["diff", "a..b"], [self.note])
         hunk.keep_moved_notes(self.path, "t2", ["diff", "c..d"], [self.note])   # kept already
         self.assertEqual(hunk.moved_notes(self.path), [
-            {"topic": "t1", "file": "a.py", "side": "new", "line": 3,
-             "text": "stop, this is wrong", "id": "n1", "load": ["diff", "a..b"]}])
+            {**self.note, "topic": "t1", "load": ["diff", "a..b"]}])
         hunk.forget_notes(self.path)
         self.assertEqual(hunk.moved_notes(self.path), [])
 
     def test_one_topic_s_moved_notes_go_and_another_s_stay(self):
-        other = ("b.py", "new", 7, "and here?", "n2")
+        other = note("n2", "and here?", file="b.py", line=7)
         hunk.keep_moved_notes(self.path, "t1", ["diff", "a..b"], [self.note])
         hunk.keep_moved_notes(self.path, "t2", ["diff", "c..d"], [other])
         hunk.forget_moved(self.path, ["n1"])
@@ -849,24 +864,26 @@ class TestAgentNotesAreResetPerRound(unittest.TestCase):
     has been rewritten since, and the viewer re-anchors them by line number — so they end
     up pointing confidently at whatever now sits on that line."""
 
-    def test_showing_a_diff_clears_the_agents_earlier_notes(self):
-        fake = FakeRun([session("mine", REPO, "%3")], owners={"%3": "me"})
-        with patch.object(hunk, "_run", fake):
-            self.assertIsNotNone(HunkCase.show(self, fake))
-        self.assertIn(["hunk", "session", "comment", "clear", "mine", "--yes", "--json"],
-                      fake.calls)
+    NOTES = [note("mcp:a", "the loop", source="agent"),
+             note("n1", "why?"), note("mcp:b", "order", source="agent", parent="n1"),
+             note("n2", "and here?", line=9),
+             note("mcp:c", "the cap", source="agent", line=12),
+             note("n3", "raise it", line=12, parent="mcp:c")]
 
-    def test_the_users_own_notes_survive_it(self):
-        """Cleared here they would take a note left while the model was working — after its
-        last read, before this reload — with them, unseen."""
-        fake = FakeRun([session("mine", REPO, "%3")], owners={"%3": "me"})
-        with patch.object(hunk, "_run", fake):
-            HunkCase.show(self, fake)
-        clears = [c for c in fake.calls if c[3:4] == ["clear"]]
-        self.assertTrue(clears)
-        for c in clears:
-            self.assertNotIn("--include-user", c)
-            self.assertNotIn("--all", c)
+    def test_the_agents_notes_and_the_answered_exchanges_go_and_what_waits_stays(self):
+        """A note the user left while the model was working — after its last read, before
+        this reload — waits, and would vanish unseen; so does a reply to the agent's note."""
+        dropped = []
+        with patch.object(hunk, "notes", lambda sid: list(self.NOTES)), \
+                patch.object(hunk, "drop_note", lambda sid, nid: dropped.append(nid) or True):
+            self.assertTrue(hunk.clear_answered("s1"))
+        self.assertEqual(dropped, ["mcp:b", "n1", "mcp:a"])            # newest first
+
+    def test_a_viewer_that_cannot_say_its_notes_drops_none(self):
+        with patch.object(hunk, "notes", lambda sid: None), \
+                patch.object(hunk, "drop_note") as drop:
+            self.assertFalse(hunk.clear_answered("s1"))
+        drop.assert_not_called()
 
     def test_the_clear_precedes_the_reload(self):
         """Notes are addressed by id, and a reload can drop one whose line no longer
@@ -874,9 +891,40 @@ class TestAgentNotesAreResetPerRound(unittest.TestCase):
         fake = FakeRun([session("mine", REPO, "%3")], owners={"%3": "me"})
         with patch.object(hunk, "_run", fake):
             HunkCase.show(self, fake)
-        cleared = next(i for i, c in enumerate(fake.calls) if c[3:4] == ["clear"])
+        listed = next(i for i, c in enumerate(fake.calls) if c[3:4] == ["list"]
+                      and c[2:3] == ["comment"])
         reloaded = next(i for i, c in enumerate(fake.calls) if c[2:3] == ["reload"])
-        self.assertLess(cleared, reloaded)
+        self.assertLess(listed, reloaded)
+
+
+class TestExchanges(unittest.TestCase):
+    """What waits is what the user wrote last in a thread, not what is in the window."""
+
+    def test_a_note_waits_until_the_agent_answers_and_again_once_the_user_answers_back(self):
+        q = note("n1", "why?")
+        a = note("mcp:1", "the cap", source="agent", parent="n1")
+        r = note("n2", "so should we remove it?", parent="mcp:1")
+        self.assertEqual([e["waiting"] for e in hunk.exchanges([q])], [["why?"]])
+        self.assertEqual(hunk.waiting([q, a]), [])
+        got = hunk.waiting([q, a, r])
+        self.assertEqual((got[0]["number"], got[0]["root"]["id"], got[0]["waiting"]),
+                         (1, "n1", ["so should we remove it?"]))
+        self.assertEqual([n["id"] for n in got[0]["notes"]], ["n1", "mcp:1", "n2"])
+
+    def test_threads_are_numbered_in_the_order_they_were_started(self):
+        notes = [note("mcp:0", "the loop", source="agent"), note("n1", "why?", line=7),
+                 note("n2", "here?", line=9, parent="mcp:0")]
+        self.assertEqual([(e["number"], e["root"]["id"]) for e in hunk.waiting(notes)],
+                         [(1, "mcp:0"), (2, "n1")])
+
+    def test_an_answer_goes_under_the_user_s_latest_note(self):
+        """Under the first it would be a sibling of the reply it answers, and the viewer
+        shows an agent's replies above the user's among siblings."""
+        notes = [note("n1", "why?"), note("mcp:1", "the cap", source="agent", parent="n1"),
+                 note("n2", "raise it", parent="mcp:1")]
+        self.assertEqual(hunk.answering(hunk.exchanges(notes)[0]), "n2")
+        agents = hunk.exchanges([note("mcp:0", "the loop", source="agent")])[0]
+        self.assertEqual(hunk.answering(agents), "mcp:0")
 
 
 class TestWindowPlacement(unittest.TestCase):
@@ -1160,9 +1208,6 @@ class TestKeepNotesFiles(KeptFilesCase):
         self.write(501, [self.kept("user:1", "shown.py", 2, "fine"), self.kept("user:2")])
         run, _ = self.run_with([self.VISIBLE])
         with patch.object(hunk, "_run", run):
-            self.assertEqual(hunk.user_notes("s1"), [
-                ("shown.py", "new", 2, "fine", "user:1"),
-                ("hidden.py", "new", 4, "stop, this is wrong", "user:2")])
             self.assertEqual([(n["id"], n["source"], n["file"], n["line"])
                               for n in hunk.notes("s1")],
                              [("user:1", "user", "shown.py", 2),
@@ -1175,20 +1220,19 @@ class TestKeepNotesFiles(KeptFilesCase):
                   os.path.join(self.dir, "501-1771578000000.json"))
         run, _ = self.run_with([self.VISIBLE])
         with patch.object(hunk, "_run", run):
-            self.assertEqual([n[4] for n in hunk.user_notes("s1")], ["user:1"])
+            self.assertEqual([n["id"] for n in hunk.notes("s1")], ["user:1"])
 
     def test_without_the_extensions_files_nothing_more_is_asked(self):
         run, calls = self.run_with([self.VISIBLE])
         with open(os.path.join(self.dir, "notes.json"), "w") as fh:
             fh.write("{}")                                  # not a name the extension gives
         with patch.object(hunk, "_run", run):
-            self.assertEqual([n[4] for n in hunk.user_notes("s1")], ["user:1"])
+            self.assertEqual([n["id"] for n in hunk.notes("s1")], ["user:1"])
         self.assertEqual(calls, [["hunk", "session", "comment", "list"]])
 
     def test_an_unreadable_viewer_is_still_none_whatever_the_file_says(self):
         self.write(501, [self.kept("user:2")])
         with patch.object(hunk, "_run", lambda *a, **k: (1, "")):
-            self.assertIsNone(hunk.user_notes("s1"))
             self.assertIsNone(hunk.notes("s1"))
 
     def test_a_closed_viewers_notes_are_found_for_its_repository_and_tag_only(self):
@@ -1198,15 +1242,17 @@ class TestKeepNotesFiles(KeptFilesCase):
         self.write(779, [self.kept("user:6")], tag=None)               # opened by hand
         run, _ = self.run_with([])
         with patch.object(hunk, "_run", run):
-            self.assertEqual(hunk.closed_viewer_notes(REPO, "me"), [
-                (closed, [("hidden.py", "new", 4, "stop, this is wrong", "user:3")])])
+            paths, notes = hunk.closed_viewer_threads(REPO, "me")
+        self.assertEqual(paths, [closed])
+        self.assertEqual([(n["file"], n["line"], n["text"], n["id"]) for n in notes],
+                         [("hidden.py", 4, "stop, this is wrong", "user:3")])
 
     def test_with_no_daemon_a_file_is_closed_once_its_process_is_gone(self):
         gone = self.write(777, [self.kept("user:3")])
         self.write(501, [self.kept("user:4")])
         self.processes[501] = self.STARTED
         with patch.object(hunk, "_run", lambda *a, **k: (1, "")):
-            self.assertEqual([p for p, _ in hunk.closed_viewer_notes(REPO, "me")], [gone])
+            self.assertEqual(hunk.closed_viewer_threads(REPO, "me")[0], [gone])
 
     def test_a_running_viewer_the_daemon_does_not_list_is_not_closed(self):
         """Not registered yet, or not again after the daemon restarted: called closed, its
@@ -1215,7 +1261,7 @@ class TestKeepNotesFiles(KeptFilesCase):
         self.processes[777] = self.STARTED + 0.4
         run, _ = self.run_with([])
         with patch.object(hunk, "_run", run):
-            self.assertEqual(hunk.closed_viewer_notes(REPO, "me"), [])
+            self.assertEqual(hunk.closed_viewer_threads(REPO, "me"), ([], []))
 
     def test_a_closed_viewers_pid_now_used_by_another_process_is_still_closed(self):
         """A reused pid made the file look running, and its notes then counted nowhere."""
@@ -1224,7 +1270,7 @@ class TestKeepNotesFiles(KeptFilesCase):
         run, _ = self.run_with([])
         for daemon in (run, lambda *a, **k: (1, "")):
             with patch.object(hunk, "_run", daemon):
-                self.assertEqual([p for p, _ in hunk.closed_viewer_notes(REPO, "me")], [gone])
+                self.assertEqual(hunk.closed_viewer_threads(REPO, "me")[0], [gone])
 
     AGENT = {"id": "mcp:9", "source": "agent", "author": "agent", "file": "hidden.py",
              "side": "new", "line": 4, "end": 4, "text": "because the cache is per user",
@@ -1236,7 +1282,8 @@ class TestKeepNotesFiles(KeptFilesCase):
         self.write(501, [self.kept("user:2"), self.AGENT])
         run, _ = self.run_with([self.VISIBLE])
         with patch.object(hunk, "_run", run):
-            self.assertEqual([n[4] for n in hunk.user_notes("s1")], ["user:1", "user:2"])
+            self.assertEqual([e["root"]["id"] for e in hunk.waiting(hunk.notes("s1"))],
+                             ["user:1"])
             self.assertEqual([(n["id"], n["source"], n["author"], n["parent"], n["file"])
                               for n in hunk.notes("s1")],
                              [("user:1", "user", "", None, "shown.py"),
@@ -1247,16 +1294,16 @@ class TestKeepNotesFiles(KeptFilesCase):
         self.write(777, [self.kept("user:3"), self.AGENT])
         run, _ = self.run_with([])
         with patch.object(hunk, "_run", run):
-            self.assertEqual([n[4] for _, ns in hunk.closed_viewer_notes(REPO, "me")
-                              for n in ns], ["user:3"])
+            self.assertEqual([n["id"] for n in hunk.closed_viewer_threads(REPO, "me")[1]
+                              if hunk.from_user(n)], ["user:3"])
 
     def test_no_repository_matches_a_tag_in_any(self):
         """A view window's tag is this agent's alone, and a patch window has no repository."""
         gone = self.write(777, [self.kept("user:3")])
         run, _ = self.run_with([])
         with patch.object(hunk, "_run", run):
-            self.assertEqual([p for p, _ in hunk.closed_viewer_notes(None, "me")], [gone])
-            self.assertEqual(hunk.closed_viewer_notes(None, "you"), [])
+            self.assertEqual(hunk.closed_viewer_threads(None, "me")[0], [gone])
+            self.assertEqual(hunk.closed_viewer_threads(None, "you"), ([], []))
 
     def test_a_closed_viewers_threads_are_read_whole_with_their_file(self):
         """For a review to go on in a new window: the agent's answers and the parents that

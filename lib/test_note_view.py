@@ -47,5 +47,42 @@ class TestNoteMd(unittest.TestCase):
         self.assertEqual(sum(r.startswith("►") for r in long.splitlines()), note_view.MOST)
 
 
+def note(nid, text, source="user", parent=None):
+    return {"id": nid, "parent": parent, "source": source, "author": source, "file": "a.py",
+            "side": "new", "line": 1, "end": 1, "text": text, "at": nid}
+
+
+class TestExchangeMd(unittest.TestCase):
+    """A reply to the agent's answer, shown alone, read "so should we remove it?" with
+    nothing to say what "it" was."""
+
+    THREAD = [note("n1", "why a list?"), note("a1", "order matters", "agent", "n1"),
+              note("n2", "so should we remove it?", parent="a1")]
+
+    def exchange(self, notes):
+        return note_view.hunk.exchanges(notes)[0]
+
+    def test_with_the_window_open_the_first_words_lead_then_what_came_since(self):
+        md = note_view.exchange_md(self.exchange(self.THREAD), number=1)
+        self.assertEqual(md.splitlines(), [f"{note_view.ICON} #1 `a.py:1`", "", "> why a list?",
+                                           "", "> so should we remove it?"])
+
+    def test_with_the_window_closed_the_whole_exchange_is_shown(self):
+        md = note_view.exchange_md(self.exchange(self.THREAD), whole=True)
+        self.assertEqual(md.splitlines(), [f"{note_view.ICON} `a.py:1`", "", "> why a list?", "",
+                                           f"{note_view.AGENT} order matters", "",
+                                           "> so should we remove it?"])
+
+    def test_a_note_never_answered_is_quoted_once(self):
+        md = note_view.exchange_md(self.exchange(self.THREAD[:1]))
+        self.assertEqual(md.splitlines(), [f"{note_view.ICON} `a.py:1`", "", "> why a list?"])
+
+    def test_a_reply_to_the_agent_s_own_note_shows_the_note_it_answers(self):
+        md = note_view.exchange_md(self.exchange([note("a0", "the loop is here", "agent"),
+                                                  note("n1", "why here?", parent="a0")]))
+        self.assertEqual(md.splitlines(), [f"{note_view.ICON} `a.py:1`", "",
+                                           f"{note_view.AGENT} the loop is here", "", "> why here?"])
+
+
 if __name__ == "__main__":
     unittest.main()

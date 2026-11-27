@@ -713,14 +713,15 @@ they asked about, never a review of your own. Where `point` refuses (no window, 
 topic, a line its diff does not show), name `file:line` in the chat instead. When they say done,
 or press Read hunk notes (the card offers it while notes wait), run `notes <t> --iid <n>`: `<t>`'s
 notes alone (the current topic's where none is named), as notes belong to the topic they were
-written on and another topic's wait for its own card. While a topic has notes not read yet,
+written on and another topic's wait for its own card. While a topic has notes not answered yet,
 every command that acts on it (post, resolve, ack, drop, a draft stored) refuses until they are. Each note
 prints as a block (where it is, the code it sits on, the note quoted): paste it verbatim and answer
 under it in the chat, then `reply <number> '<gist>' --iid <n>`
 under it; a note without a `#number` (from a diff the window moved on from, or a window the
-user closed) is answered in the chat only. A window the user closed means they have seen enough of that diff:
-`notes` hands its notes over once, and nothing opens it again until they ask. Acking the topic
-clears your notes and the ones you have read.
+user closed, printed with its whole exchange) is answered in the chat only. A note waits until
+answered under it; the user's reply to your gist waits again. A window the user closed means
+they have seen enough of that diff: `notes` hands its unanswered notes over once, and nothing
+opens it again until they ask. Acking the topic clears every answered exchange.
 
 **An author resolving a thread is NOT a close — only your ack is.** After you've reviewed a
 push, `set-head` to move the baseline. Always end a check with what's still left (`todo`).

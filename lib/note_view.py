@@ -9,7 +9,7 @@ number belongs to that version, not to the file as it is now.
 
 import subprocess
 
-from lib import critical_manifest
+from lib import critical_manifest, hunk
 from lib.fences import fence, lang_for
 from lib.snippet import MAX_BACKTRACK, open_construct
 
@@ -17,6 +17,9 @@ from lib.snippet import MAX_BACKTRACK, open_construct
 # opens every note's block, which is also what the paste gate recognises a render by.
 ICON = "\U000F11D7"
 MARK, AROUND, MOST = "►", 2, 12
+# Opens each line of the agent's own words in a note's block: an answer it gave in the
+# window, quoted with the exchange it belongs to.
+AGENT = "↳"
 
 
 def code_at(text, path, line, end=None):
@@ -56,9 +59,9 @@ def range_source(repo, load, side, path):
 
 
 def note_md(path, side, line, texts, source=None, number=None, end=None, label=""):
-    """One note as the chat shows it. `texts`: what the person wrote, one entry per note of
-    theirs in it since the last answer; `source`: the file's text on the note's side as the
-    window showed it, or None (then the note goes without its code); `number`: how the
+    """One note as the chat shows it. `texts`: what was written in it, one entry per note,
+    each the person's words, or `("agent", words)` for the agent's (`said`); `source`: the
+    file's text on the note's side as the window showed it, or None (then the note goes without its code); `number`: how the
     agent answers it under the note (`reply <number>`), where it can; `label`: said after
     where it is, such as where to answer it.
 
@@ -71,11 +74,40 @@ def note_md(path, side, line, texts, source=None, number=None, end=None, label="
     code = code_at(source, path, line, end) if source and line else None
     if code:
         out += ["", code]
-    for text in texts if isinstance(texts, (list, tuple)) else [texts]:
+    for text in texts if isinstance(texts, list) else [texts]:
+        who, text = text if isinstance(text, tuple) else ("user", text)
         out += [""]
+        if who == "agent":
+            out += [critical_manifest.mark(f"{AGENT} {row}") for row in (text or "").splitlines()
+                    if row.strip()]
+            continue
         out += [critical_manifest.mark(f"> {row}") if row.strip() else ">"
                 for row in (text or "").splitlines() or [""]]
     return "\n".join(out)
+
+
+def said(exchange, whole, is_user=hunk.from_user):
+    """What a note's block quotes of `exchange` (`hunk.exchanges`), as `note_md` takes it.
+
+    `whole` — the window it was written in is gone: every word of it in order, the agent's
+    answers included, since the chat is now the only place the exchange can be read. With
+    the window open the thread is there to read, and the block carries its first words, then
+    what the person wrote since the agent last answered."""
+    def entry(n):
+        return n["text"] if is_user(n) else ("agent", n["text"])
+    if whole:
+        return [entry(n) for n in exchange["notes"]]
+    first, since = entry(exchange["root"]), list(exchange["waiting"])
+    return since if since[:1] == [first] else [first, *since]
+
+
+def exchange_md(exchange, source=None, whole=False, number=None, label="",
+                is_user=hunk.from_user):
+    """`exchange` (`hunk.exchanges`) as one note's block (`note_md`), on its first note's
+    place, quoting what `said` gives."""
+    head = exchange["root"]
+    return note_md(head["file"], head["side"], head["line"], said(exchange, whole, is_user),
+                   source, number=number, end=head.get("end"), label=label)
 
 
 def notes_md(blocks):

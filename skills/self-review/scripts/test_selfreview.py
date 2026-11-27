@@ -722,8 +722,26 @@ class TestClosedWindow(Repo):
         self.remember("1", "x")
         said, _ = self.run_cmd(S.notes)
         self.assertIn("the author closed the window: answer these in the chat", said)
-        # The question first, then what the author wrote since the answer.
-        self.assertIn(f"{S.note_view.ICON} #1 `f.txt:2`\n\n> why?\n\n> rename it", said)
+        # The whole exchange, the agent's answer in it, and no number: nothing in the window
+        # can be answered any more.
+        self.assertIn(f"{S.note_view.ICON} `f.txt:2`\n\n> why?\n\n"
+                      f"{S.note_view.AGENT} because\n\n> rename it", said)
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+
+    def test_a_reopened_window_starts_without_the_exchanges_answered_in_the_closed_one(self):
+        self.remember("1", S.commits(self.clone)[0][0])
+        self.kept = [*self.ANSWERED, *parsed(note("user:9", "user", "and here?", at="9", line=2))]
+        said, refused = self.run_cmd(S.show, "1")
+        self.assertFalse(refused, said)
+        self.assertEqual(self.restored(), [("you", "new", 2, "and here?")])
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+
+    def test_a_closed_window_whose_every_note_was_answered_reopens_empty(self):
+        self.remember("1", S.commits(self.clone)[0][0])
+        self.kept = list(self.ANSWERED)
+        said, refused = self.run_cmd(S.show, "2")
+        self.assertFalse(refused, said)
+        self.assertEqual(self.window.notes, [])
         self.assertEqual(self.forgotten, ["/k/777.json"])
 
     def test_a_note_is_shown_on_the_code_of_the_piece_it_was_written_on(self):

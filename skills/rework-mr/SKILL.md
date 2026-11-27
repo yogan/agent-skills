@@ -512,14 +512,14 @@ Per topic:
    lines themselves instead of typing them at you. **Any output at all means do NOT push:**
    answer each note, change what needs changing, and go back to step 2. Each note prints as
    a block (where it is, the code it sits on, the note quoted): paste it verbatim, then your
-   answer under it; the Stop hook holds a reply that leaves one out. No output is the
-   common case and means go ahead. Run it whatever the user typed — "ack", "check the
-   notes", anything — so there is nothing for them to remember.
-   **Reading a note takes it out of the window** — it has now been asked and answered, and
-   leaving it there would both re-report it forever (blocking every later push) and strand
-   it on a line the fix has since moved. So **that output is your only copy**: address every
-   line of it in this turn. The window is likewise cleared of *your* notes each time a diff
-   goes up, so what is anchored in it always belongs to the diff currently loaded.
+   answer under it; the Stop hook holds a reply that leaves one out. Then put the gist in
+   the window under each numbered one: `threads.py hunk-reply <number> '<gist>'` (plain
+   text; `v2` is a pushed fix's window). A note waits, and holds the push, until it is
+   answered there; the user's reply to your gist waits again. A note without a number comes
+   from a window closed since: answer it in the chat only. No output is the common case and
+   means go ahead. Run it whatever the user typed — "ack", "check the notes", anything — so
+   there is nothing for them to remember. Showing the fix again clears your own notes and
+   every answered exchange from the window.
 4. `python3 $SD/threads.py push <t>`: it commits the fixup, squashes it into its commit and
    force-pushes, with no check run again where the files are the ones checked, then stores the
    topic's diff URL and closes the viewer window. Exit 3 prints what to do instead (files
@@ -619,7 +619,7 @@ Per topic:
 
 `glab` authenticated; run on (or pass `--iid N` for) the MR branch. `python3`. (`clip.sh` copies to the clipboard via macOS `pbcopy`; where that is missing the
 copy is skipped — the draft is in the chat message and `p` posts through `glab` regardless.)
-`threads.py` subcommands: sync·todo·present·bodies·plans·quote·url·reply·reply-view [--refine]·set·merge·path·hunk-notes·hunk-window·hunk-close·checks·verify·push
+`threads.py` subcommands: sync·todo·present·bodies·plans·quote·url·reply·reply-view [--refine]·set·merge·path·hunk-notes·hunk-reply·hunk-window·hunk-close·checks·verify·push
 (where cards are drawn also propose·keep-plan, and the mod's own judge-prompt·judge-store·refresh·state·code·open·leave·agree·wait·post·hunk-show, and push on the person's press)
 (plus `change-view`/`diff-view`, the bodies of the two .sh views below).
 **Optional: `hunk` (a terminal diff viewer) inside `tmux`.** With both, a topic's working
@@ -630,9 +630,9 @@ prints the diff inline exactly as before — nothing to configure, and nothing e
 **Notes belong to the topic they were written on** (the fix a window showed): `hunk-notes <t>`
 hands over `<t>`'s alone (the current topic's where none is named), and another topic's wait for
 its own card. While a topic has notes not read yet, every command that acts on it (agree, post,
-resolve, push, wait, a plan or a reply stored) refuses and names the `hunk-notes` to run first.
+resolve, push, wait, a plan or a reply stored) refuses until they are answered (`hunk-reply`).
 **A window the user closed stays closed:** they have seen enough of the code. `hunk-notes`
-hands its notes over once, answer them in the chat, and `diff-view.sh` prints every fix
+hands its unanswered notes over once, each with its whole exchange: answer them in the chat, and `diff-view.sh` prints every fix
 inline from then on, until the user asks to see one in the viewer: `threads.py hunk-show <t>`.
 **Never drive `hunk` yourself** (no `hunk session …`, no `hunk diff` in a pane, no restarting the
 viewer's pane): every view goes through `diff-view.sh` or the card's buttons, which check that

@@ -163,6 +163,10 @@ export const isHeldTopic = (t: ReviewTopic | undefined): boolean => t?.step === 
 // prints it (lib/note_view.py), above its answer, so the Stop hook has nothing to send back.
 const SHOW_NOTES = 'Show each note\'s block exactly as the script prints it (its `path:line`, the code, my note quoted), with your answer right under it.'
 
+// Where the answer to a viewer note goes: under it in the window while it is open (a note
+// waits until then), in the chat alone for one a closed window handed over (no number).
+const IN_WINDOW = (cmd: string): string => `Then put the gist under each numbered one in the window (\`${cmd} <number>\`); one without a number is answered in the chat only.`
+
 // Said with every prompt whose answer comes with a card: the person decides on the card, so
 // the answer comes first and the card last.
 const SAY_FIRST = 'Say your answer first, then show the card as the last thing in your reply.'
@@ -309,10 +313,10 @@ export const notesOn = (review: ReviewState, tid: string): number | null => {
 // would open), Previous, another reviewer's thread's Next or Close.
 const WAY_ON = ['next', 'own-prev', 'peer-next']
 
-// A topic whose notes in the diff viewer wait to be read does nothing but read them (a note
+// A topic whose notes in the diff viewer wait for an answer does nothing but read them (a note
 // may be what the person needs answered first): reading them is its card's one answer, and
 // the way on stays, so another topic can be worked on meanwhile. Every other press is
-// hidden, and the script behind it refuses for this topic until they are read (threads.py's
+// hidden, and the script behind it refuses for this topic until they are answered (threads.py's
 // and findings.py's `refuse_while_notes`). Marking another reviewer's thread read on the way
 // on is something done on it: that way on leaves it as it is.
 const notesOnly = (review: ReviewState, topic: ReviewTopic, n: number, bs: BandButton[]): BandButton[] => [
@@ -327,15 +331,16 @@ const notesOnly = (review: ReviewState, topic: ReviewTopic, n: number, bs: BandB
 export const notesLabel = (n: number | null | undefined): string => (n ? `Read hunk notes (${n})` : 'Read hunk notes')
 
 // The press that hands topic `t`'s viewer notes to the chat, and only its: another topic's
-// wait for that topic's card. review-mr's stay in the window, where the agent answers them;
-// rework-mr's are answered in the chat, and on a fix waiting for its push may change it.
+// wait for that topic's card. They stay in the window, where the agent answers each under it
+// while the window is open; one from a window closed since is answered in the chat only. On
+// rework-mr's fix waiting for its push, a note may change the fix.
 const readNotes = (review: ReviewState, topic: ReviewTopic, n: number): BandButton => {
   const t = topic.id
   const prompt = review.skill !== 'rework-mr'
-    ? `Read my notes on ${t} in the diff viewer (\`notes ${t} --iid ${review.iid}\`). ${SHOW_NOTES} Then put the gist under each numbered one in the window (\`reply <number>\`); one without a number is answered in the chat only.`
+    ? `Read my notes on ${t} in the diff viewer (\`notes ${t} --iid ${review.iid}\`). ${SHOW_NOTES} ${IN_WINDOW('reply')}`
     : topic.step === 'fixed'
-      ? `Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes ${t}\`). ${SHOW_NOTES} Change the fix where they ask for it (and run its checks again), then show the fix again. ${SAY_FIRST} Pushing is my press on its card.`
-      : `Read my notes on ${t} in the diff viewer (\`hunk-notes ${t}\`). ${SHOW_NOTES} Answer them in the chat; I decide on ${t}'s card.`
+      ? `Read my notes on ${t}'s fix in the diff viewer (\`hunk-notes ${t}\`). ${SHOW_NOTES} ${IN_WINDOW('hunk-reply')} Only where they ask for a change: change the fix, run its checks again and show the fix again; otherwise leave the fix as it is shown. ${SAY_FIRST} Pushing is my press on its card.`
+      : `Read my notes on ${t} in the diff viewer (\`hunk-notes ${t}\`). ${SHOW_NOTES} ${IN_WINDOW('hunk-reply')} I decide on ${t}'s card.`
   return { key: 'hunk-notes', label: notesLabel(n), isPrimary: true, press: ask(prompt) }
 }
 

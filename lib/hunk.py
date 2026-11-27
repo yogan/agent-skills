@@ -237,7 +237,7 @@ def spawn_session(repo, label, owner, sleep=None, cmd="hunk diff HEAD", view=Fal
     # identified, which only leaves the placement to tmux's default.
     here = _window_of_pane(_own_pane())
     place = ["-a", "-t", here] if here else []
-    # The tag lets `closed_viewer_notes` tell this agent's working-diff viewers' files (the
+    # The tag lets `closed_viewers` tell this agent's working-diff viewers' files (the
     # keep-notes extension's) from those of a viewer the user opened by hand in the same
     # repository, and from its own view window's, whose notes hold no push.
     tag = f"{owner}{VIEW_TAG}" if view else owner
@@ -395,8 +395,10 @@ def loaded_stat(session_id):
                   for f in files)
 
 
-def clear_agent_notes(session_id):
-    """Drop the notes the AGENT anchored in an earlier round; leave the user's alone.
+def clear_answered(session_id):
+    """Drop every note in the window but the threads still waiting for the agent
+    (`waiting`): its own notes of an earlier round, and the exchanges it has answered. True
+    once done, False where the viewer could not say which notes it holds.
 
     A session outlives the diff in it — the window is opened once and reloaded per round —
     so without this every rework round adds its rationale on top of the last one's. Two
@@ -405,13 +407,19 @@ def clear_agent_notes(session_id):
     code that has since been rewritten lands on whatever now occupies that line. A stale
     note pointing confidently at unrelated code is worse than no note.
 
-    The user's own notes are deliberately NOT cleared here. They are destroyed only by the
-    read that hands them to the model (`user_notes(consume=True)`), so a note left while
-    the model is working — after its last read, before this reload — survives to be
-    answered instead of vanishing unseen.
+    A thread whose last word is the user's stays whole, the agent's notes above it
+    included: it is a request nobody has answered yet, and one left while the model was
+    working — after its last read, before this reload — would otherwise vanish unseen.
+    Newest first, so a reply goes before the note it answers.
     """
-    rc, _ = _run(["hunk", "session", "comment", "clear", session_id, "--yes", "--json"])
-    return rc == 0
+    got = notes(session_id)
+    if got is None:
+        return False
+    keep = {n["id"] for e in waiting(got) for n in e["notes"]}
+    for n in reversed(got):
+        if n["id"] not in keep:
+            drop_note(session_id, n["id"])
+    return True
 
 
 def add_notes(session_id, notes, args=WORKING_DIFF):
@@ -440,57 +448,6 @@ def add_notes(session_id, notes, args=WORKING_DIFF):
     return len(notes) if rc == 0 else 0
 
 
-def user_notes(session_id):
-    """What the USER wrote on the diff's own lines, as [(file, side, line, text, note_id)],
-    or **None if the viewer could not be asked**.
-
-    That distinction is the whole safety of this function. Its callers treat an empty list
-    as "nothing to answer, go ahead and push", so a daemon that timed out, a mangled reply
-    or a session that has gone must NOT arrive looking the same as a clean window: the user
-    writes "don't push this yet" on a line, one `comment list` hiccups, and silence reads as
-    consent for a force-push. Everywhere else in this module an uncertain answer collapses
-    to the safe outcome; the empty list here was the one place it collapsed to the
-    destructive one.
-
-    `side` is "new" or "old", and is carried rather than flattened away because the two
-    mean different files: a note on a REMOVED line names a line number that, after the
-    change, belongs to unrelated code. Reporting it as a bare number invites the model to
-    edit the wrong place.
-
-    Deleting a note that has been answered is `drop_note`, deliberately a separate call —
-    see there for why it cannot be folded in here.
-
-    `--type user` serialises differently from the viewer's default listing, and neither
-    shape uses the field names `comment add` TAKES: the input is `newLine`/`oldLine` and
-    `summary`, while this output carries `newRange`/`oldRange` (a [start, end] pair) and
-    `body`. Reading it by the input's names — which is what a hand-written fixture
-    invites — silently yields a line number of None for every comment, so both spellings
-    are accepted here and the test uses a fixture captured from the real CLI.
-
-    Notes on files hidden from the review are added from the keep-notes extension's file
-    for this viewer, where it is installed (see `_unlisted`): `comment list` leaves them out.
-    """
-    data = _json(["hunk", "session", "comment", "list", session_id,
-                  "--type", "user", "--json"])
-    if data is None or not isinstance(data.get("comments"), list):
-        return None
-    out = []
-    for c in data["comments"]:
-        if c.get("newRange") or c.get("newLine"):
-            side, rng = "new", c.get("newRange") or []
-        elif c.get("oldRange") or c.get("oldLine"):
-            side, rng = "old", c.get("oldRange") or []
-        else:
-            side, rng = "new", []
-        line = rng[0] if rng else (c.get("line") or c.get("newLine")
-                                   or c.get("oldLine"))
-        text = (c.get("body") or c.get("summary") or "").strip()
-        out.append((c.get("filePath") or "", side, line, text,
-                    c.get("noteId") or c.get("id")))
-    return out + [_kept_tuple(n) for n in _unlisted(session_id, {n[4] for n in out})
-                  if _is_users(n)]
-
-
 def _kept(path):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -501,8 +458,9 @@ def _kept(path):
 
 
 def keep_notes(path, session_id, notes):
-    """Keep at `path` a copy of what the user wrote in the viewer `session_id`, as
-    `user_notes` just read it (their edits and deletions follow: the copy is replaced).
+    """Keep at `path` a copy of the notes in the viewer `session_id`, the user's and the
+    agent's, as `notes` just read them (their edits and deletions follow: the copy is
+    replaced).
 
     The viewer holds its notes in memory alone: once its window closes, the daemon forgets
     the session and every note in it. A note is the user's only copy of a request, and one
@@ -511,7 +469,7 @@ def keep_notes(path, session_id, notes):
     (`kept_notes`) until the notes are handed to the model (`forget_notes`)."""
     data = _kept(path)
     if notes:
-        data[session_id] = [list(n) for n in notes]
+        data[session_id] = [dict(n) for n in notes]
     else:
         data.pop(session_id, None)
     if not data:
@@ -526,9 +484,20 @@ def keep_notes(path, session_id, notes):
 
 def kept_notes(path, but=None):
     """The notes kept at `path` from viewers other than `but` (the one open now, whose notes
-    are read live): what the user wrote in a viewer that has closed since, in `user_notes`'
-    shape."""
-    return [tuple(n) for sid, notes in _kept(path).items() if sid != but for n in notes]
+    are read live): what a viewer that has closed since held, in `notes`' shape. A copy
+    from before the agent's notes were kept too holds the user's alone, as tuples."""
+    return [_copied(n) for sid, notes in _kept(path).items() if sid != but for n in notes
+            if isinstance(n, (dict, list))]
+
+
+def _copied(n):
+    """A note of a `keep_notes` copy in `notes`' shape; an older copy's tuple is the
+    user's."""
+    if isinstance(n, dict):
+        return n
+    file, side, line, text, nid = (list(n) + [None] * 5)[:5]
+    return {"id": nid, "parent": None, "source": "user", "author": "user", "file": file,
+            "side": side, "line": line, "end": None, "text": text or "", "at": ""}
 
 
 def session_file(folder, root):
@@ -590,8 +559,8 @@ def prune_session_files(folder, now=None):
 
 
 def moved_notes(path):
-    """The user's notes kept at `path` by `keep_moved_notes`, each a dict of `topic`,
-    `file`, `side`, `line`, `text`, `id` and `load`; [] where there are none."""
+    """The notes kept at `path` by `keep_moved_notes`, each in `notes`' shape with the
+    `topic` and `load` it was written on; [] where there are none."""
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -601,8 +570,9 @@ def moved_notes(path):
 
 
 def keep_moved_notes(path, topic, load, notes):
-    """Add the user's `notes` (`user_notes`' shape), written on `topic` while the window held
-    `load`, to the copy at `path`; a note kept already is not kept twice.
+    """Add `notes` (`notes`' shape: the threads still waiting, whole), written on `topic`
+    while the window held `load`, to the copy at `path`; a note kept already is not kept
+    twice.
 
     The viewer re-anchors its notes by line number when its window loads another diff, so a
     note left on one diff lands on unrelated code in the next. A caller about to load a
@@ -611,8 +581,7 @@ def keep_moved_notes(path, topic, load, notes):
     with `forget_notes` once it has been."""
     data = moved_notes(path)
     have = {n.get("id") for n in data}
-    data += [{"topic": topic, "file": f, "side": side, "line": line, "text": text, "id": nid,
-              "load": load} for f, side, line, text, nid in notes if nid not in have]
+    data += [{**n, "topic": topic, "load": load} for n in notes if n.get("id") not in have]
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -622,7 +591,7 @@ def keep_moved_notes(path, topic, load, notes):
 
 def notes_on(by, tid, current):
     """How many of the user's notes wait on topic `tid`, of `by` ({topic: count}, a skill's
-    count of its unread notes; "" for those whose topic cannot be told): its own, and those
+    count of its waiting threads; "" for those whose topic cannot be told): its own, and those
     of no known topic where it is the current one. None where `by` is (the viewer could not
     be asked). Mirrors review.ts's `notesOn`."""
     if by is None:
@@ -729,13 +698,6 @@ def _file_of(session, files):
                 or abs(launched - started) <= _SAME_VIEWER_SECONDS:
             return path
     return None
-
-
-def _kept_tuple(n):
-    """A note from an extension file, in `user_notes`' shape."""
-    side = n.get("side") if n.get("side") in ("new", "old") else "new"
-    return (n.get("file") or "", side, n.get("line"), (n.get("text") or "").strip(),
-            n.get("id"))
 
 
 def _is_users(n):
@@ -948,13 +910,6 @@ def closed_viewers(repo, tag):
     return [(p, d) for p, d in files if not _still_running(d)]
 
 
-def closed_viewer_notes(repo, tag):
-    """[(path, notes)] — what the user wrote in viewers that are no longer running
-    (`closed_viewers`), notes in `user_notes`' shape."""
-    return [(p, [_kept_tuple(n) for n in d["notes"] if isinstance(n, dict) and _is_users(n)])
-            for p, d in closed_viewers(repo, tag)]
-
-
 def closed_viewer_threads(repo, tag):
     """(paths, notes) — every note, the user's and the agent's, that viewers no longer
     running (`closed_viewers`) left, in `notes`' shape and oldest first; `paths` their files,
@@ -967,23 +922,18 @@ def closed_viewer_threads(repo, tag):
 
 def forget_viewer_files(paths):
     """Remove exactly these extension files, once every note in them has reached the model.
-    Only ever files `closed_viewer_notes` handed back: a running viewer's file is its own."""
+    Only ever files `closed_viewer_threads` handed back: a running viewer's file is its own."""
     for path in paths:
         forget_notes(path)
 
 
 def drop_note(session_id, note_id):
-    """Remove one note the model has now been given. True if it went.
+    """Remove one note. True if it went.
 
-    Separate from `user_notes` because the ordering is the point: a note is the user's only
-    copy of a request, and it must not be destroyed until it has actually reached them on
-    screen. Reading and deleting in one call cannot promise that — the read returns, the
-    deletes run, and only afterwards does the caller print. Anything that goes wrong in
-    between loses the request silently. So the caller prints first and calls this after,
-    per note.
-
-    Deleting at all is what stops an answered note being re-reported for ever: any note
-    forbids the push, so a note that outlives its answer makes the push unreachable.
+    Separate from `notes` because the ordering is the point: a note is the user's only copy
+    of a request, and it must not be destroyed until it has been answered. Reading and
+    deleting in one call cannot promise that. So a caller reads, decides from what it read
+    (`clear_answered` keeps whatever still waits), and only then drops, per note.
     """
     if not note_id:
         return False
@@ -1055,7 +1005,7 @@ def show_working_diff(repo, name, expect_stat, owner=None, sleep=None):
     is trustworthy: the user is being asked to approve a force-push against whatever is in
     there, and a window holding a near-miss is worse than a wall of inline text.
 
-    A round starts the window clean of the agent's own notes (see `clear_agent_notes`):
+    A round starts the window clean of the agent's own notes (see `clear_answered`):
     what is anchored in there always describes the diff currently loaded, never the one it
     replaced. `name` is (title, meanwhile) of the fix it shows (see `rename`).
     """
@@ -1064,7 +1014,7 @@ def show_working_diff(repo, name, expect_stat, owner=None, sleep=None):
         return None
     # Before the reload, not after: clearing is addressed by note id, and a reload can
     # re-anchor or drop a note whose line no longer exists, leaving nothing to clear.
-    clear_agent_notes(sid)
+    clear_answered(sid)
     since = time.time()
     return _confirm(sid, reload_working_diff(sid), expect_stat, since, name)
 
@@ -1150,16 +1100,24 @@ def notes(session_id):
     id, parent (the note a reply answers, else None), source ("user" or "agent"), file,
     side, line and text — or None if the viewer could not be asked.
 
-    None and [] must stay apart for the same reason as in `user_notes`: an empty list lets
-    a review move on, and a daemon that did not answer must not look like an author who
-    has nothing left to say.
+    None and [] must stay apart, and that is the whole safety of this function: an empty
+    list lets a review move on and a force-push go, so a daemon that timed out, a mangled
+    reply or a session that has gone must not look like a window with nothing in it — the
+    user writes "don't push this yet" on a line, one `comment list` hiccups, and silence
+    reads as consent.
 
     `source`, not `author`, tells who wrote a note: `author` is free text on `comment add`,
-    while a note typed in the viewer is the only kind whose source is "user".
+    while a note typed in the viewer is the only kind whose source is "user". `side` is
+    carried because the two sides mean different files: a note on a REMOVED line names a
+    line number that, after the change, belongs to unrelated code.
 
-    The user's notes on files hidden from the review come from the keep-notes extension's
-    file, as in `user_notes`; the agent's on those files are not kept there, so a thread on
-    a hidden file shows its user notes and none of the agent's answers.
+    The output carries `newRange`/`oldRange` and `body`, not the `newLine`/`summary` that
+    `comment add` takes: a fixture written from the input's names reads every line as None,
+    which is why the tests use one captured from the real CLI.
+
+    Notes on files hidden from the review (hunk-mark-read's "hide read files"; `comment list`
+    leaves them out) come from the keep-notes extension's file for this viewer, the user's
+    and the agent's, where it is installed (see `_unlisted`).
     """
     data = _json(["hunk", "session", "comment", "list", session_id,
                   "--type", "all", "--json"])
@@ -1180,11 +1138,75 @@ def notes(session_id):
 
 def _kept_note(n):
     """A note from an extension file, in `notes`' shape."""
-    file, side, line, text, nid = _kept_tuple(n)
+    side = n.get("side") if n.get("side") in ("new", "old") else "new"
+    file, line, text, nid = (n.get("file") or "", n.get("line"),
+                             (n.get("text") or "").strip(), n.get("id"))
     return {"id": nid, "parent": n.get("parentId"), "source": n.get("source", "user"),
             "author": n.get("author") or ("user" if _is_users(n) else ""),
             "file": file, "side": side, "line": line, "end": n.get("end"),
             "text": text, "at": n.get("createdAt") or ""}
+
+
+def from_user(n):
+    """Whether a note (`notes`' shape) is the user's: typed in the viewer."""
+    return n.get("source", "user") == "user"
+
+
+def thread_root(n, all_notes):
+    """The id of the first note of the thread `n` is in (`notes`' shape, as all of
+    `all_notes`): the note it answers, the one that answers, and so on up."""
+    by_id = {m["id"]: m for m in all_notes}
+    seen = set()
+    while n.get("parent") in by_id and n["id"] not in seen:
+        seen.add(n["id"])
+        n = by_id[n["parent"]]
+    return n["id"]
+
+
+def exchanges(all_notes, is_user=from_user):
+    """Every thread of `all_notes` (`notes`' shape), as a dict of `number` (from 1, in the
+    order the threads were started), `root` (its first note), `notes` (all of it, oldest
+    first) and `waiting`: what the user wrote since the agent last answered in it — [] once
+    answered, and words again when the user answers back. `is_user` tells the user's notes
+    from the agent's (self-review counts notes it re-created for the author as theirs).
+
+    What waits is what the user wrote last, not what is there: a note the agent answered in
+    the window has been read, and the user's reply under that answer waits again. Every
+    skill reads the viewer this way, for the count on the card, the presses it hides, the
+    push it refuses and the notes it hands over.
+
+    A thread's number is how the agent answers it (`reply`): a note's id has to be copied
+    exactly, a small number does not get mangled. It stays put while the user adds notes,
+    which only ever adds a number at the end. `all_notes` comes oldest first, as every
+    reader of the viewer and its copies hands it."""
+    by_id = {n["id"]: n for n in all_notes}
+    grouped = {}
+    for n in all_notes:
+        grouped.setdefault(thread_root(n, all_notes), []).append(n)
+    out = []
+    for number, (tid, thread) in enumerate(grouped.items(), 1):
+        said = []
+        for n in thread:
+            said = said + [n["text"]] if is_user(n) else []
+        out.append({"number": number, "root": by_id[tid], "notes": thread, "waiting": said})
+    return out
+
+
+def waiting(all_notes, is_user=from_user):
+    """The threads of `all_notes` whose last word is the user's (`exchanges`)."""
+    return [e for e in exchanges(all_notes, is_user) if e["waiting"]]
+
+
+def answering(exchange, is_user=from_user):
+    """The id of the note an answer to `exchange` goes under: the user's latest in it, or
+    its first note when the user has written nothing there.
+
+    Under the first note it would be a sibling of every reply already there, and the
+    viewer shows an agent's replies above the user's among siblings, whatever their age —
+    so an answer to the user's reply would appear above the reply it answers. Nested under
+    that reply, it reads in order."""
+    mine = [n for n in exchange["notes"] if is_user(n)]
+    return (mine[-1] if mine else exchange["root"])["id"]
 
 
 def _added(argv):
