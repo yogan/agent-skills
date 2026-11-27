@@ -5201,7 +5201,7 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
         mock.patch.object(T.hunk, "reply", side_effect=lambda sid, parent, text: self.windows[sid].append(
             hnote(f"a:{len(self.windows[sid])}", text, source="agent", parent=parent)) or "a").start()
         mock.patch.object(T.hunk, "drop_note", side_effect=lambda sid, nid: self.windows.__setitem__(
-            sid, [n for n in self.windows[sid] if n["id"] != nid])).start()
+            sid, [n for n in self.windows[sid] if n["id"] != nid]) or True).start()
         T.remember_work("/repo", "t1")
         T.remember_view("/repo", "t2", ["diff", "aaa..bbb"])
         self.state = {"topics": [{"id": "t1"}, {"id": "t2"}]}
@@ -5283,6 +5283,31 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
                       f"{T.note_view.AGENT} yes, and the cap\n\n> raise the cap then", out)
         self.assertNotIn("fine", out.split("<!-- paste-gate")[0])     # answered: not again
         forget.assert_called_once_with(["/k/1.json"])
+
+    def test_the_notes_end_on_the_people_by_the_names_the_state_has(self):
+        """Answering, the agent names people from here, not from memory of the session."""
+        self.state["threads"] = {"d1": {"notes": [{"author": "Roe, Sam - XY456"},
+                                                  {"author": "me", "mine": True}]}}
+        self.assertEqual(self.notes("t1").rstrip().splitlines()[-1],
+                         "Name people only as here: you (the MR's author), Sam (reviewer).")
+
+    def test_a_replaced_answer_leaves_the_new_one_alone_in_the_window(self):
+        """Answered twice, the window would show both, the wrong one read as said."""
+        self.reply("1", "Sam wrote it")
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-reply", "1", "Alice wrote it",
+                                             "--replace"]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            T.main()
+        self.assertEqual([n["text"] for n in self.windows["w1"]],
+                         ["is this the fix?", "Alice wrote it"])
+        self.assertIn("in place of your last answer", out.getvalue())
+
+    def test_nothing_to_replace_is_refused(self):
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-reply", "1", "x", "--replace"]), \
+                redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            T.main()
+        self.assertIn("nothing to replace", err.getvalue())
+        self.assertEqual(len(self.windows["w1"]), 1)
 
     def test_a_note_in_no_open_window_cannot_be_answered_there(self):
         T.hunk.find_session.return_value = None

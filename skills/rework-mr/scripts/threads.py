@@ -42,6 +42,7 @@ Subcommands:
   diff-view <t>   render a working diff read from stdin (diff-view.sh's body)
   hunk-notes  print the notes the USER left on the diff that wait for an answer
   hunk-reply <n> TEXT  answer note <n> (as hunk-notes numbered it) under it in the viewer
+              (`--replace`: in place of your last answer there)
   hunk-close  close the viewer window once the push has landed
   checks      whether this repository's checks are worked out; what to read where not
               (`--set -` stores the reading, JSON from stdin)
@@ -1156,6 +1157,13 @@ def hunk_note_blocks(exchanges, whole=False):
     return note_view.notes_md(blocks)
 
 
+def note_names(state):
+    """The MR's people as `hunk-notes` names them (`note_view.names_line`): the user is
+    "you", the MR's author; the reviewers by first name. Mirrors findings.py's, where the
+    roles are the other way round."""
+    return ["you (the MR's author)"] + [f"{p} (reviewer)" for p in people(state or {})]
+
+
 def hunk_close_decision(notes):
     """(what to say, whether to close) for `hunk-close`, given `hunk.notes`' answer: a note
     waits while the user's words are the last in its thread (`hunk.waiting`).
@@ -1992,10 +2000,11 @@ def close_work_window(root, sid):
     return True
 
 
-def reply_in_viewer(root, ref, text):
+def reply_in_viewer(root, ref, text, replace=False):
     """`hunk-reply`: answer the thread `ref` (`hunk-notes`' number: `<n>` in the working-diff
-    window, `v<n>` in the view window) under the note it answers (`hunk.answering`), in its
-    window; the line saying so. Mirrors findings.py's `reply_note`."""
+    window, `v<n>` in the view window) under the note it answers (`hunk.answer`), in its
+    window; the line saying so. `replace` takes the agent's last answer there back. Mirrors
+    findings.py's `reply_note`."""
     ref = ref.lstrip("#")
     in_view = ref.startswith("v")
     num = ref[1:] if in_view else ref
@@ -2012,15 +2021,19 @@ def reply_in_viewer(root, ref, text):
         die("the diff viewer did not answer; nothing was posted")
     e = next((e for e in hunk.exchanges(got) if num.isdigit() and e["number"] == int(num)),
              None) or die(f"no note #{ref} in the diff viewer; `hunk-notes` numbers them")
+    if replace and not hunk.last_answer(e):
+        die(f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
     head = e["root"]
     load = (shown_view(root) or {}).get("load") if in_view else hunk.WORKING_DIFF
     if load and not hunk.show_unread(sid, [head["file"]], load):
         die(f"#{ref} is on {head['file']}, which the window hides as read and could not show "
             "again: Hunk takes no reply there. Answer it in the chat")
-    if not hunk.reply(sid, hunk.answering(e), text):
+    new, took_back = hunk.answer(sid, e, text, replace)
+    if not new:
         die(f"the reply to #{ref} was refused by the viewer")
     side = " (removed line)" if head["side"] == "old" else ""
-    return f"answered #{ref} under the note on {head['file']}:{head['line']}{side}"
+    return (f"answered #{ref} under the note on {head['file']}:{head['line']}{side}"
+            + hunk.replaced(took_back))
 
 
 def remember_view(root, topic, load):
@@ -4092,6 +4105,8 @@ def main():
         "pushed fix) under it in the viewer; TEXT `-` reads it from stdin")
     phr.add_argument("number")
     phr.add_argument("text")
+    phr.add_argument("--replace", action="store_true",
+                     help="in place of your last answer there, which goes")
     sub.add_parser(
         "hunk-window",
         help="whether this session's diff viewer window for the fix is open, and how many "
@@ -4451,6 +4466,7 @@ def main():
                 root, view["load"], view["closed_waiting"], True)) if b]
         if blocks:
             print(critical_manifest.with_manifest(note_view.notes_md(blocks)))
+            print(note_view.names_line(note_names(state)))
         # Printed first, forgotten second: a copy is the user's only one of the request
         # until this output reaches the model, and one forgotten before the print would be
         # lost for good on any failure in between.
@@ -4474,7 +4490,7 @@ def main():
         text = args.text if args.text != "-" else sys.stdin.read()
         if not text.strip():
             die("nothing to answer with")
-        print(reply_in_viewer(root, args.number, text.strip()))
+        print(reply_in_viewer(root, args.number, text.strip(), args.replace))
         return
 
     if cmd == "hunk-window":

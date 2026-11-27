@@ -113,3 +113,12 @@ def exchange_md(exchange, source=None, whole=False, number=None, label="",
 def notes_md(blocks):
     """The notes' blocks, one after another."""
     return "\n\n".join(blocks)
+
+
+def names_line(names):
+    """The line printed after the notes' blocks: the people of the MR by the names the state
+    has for them, each with its role where it has one, as the agent may name them in its
+    answers. Answering, it has the notes in front of it and the names from the start of the
+    session far behind, and a name it fills in itself is a person who does not exist. ""
+    where the state names nobody."""
+    return f"Name people only as here: {', '.join(names)}." if names else ""

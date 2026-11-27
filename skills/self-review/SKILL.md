@@ -61,7 +61,8 @@ State the plan in one line, then start.
    the question, or recommend the fix. `sr notes` prints each as a block (where it is, the
    code it sits on, the author's words quoted): paste it verbatim, then your answer under it. Then put the gist in the window under the note, so
    it reads as answered where they wrote it: `sr reply <number> '<one or two sentences>'`,
-   with the number `sr notes` printed. Make no edit until the author has agreed to that
+   with the number `sr notes` printed; to correct one, answer again with `--replace`: it takes
+   your last one back. Make no edit until the author has agreed to that
    fix. A diff note is done when it is answered and any fix in it is agreed or declined.
 4. **Fix.** Make the agreed changes and run the project's checks. Then:
    - a commit: `sr amend N` folds the working tree into commit N — in place for the newest,

@@ -5322,6 +5322,17 @@ class TestNotesHoldTheirTopic(ViewerCase):
 
 
 class TestReadingNotes(ViewerCase):
+    def test_the_notes_end_on_the_people_by_the_names_the_state_has(self):
+        """Answering, the agent names people from here, not from memory of the session."""
+        state = new_state(author="Doe, Alice - XY123", topics=[{"id": "t3", "thread_ids": []}],
+                          threads={"d1": {"notes": [{"author": "Roe, Sam - XY456"}]}})
+        w = FakeViewer([FakeViewer.note("user:1", "user", "who wrote this?")],
+                       shows=self.shows(topic="t3"))
+        with w.patches():
+            out, _, _ = self.run_cli("notes", "t3", state=state)
+        self.assertEqual(out.rstrip().splitlines()[-1], "Name people only as here: "
+                         "you (the reviewer), Alice (the MR's author), Sam.")
+
     def test_live_notes_are_numbered_and_kept_ones_named_as_gone(self):
         kept = F.kept_notes_path(self.CTX, 1)
         F.save(kept, [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",
@@ -5526,6 +5537,25 @@ class TestReadingNotes(ViewerCase):
         self.assertEqual([(n["parent"], n["text"]) for n in w.notes if n["source"] == "agent"],
                          [("user:1", "order matters here")])
         self.assertEqual(out.strip(), "answered #1 under the note on src/basket.py:4")
+
+    def test_a_replaced_answer_leaves_the_new_one_alone_in_the_window(self):
+        """Answered twice, the window would show both, the wrong one read as said."""
+        w = FakeViewer([FakeViewer.note("user:1", "user", "who wrote this?"),
+                        FakeViewer.note("mcp:1", "agent", "Sam did", parent="user:1")],
+                       shows=self.shows())
+        with w.patches():
+            out, _, code = self.run_cli("reply", "1", "Alice did", "--replace")
+        self.assertIsNone(code)
+        self.assertEqual([(n["parent"], n["text"]) for n in w.notes if n["source"] == "agent"],
+                         [("user:1", "Alice did")])
+        self.assertIn("in place of your last answer", out)
+
+    def test_nothing_to_replace_is_refused_and_nothing_posted(self):
+        w = FakeViewer([FakeViewer.note("user:1", "user", "who wrote this?")], shows=self.shows())
+        with w.patches():
+            _, err, code = self.run_cli("reply", "1", "Alice did", "--replace")
+        self.assertEqual((code, len(w.notes)), (1, 1))
+        self.assertIn("nothing to replace", err)
 
     def test_a_number_notes_never_gave_is_refused(self):
         w = FakeViewer([FakeViewer.note("user:1", "user", "x")], shows=self.shows())

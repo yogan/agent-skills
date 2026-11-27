@@ -296,8 +296,10 @@ class TestReply(unittest.TestCase):
         self.assertIsNone(S.resolve("3", self.NOTES))
         self.assertIsNone(S.resolve("user:404", self.NOTES))
 
-    def run_reply(self, ref, lands=True, posted=None, hidden=(), unhides=False, shown=None):
+    def run_reply(self, ref, lands=True, posted=None, hidden=(), unhides=False, shown=None,
+                  replace=False, dropped=None):
         posted = [] if posted is None else posted
+        dropped = [] if dropped is None else dropped
         shown = [] if shown is None else shown
         state = {"notes": list(self.NOTES)}
 
@@ -317,10 +319,25 @@ class TestReply(unittest.TestCase):
                 patch.object(S.hunk, "show_unread",
                              lambda sid, paths, args: shown.append((paths, args)) or unhides), \
                 patch.object(S.hunk, "reply", post), \
+                patch.object(S.hunk, "drop_note", lambda sid, nid: dropped.append(nid) or True), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
-            S.reply(ref, "Renamed.")
+            S.reply(ref, "Renamed.", replace=replace)
         return posted
+
+    def test_a_replaced_answer_goes_once_the_new_one_landed(self):
+        """Answered twice, the window would show both, the wrong one read as said."""
+        self.NOTES = parsed(note("user:1", "user", "rename it?"),
+                            note("mcp:1", "agent", "no", parent="user:1", at="2"))
+        dropped = []
+        self.assertEqual(self.run_reply("1", replace=True, dropped=dropped), ["user:1"])
+        self.assertEqual(dropped, ["mcp:1"])
+
+    def test_nothing_to_replace_is_refused(self):
+        posted = []
+        with self.assertRaises(SystemExit):
+            self.run_reply("2", replace=True, posted=posted)
+        self.assertEqual(posted, [])
 
     def test_the_reply_goes_under_the_threads_first_note(self):
         self.assertEqual(self.run_reply("2"), ["user:1792059099999-1"])

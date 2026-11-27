@@ -514,7 +514,8 @@ Per topic:
    a block (where it is, the code it sits on, the note quoted): paste it verbatim, then your
    answer under it; the Stop hook holds a reply that leaves one out. Then put the gist in
    the window under each numbered one: `threads.py hunk-reply <number> '<gist>'` (plain
-   text; `v2` is a pushed fix's window). A note waits, and holds the push, until it is
+   text; `v2` is a pushed fix's window; to correct a gist, answer again with `--replace`: it
+   takes your last one back). A note waits, and holds the push, until it is
    answered there; the user's reply to your gist waits again. A note without a number comes
    from a window closed since: answer it in the chat only. No output is the common case and
    means go ahead. Run it whatever the user typed — "ack", "check the notes", anything — so

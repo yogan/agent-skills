@@ -1209,6 +1209,41 @@ def answering(exchange, is_user=from_user):
     return (mine[-1] if mine else exchange["root"])["id"]
 
 
+def last_answer(exchange, is_user=from_user):
+    """The agent's newest note in `exchange` (`exchanges`) after the user last wrote there —
+    the answer an `answer(..., replace=True)` takes back — or None where there is none: the
+    user has the last word, or never wrote in it (the agent's own first note is no answer)."""
+    notes = exchange["notes"]
+    mine = [i for i, n in enumerate(notes) if is_user(n)]
+    if not mine or mine[-1] == len(notes) - 1:
+        return None
+    return notes[-1]
+
+
+def answer(session_id, exchange, text, replace=False, is_user=from_user):
+    """Answer `exchange` under the note `answering` names; (the new note's id or None, and
+    with `replace` whether `last_answer` went, else None).
+
+    `replace` takes the agent's last answer back: one it got wrong would otherwise stay in
+    the window above the corrected one, both read as said. The new answer goes in first and
+    the old one only once it has landed, so a refused reply leaves the thread as it was,
+    never unanswered. The caller has made sure `last_answer` is there."""
+    old = last_answer(exchange, is_user) if replace else None
+    new = reply(session_id, answering(exchange, is_user), text)
+    if not new or not replace:
+        return new, None
+    return new, bool(old and drop_note(session_id, old["id"]))
+
+
+def replaced(took_back):
+    """What a skill's reply command adds to the line it prints, from `answer`'s second
+    value: whether the answer it replaces went."""
+    if took_back is None:
+        return ""
+    return (", in place of your last answer" if took_back else
+            "; your last answer there could not be removed, so both show")
+
+
 def _added(argv):
     """The id of the note a `comment add` created, or None."""
     data = _json(argv)

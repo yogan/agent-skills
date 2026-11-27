@@ -927,6 +927,56 @@ class TestExchanges(unittest.TestCase):
         self.assertEqual(hunk.answering(agents), "mcp:0")
 
 
+class TestReplacingAnAnswer(unittest.TestCase):
+    """An answer the agent got wrong is taken back when it answers again (`--replace`):
+    left in, the window shows both, read as said."""
+
+    Q = note("n1", "who wrote this?")
+    A = note("mcp:1", "Sam did", source="agent", parent="n1")
+
+    def answer(self, notes, lands=True, drops=True):
+        calls = []
+        with patch.object(hunk, "reply",
+                          lambda sid, parent, text: calls.append(("reply", parent))
+                          or ("mcp:2" if lands else None)), \
+                patch.object(hunk, "drop_note",
+                             lambda sid, nid: calls.append(("drop", nid)) or drops):
+            got = hunk.answer("s1", hunk.exchanges(notes)[0], "Alice did", replace=True)
+        return got, calls
+
+    def test_the_last_answer_goes_once_the_new_one_has_landed(self):
+        self.assertEqual(self.answer([self.Q, self.A]),
+                         (("mcp:2", True), [("reply", "n1"), ("drop", "mcp:1")]))
+
+    def test_a_refused_answer_leaves_the_last_one_in_place(self):
+        self.assertEqual(self.answer([self.Q, self.A], lands=False),
+                         ((None, None), [("reply", "n1")]))
+
+    def test_an_answer_that_would_not_go_is_said(self):
+        self.assertEqual(self.answer([self.Q, self.A], drops=False)[0], ("mcp:2", False))
+        self.assertIn("both show", hunk.replaced(False))
+
+    def test_only_an_answer_after_the_user_s_last_words_can_be_replaced(self):
+        """The user's reply under it would lose what it answers; the agent's own first note
+        is the thread itself."""
+        r = note("n2", "are you sure?", parent="mcp:1")
+        self.assertIsNone(hunk.last_answer(hunk.exchanges([self.Q, self.A, r])[0]))
+        self.assertIsNone(hunk.last_answer(hunk.exchanges([self.Q])[0]))
+        own = note("mcp:0", "the loop", source="agent")
+        self.assertIsNone(hunk.last_answer(hunk.exchanges([own])[0]))
+        a2 = note("mcp:3", "Alice did", source="agent", parent="n2")
+        self.assertEqual(hunk.last_answer(hunk.exchanges([self.Q, self.A, r, a2])[0])["id"],
+                         "mcp:3")
+
+    def test_without_replace_nothing_goes(self):
+        with patch.object(hunk, "reply", lambda *a: "mcp:2"), \
+                patch.object(hunk, "drop_note") as drop:
+            self.assertEqual(hunk.answer("s1", hunk.exchanges([self.Q, self.A])[0], "more"),
+                             ("mcp:2", None))
+        drop.assert_not_called()
+        self.assertEqual(hunk.replaced(None), "")
+
+
 class TestWindowPlacement(unittest.TestCase):
     """Where the viewer opens. The two windows are read alternately — switch over, read the
     diff, switch back — so the far end of a busy window list is the wrong place for it."""

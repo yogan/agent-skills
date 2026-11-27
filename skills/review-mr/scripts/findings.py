@@ -3875,7 +3875,7 @@ def last_shown(iid):
         return {}
 
 
-def viewer_notes(ctx, iid, tid=None, current=None):
+def viewer_notes(ctx, iid, tid=None, current=None, names=()):
     """The user's notes on topic `tid` waiting for the agent, as blocks (every topic's where
     `tid` is None): those in the window, numbered for `reply` and answered there, then those
     kept from diffs it has moved on from and those a window closed since left, whole, to
@@ -3916,6 +3916,8 @@ def viewer_notes(ctx, iid, tid=None, current=None):
                for e in (hunk.waiting(u["closed"]) if closed_mine else [])]
     print(critical_manifest.with_manifest(note_view.notes_md(blocks)) if blocks
           else "no notes of yours in the diff viewer wait for an answer")
+    if blocks and names:
+        print(note_view.names_line(names))
     if kept:
         hunk.forget_moved(kept_path, [n["id"] for e in kept for n in e["notes"]])
     if closed_mine:
@@ -3925,6 +3927,14 @@ def viewer_notes(ctx, iid, tid=None, current=None):
         # No window, and every note it left handed over: nothing more can come from it until
         # the next window opens (`mark_shown` records that), so the state asks it nothing.
         hunk.mark_shut(viewer_record_dir(), f"mr{iid}")
+
+
+def note_names(state):
+    """The MR's people as `notes` names them (`note_view.names_line`): the user is "you",
+    the reviewer; the MR's author and everyone else in its threads by first name."""
+    author = first_name(state.get("author")) or None
+    return ["you (the reviewer)"] + [f"{p} (the MR's author)" if p == author else p
+                                     for p in people(state, author)]
 
 
 def viewer_record_dir():
@@ -4045,9 +4055,10 @@ def refuse_while_notes(state, tid):
             "go on with it.")
 
 
-def reply_note(number, text):
+def reply_note(number, text, replace=False):
     """Answer the user's note `number` (as `notes` numbered it) under it in the window
-    (`hunk.answering`)."""
+    (`hunk.answer`); `replace` takes the agent's last answer there back. Mirrors threads.py's
+    `reply_in_viewer`."""
     sid = viewer_window() or die(no_viewer("answer the note in the chat"))
     shows = viewer_shows(sid)
     got = hunk.notes(sid)
@@ -4056,13 +4067,17 @@ def reply_note(number, text):
     ref = number.lstrip("#")
     e = next((e for e in hunk.exchanges(got) if ref.isdigit() and e["number"] == int(ref)),
              None) or die(f"no note #{ref} in the diff viewer; `notes` numbers them")
+    if replace and not hunk.last_answer(e):
+        die(f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
     head = e["root"]
     if shows.get("load") and not hunk.show_unread(sid, [head["file"]], shows["load"]):
         die(f"#{ref} is on {head['file']}, which the window hides as read and could not show "
             "again: Hunk takes no reply there. Answer it in the chat")
-    if not hunk.reply(sid, hunk.answering(e), text):
+    new, took_back = hunk.answer(sid, e, text, replace)
+    if not new:
         die(f"the reply to #{ref} was refused by the viewer")
-    return f"answered #{ref} under the note on {_where(head['file'], head['side'], head['line'])}"
+    out = f"answered #{ref} under the note on {_where(head['file'], head['side'], head['line'])}"
+    return out + hunk.replaced(took_back)
 
 
 def tidy_viewer(iid, tid):
@@ -5177,6 +5192,8 @@ def main():
                          "it, under it in the viewer window")
     pry.add_argument("number")
     pry.add_argument("text")
+    pry.add_argument("--replace", action="store_true",
+                     help="in place of your last answer there, which goes")
     pry.add_argument("--iid", type=int)
     pc = sub.add_parser("code", help="a topic's file, or one of your threads', as JSON for "
                         "the mod's sidebar")
@@ -5403,10 +5420,11 @@ def main():
                         "old" if args.old else "new"))
         return
     if cmd == "notes":
-        viewer_notes(ctx, iid, args.topic or current_topic(state), current_topic(state))
+        viewer_notes(ctx, iid, args.topic or current_topic(state), current_topic(state),
+                     note_names(state))
         return
     if cmd == "reply":
-        print(reply_note(args.number, args.text))
+        print(reply_note(args.number, args.text, args.replace))
         return
     if cmd == "code":                     # offline: the sidebar asks on every move
         # The file the sidebar shows: the topic's, or one of the user's own threads'.

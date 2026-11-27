@@ -14,6 +14,7 @@ newer commits reversed as part of the change.
                   shown again) leaves a window the author closed closed
   notes           the author's diff notes still awaiting an answer, numbered
   reply N TEXT    answer diff note N (as `notes` numbers it) under it in the window
+                  (`--replace`: in place of your last answer there)
   point FILE LINE TEXT [--old]
                   on the author's request only: start a diff note on a line of the
                   piece, new side unless --old
@@ -624,16 +625,20 @@ def notes(cwd=None):
         hunk.forget_viewer_files(kept[0])
 
 
+def exchange_of(tid, all_notes):
+    """Thread `tid`'s exchange (`hunk.exchanges`)."""
+    return next(e for e in hunk.exchanges(all_notes, is_author) if e["root"]["id"] == tid)
+
+
 def answering(tid, all_notes):
     """The note an answer to thread `tid` goes under (`hunk.answering`)."""
-    return hunk.answering(next(e for e in hunk.exchanges(all_notes, is_author)
-                               if e["root"]["id"] == tid), is_author)
+    return hunk.answering(exchange_of(tid, all_notes), is_author)
 
 
-def reply(ref, text, cwd=None):
-    """Answer thread `ref` under the note it answers (`answering`), then confirm the
+def reply(ref, text, cwd=None, replace=False):
+    """Answer thread `ref` under the note it answers (`hunk.answer`), then confirm the
     answer is there: a reply the viewer silently dropped would leave the author's note
-    looking ignored."""
+    looking ignored. `replace` takes the agent's last answer there back."""
     sid = own_session(cwd)
     got = hunk.notes(sid)
     if got is None:
@@ -642,7 +647,10 @@ def reply(ref, text, cwd=None):
     if tid is None:
         listed = ", ".join(f"#{n} {where}" for n, _, where, _ in threads(got)) or "none"
         die(f"no diff note {ref} in the window; its diff notes: {listed}")
-    target = answering(tid, got)
+    e = exchange_of(tid, got)
+    if replace and not hunk.last_answer(e, is_author):
+        die(f"{ref} holds no answer of yours since the author last wrote: nothing to replace")
+    target = hunk.answering(e, is_author)
     on = next((n["file"] for n in got if n["id"] == tid), "")
     if on and not show_unread(sid, on, cwd):
         # Hunk refuses a reply to a note on a file it does not show ("no longer available as
@@ -650,14 +658,15 @@ def reply(ref, text, cwd=None):
         die(f"{ref} is on {on}, which the window hides as read and could not show again: "
             "Hunk takes no reply there. Ask the author to show hidden files again "
             "(hunk-mark-read: \"Hide/show read files\"), then answer")
-    if not hunk.reply(sid, target, text):
+    new, took_back = hunk.answer(sid, e, text, replace, is_author)
+    if not new:
         die(f"the reply to {ref} was refused by the viewer")
     before = {n["id"] for n in got}
     after = hunk.notes(sid)
     if after is None or not any(n["parent"] == target and n["id"] not in before
                                 for n in after):
         die(f"the reply to {ref} cannot be found in the window after posting it")
-    print(f"answered {ref}")
+    print(f"answered {ref}{hunk.replaced(took_back)}")
 
 
 def point(path, line, text, side="new", cwd=None):
@@ -798,8 +807,9 @@ def main(argv):
         return show(rest[0], again=True) if rest[1:] else show(rest[0])
     if cmd == "notes" and not rest:
         return notes()
-    if cmd == "reply" and len(rest) == 2:
-        return reply(rest[0], rest[1])
+    said = [r for r in rest if r != "--replace"]
+    if cmd == "reply" and len(said) == 2 and len(rest) - len(said) <= 1:
+        return reply(said[0], said[1], replace=len(rest) == 3)
     if cmd == "point" and len(rest) in (3, 4) and rest[1].isdigit() \
             and (len(rest) == 3 or rest[3] == "--old"):
         return point(rest[0], int(rest[1]), rest[2], "old" if len(rest) == 4 else "new")
