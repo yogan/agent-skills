@@ -3869,7 +3869,12 @@ def viewer_notes(ctx, iid):
     if os.path.exists(kept_path):
         hold(kept_path)
     kept = _kept_notes(kept_path)
-    if not sid and not kept:
+    # A window the user closed: they have seen enough of that diff, and what they wrote in
+    # it is answered in the chat, handed over once from the keep-notes extension's copy.
+    closed = hunk.closed_viewer_notes(None, f"{hunk.owner_id()}{hunk.VIEW_TAG}") \
+        if hunk.installed() and hunk.owner_id() else []
+    if not sid and not kept and not any(notes for _p, notes in closed):
+        hunk.forget_viewer_files([p for p, _notes in closed])
         die(no_viewer("there are no notes to read"))
     live, shows = [], {}
     if sid:
@@ -3893,10 +3898,17 @@ def viewer_notes(ctx, iid):
             on = tref(n["topic"]) if n.get("topic") else "an earlier diff"
             lines += [f"written on {on}, {_where(n.get('file'), n.get('side'), n.get('line'))}"
                       ": no longer in the window, answer in the chat", f"    {n.get('text')}"]
+    for _path, notes in closed:
+        for f, side, line, text, nid in notes:
+            if nid not in seen:
+                seen.add(nid)
+                lines += [f"written in a window you closed, {_where(f, side, line)}: answer "
+                          "in the chat", f"    {text}"]
     print("\n".join(lines) if lines else "no notes of yours in the diff viewer")
     if sid and printed != list(shows.get("printed") or []):
         _set_shows(sid, {**shows, "printed": printed})
     hunk.forget_notes(kept_path)
+    hunk.forget_viewer_files([p for p, _notes in closed])
 
 
 def reply_note(number, text):

@@ -625,6 +625,9 @@ diff opens in a tmux window of its own — placed directly right of the one you 
 in — instead of filling the chat; `hunk-notes` reads back what the user wrote on the lines
 there, and `hunk-close` closes the window once the push lands. Without either, `diff-view.sh`
 prints the diff inline exactly as before — nothing to configure, and nothing else changes.
+**A window the user closed stays closed:** they have seen enough of the code. `hunk-notes`
+hands its notes over once, answer them in the chat, and `diff-view.sh` prints every fix
+inline from then on, until the user asks to see one in the viewer: `threads.py hunk-show <t>`.
 **Never drive `hunk` yourself** (no `hunk session …`, no `hunk diff` in a pane, no restarting the
 viewer's pane): every view goes through `diff-view.sh` or the card's buttons, which check that
 the window holds exactly the fix and keep the notes the push waits on.

@@ -712,7 +712,9 @@ typed. Then answer in the chat in a sentence or two, saying where the note is. O
 they asked about, never a review of your own. Where `point` refuses (no window, it shows another
 topic, a line its diff does not show), name `file:line` in the chat instead. When they say done,
 run `notes --iid <n>`: answer each note in the chat, then `reply <number> '<gist>' --iid <n>`
-under it; a note marked "no longer in the window" is answered in the chat only. Acking the topic
+under it; a note marked "no longer in the window" or "written in a window you closed" is
+answered in the chat only. A window the user closed means they have seen enough of that diff:
+`notes` hands its notes over once, and nothing opens it again until they ask. Acking the topic
 clears your notes and the ones you have read.
 
 **An author resolving a thread is NOT a close — only your ack is.** After you've reviewed a

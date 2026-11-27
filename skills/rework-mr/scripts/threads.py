@@ -148,6 +148,9 @@ find_handles = topic_handles
 from lib.mr_common import state_root  # noqa: E402
 
 STATE_ROOT = state_root("rework-mr")
+# Which working-diff windows this session opened (`hunk.mark_open`): one gone without the
+# agent closing it is the user's close, after which fixes are shown in the chat.
+WINDOW_DIR = os.path.join(STATE_ROOT, "hunk-window")
 # Single source for the three per-status lookups below — this diff previously
 # needed to touch three separate dicts (plus the `keep` sets in `_rows`) just to
 # add one status; keying off one table keeps that to one place.
@@ -1087,9 +1090,14 @@ def diff_view_block(tid, diff, plain=False, notes=(), state=None):
         if notes
         else ""
     )
+    # The user closed the window: they have seen enough of the code, and the fix goes in
+    # the chat until they ask for the viewer (`hunk-show`).
+    if hunk.user_closed(WINDOW_DIR, root):
+        return render_diff_view(tid, diff, dropped)
     shown = hunk.show_working_diff(root, viewer_name(state, tid), stat)
     if not shown:
         return render_diff_view(tid, diff, dropped)
+    hunk.mark_open(WINDOW_DIR, root)
     if notes:
         try:
             landed = hunk.add_notes(shown[0], notes)
@@ -1907,11 +1915,7 @@ def notes_store(root):
     """Where the notes the user left in this session's diff viewer for `root` are kept on
     disk (`lib/hunk.py`'s `keep_notes`), or None where the session cannot be told from
     another."""
-    owner = hunk.owner_id()
-    if not (root and owner):
-        return None
-    d = os.path.join(STATE_ROOT, "hunk-notes")
-    return os.path.join(d, hashlib.sha1(f"{root}\0{owner}".encode()).hexdigest()[:16] + ".json")
+    return hunk.session_file(os.path.join(STATE_ROOT, "hunk-notes"), root)
 
 
 def viewer_notes(root):
@@ -2202,8 +2206,8 @@ def clean_up_locally(ctx, iid, path):
             plan["left"] = f"{f['target']} could not be pulled ({r.stderr.strip().splitlines()[-1] if r.stderr.strip() else 'git pull failed'})."
     owner = hunk.owner_id()
     sid = f["path"] and hunk.installed() and hunk.find_session(f["path"], owner)
-    if sid:
-        hunk.close_session(sid, owner)
+    if sid and hunk.close_session(sid, owner):
+        hunk.mark_shut(WINDOW_DIR, f["path"])
     fix_refs.drop(f["main"], SKILL, iid)
     import shutil
     shutil.rmtree(os.path.dirname(path), ignore_errors=True)
@@ -3639,8 +3643,8 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
         fix_refs.keep(root, SKILL, iid, key, frm, head, onto=onto)
     if sid:
         say, close = hunk_close_decision(hunk.user_notes(sid))
-        if close:
-            hunk.close_session(sid, hunk.owner_id())
+        if close and hunk.close_session(sid, hunk.owner_id()):
+            hunk.mark_shut(WINDOW_DIR, root)
     return state, url
 
 
@@ -4136,8 +4140,8 @@ def main():
         say, close = hunk_close_decision(hunk.user_notes(sid))
         if say:
             print(say)
-        if close:
-            hunk.close_session(sid, owner)
+        if close and hunk.close_session(sid, owner):
+            hunk.mark_shut(WINDOW_DIR, root)
         return
 
     if cmd == "checks":
@@ -4380,6 +4384,7 @@ def main():
         if not shown:
             die("the diff viewer did not open with this fix: it needs hunk inside tmux, and "
                 "its window must hold exactly the fix's files")
+        hunk.mark_open(WINDOW_DIR, root)
         notes = [n for n in (t.get("fix") or {}).get("notes") or [] if isinstance(n, dict)]
         if notes:
             try:

@@ -47,6 +47,7 @@ Each load names the window after what it now holds (`name`: a title, and a plain
 show until the title's short form is known; lib/tab.py `viewer`), so a window reloaded from
 one topic to the next never goes on carrying the name of the one before.
 """
+import hashlib
 import json
 import os
 import re
@@ -530,6 +531,64 @@ def kept_notes(path, but=None):
     return [tuple(n) for sid, notes in _kept(path).items() if sid != but for n in notes]
 
 
+def session_file(folder, root):
+    """`folder/<key>.json`, one file for this agent session's viewer of the repository
+    `root`, or None where the session cannot be told from another (no owner id)."""
+    owner = owner_id()
+    if not (root and owner):
+        return None
+    key = hashlib.sha1(f"{root}\0{owner}".encode()).hexdigest()[:16]
+    return os.path.join(folder, f"{key}.json")
+
+
+def mark_open(folder, repo):
+    """Record that this agent session opened its working-diff window for `repo`; the
+    record lives in the caller's `folder`, as a `session_file`."""
+    path = session_file(folder, repo)
+    if not path:
+        return
+    prune_session_files(folder)
+    os.makedirs(folder, exist_ok=True)
+    with open(path, "a", encoding="utf-8"):
+        pass
+    os.utime(path)
+
+
+def mark_shut(folder, repo):
+    """The agent closed that window itself: from now on its absence is no user's close."""
+    forget_notes(session_file(folder, repo) or "")
+
+
+def user_closed(folder, repo):
+    """Whether the user closed this agent's working-diff window for `repo`: one was opened
+    (`mark_open`, or a skill's own file of the same name) and is gone, while the agent did
+    not close it (`mark_shut`).
+
+    Closing it is the user saying they have seen enough of the code: their notes are then
+    answered in the chat, and a fix is described there, until they ask to see a diff in the
+    viewer again."""
+    path = session_file(folder, repo)
+    return bool(path) and os.path.exists(path) and not (
+        installed() and find_session(repo, owner_id()))
+
+
+def prune_session_files(folder, now=None):
+    """Remove the `session_file`s in `folder` last written more than `KEEP_DAYS` ago: by
+    then the keep-notes extension has removed the closed viewers' files they belong with."""
+    cutoff = (time.time() if now is None else now) - KEEP_DAYS * 86400
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            if _SESSION_FILE.match(name) and os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 def forget_notes(path):
     """The kept copy goes, once its notes have reached the model."""
     try:
@@ -548,6 +607,10 @@ def forget_notes(path):
 KEEP_DIR_ENV, KEEP_SWITCH_ENV, KEEP_TAG_ENV = ("HUNK_KEEP_NOTES_DIR", "HUNK_KEEP_NOTES",
                                                "HUNK_KEEP_NOTES_TAG")
 _KEPT_NAME = re.compile(r"^(\d+)-(\d+)\.json$")
+_SESSION_FILE = re.compile(r"^[0-9a-f]{16}\.json$")
+# How long the extension keeps a closed viewer's file: its `PRUNE_AFTER_MS`
+# (hunk-extensions/keep-notes/src/disk.ts). A change to either is a change to both.
+KEEP_DAYS = 14
 _KEPT_FORMAT = 1
 # How far apart a viewer's process start (the file's `startedAt`) and its registration with
 # the daemon (the session's `launchedAt`) may be and still be one viewer: an earlier process
@@ -803,10 +866,10 @@ def _still_running(doc):
     return began is None or said is None or abs(began - said) <= _SAME_PROCESS_SECONDS
 
 
-def closed_viewer_notes(repo, tag):
-    """[(path, notes)] — what viewers that are no longer running left in their files, for
-    `repo` and opened with `tag` (`spawn_session` tags with the owner), notes in
-    `user_notes`' shape.
+def closed_viewers(repo, tag):
+    """[(path, file's content)] of the keep-notes files that viewers no longer running left,
+    for `repo` and opened with `tag` (`spawn_session` tags with the owner). `repo` None
+    matches any: a view window's tag is this agent's alone, and a patch window has none.
 
     The tag keeps a viewer the user opened by hand in the same repository out: those notes
     were never written to this agent, and would hold its push for as long as they lasted.
@@ -817,18 +880,33 @@ def closed_viewer_notes(repo, tag):
     not answer cannot say, so the process alone then decides.
     """
     files = [(p, d) for p, d in _viewer_files()
-             if repo and d.get("repoRoot") == repo and tag and d.get("tag") == tag]
+             if (repo is None or repo and d.get("repoRoot") == repo)
+             and tag and d.get("tag") == tag]
     if not files:
         return []
     data = _json(["hunk", "session", "list", "--json"])
     live = (data or {}).get("sessions") if isinstance(data, dict) else None
     if isinstance(live, list):
         running = {_file_of(s, files) for s in live}
-        closed = [(p, d) for p, d in files if p not in running and not _still_running(d)]
-    else:
-        closed = [(p, d) for p, d in files if not _still_running(d)]
+        return [(p, d) for p, d in files if p not in running and not _still_running(d)]
+    return [(p, d) for p, d in files if not _still_running(d)]
+
+
+def closed_viewer_notes(repo, tag):
+    """[(path, notes)] — what the user wrote in viewers that are no longer running
+    (`closed_viewers`), notes in `user_notes`' shape."""
     return [(p, [_kept_tuple(n) for n in d["notes"] if isinstance(n, dict) and _is_users(n)])
-            for p, d in closed]
+            for p, d in closed_viewers(repo, tag)]
+
+
+def closed_viewer_threads(repo, tag):
+    """(paths, notes) — every note, the user's and the agent's, that viewers no longer
+    running (`closed_viewers`) left, in `notes`' shape and oldest first; `paths` their files,
+    for `forget_viewer_files` once the notes are safe elsewhere."""
+    closed = closed_viewers(repo, tag)
+    notes_ = [_kept_note(n) for _p, d in closed for n in d["notes"]
+              if isinstance(n, dict) and n.get("id")]
+    return [p for p, _d in closed], sorted(notes_, key=lambda n: n["at"])
 
 
 def forget_viewer_files(paths):
@@ -1040,13 +1118,17 @@ def notes(session_id):
                     "file": c.get("filePath") or "", "side": side,
                     "line": rng[0] if rng else None, "end": rng[-1] if rng else None,
                     "text": (c.get("body") or "").strip(), "at": c.get("createdAt") or ""})
-    for n in _unlisted(session_id, {n["id"] for n in out}):
-        file, side, line, text, nid = _kept_tuple(n)
-        out.append({"id": nid, "parent": n.get("parentId"), "source": n.get("source", "user"),
-                    "author": n.get("author") or ("user" if _is_users(n) else ""),
-                    "file": file, "side": side, "line": line, "end": n.get("end"),
-                    "text": text, "at": n.get("createdAt") or ""})
+    out += [_kept_note(n) for n in _unlisted(session_id, {n["id"] for n in out})]
     return sorted(out, key=lambda n: n["at"])
+
+
+def _kept_note(n):
+    """A note from an extension file, in `notes`' shape."""
+    file, side, line, text, nid = _kept_tuple(n)
+    return {"id": nid, "parent": n.get("parentId"), "source": n.get("source", "user"),
+            "author": n.get("author") or ("user" if _is_users(n) else ""),
+            "file": file, "side": side, "line": line, "end": n.get("end"),
+            "text": text, "at": n.get("createdAt") or ""}
 
 
 def _added(argv):

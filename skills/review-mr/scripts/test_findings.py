@@ -5272,6 +5272,24 @@ class TestReadingNotes(ViewerCase):
         self.assertIsNone(code)
         self.assertIn("no longer in the window", out)
 
+    def test_a_window_the_user_closed_hands_its_notes_to_the_chat_once(self):
+        """Closing it is the user saying they have seen enough of that diff: their notes are
+        answered in the chat, and a window opened later holds none of them."""
+        forgotten, asked = [], []
+        closed = [("/k/7.json", [("src/a.py", "new", 3, "why?", "user:5")])]
+        with patch.object(F, "viewer_window", lambda: None), \
+                patch.object(F.hunk, "installed", lambda: True), \
+                patch.object(F.hunk, "owner_id", lambda: "me"), \
+                patch.object(F.hunk, "closed_viewer_notes",
+                             lambda repo, tag: asked.append((repo, tag)) or closed), \
+                patch.object(F.hunk, "forget_viewer_files", forgotten.extend):
+            out, _, code = self.run_cli("notes")
+        self.assertIsNone(code)
+        self.assertEqual(out.splitlines(), [
+            "written in a window you closed, src/a.py:3: answer in the chat", "    why?"])
+        self.assertEqual(asked, [(None, f"me{F.hunk.VIEW_TAG}")])
+        self.assertEqual(forgotten, ["/k/7.json"])
+
     def test_no_window_and_nothing_kept_says_so(self):
         with patch.object(F, "viewer_window", lambda: None), \
                 patch.object(F.hunk, "installed", lambda: True), \

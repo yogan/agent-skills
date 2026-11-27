@@ -1232,6 +1232,27 @@ class TestKeepNotesFiles(KeptFilesCase):
             self.assertEqual([n[4] for _, ns in hunk.closed_viewer_notes(REPO, "me")
                               for n in ns], ["user:3"])
 
+    def test_no_repository_matches_a_tag_in_any(self):
+        """A view window's tag is this agent's alone, and a patch window has no repository."""
+        gone = self.write(777, [self.kept("user:3")])
+        run, _ = self.run_with([])
+        with patch.object(hunk, "_run", run):
+            self.assertEqual([p for p, _ in hunk.closed_viewer_notes(None, "me")], [gone])
+            self.assertEqual(hunk.closed_viewer_notes(None, "you"), [])
+
+    def test_a_closed_viewers_threads_are_read_whole_with_their_file(self):
+        """For a review to go on in a new window: the agent's answers and the parents that
+        nest them come back too, and the file goes only when the caller says so."""
+        gone = self.write(777, [self.AGENT, self.kept("user:2")])
+        self.write(779, [self.kept("user:6")], tag=None)               # opened by hand
+        run, _ = self.run_with([])
+        with patch.object(hunk, "_run", run):
+            paths, notes = hunk.closed_viewer_threads(REPO, "me")
+        self.assertEqual(paths, [gone])
+        self.assertEqual([(n["id"], n["source"], n["parent"]) for n in notes],
+                         [("user:2", "user", None), ("mcp:9", "agent", "user:2")])
+        self.assertTrue(os.path.exists(gone))
+
     def confirm(self, review, shown, count, since=1772359299.0, expect=2):
         """`_confirm` for a window that reports `shown` files and a reload of `count`."""
         self.write(501, [], review=review)
@@ -1418,6 +1439,54 @@ class TestShowUnread(KeptFilesCase):
                           ({"XDG_STATE_HOME": "/st"}, "/st/hunk-mark-read/sessions")]:
             with patch.dict(os.environ, env, clear=True), patch.dict(os.environ, {"HOME": home}):
                 self.assertEqual(MARK_READ_DIR(), want, env)
+
+
+class TestSessionFiles(unittest.TestCase):
+    """The per-session files skills keep beside a viewer: one per agent session and
+    repository, and gone once the keep-notes files they belong with are."""
+
+    def test_a_file_per_session_and_repository_and_none_without_an_owner(self):
+        with patch.object(hunk, "owner_id", lambda: "me"):
+            a, b = hunk.session_file("/s", "/r1"), hunk.session_file("/s", "/r2")
+        with patch.object(hunk, "owner_id", lambda: "you"):
+            c = hunk.session_file("/s", "/r1")
+        with patch.object(hunk, "owner_id", lambda: ""):
+            self.assertIsNone(hunk.session_file("/s", "/r1"))
+        self.assertEqual(len({a, b, c}), 3)
+        self.assertRegex(os.path.basename(a), r"^[0-9a-f]{16}\.json$")
+
+    def test_files_older_than_the_extension_keeps_its_own_go_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as d:
+            now = 2_000_000_000
+            old, fresh, other = (os.path.join(d, n) for n in
+                                 ("0123456789abcdef.json", "fedcba9876543210.json", "x.json"))
+            for path, age_days in ((old, hunk.KEEP_DAYS + 1), (fresh, hunk.KEEP_DAYS - 1),
+                                   (other, 99)):
+                open(path, "w").close()
+                os.utime(path, (now - age_days * 86400,) * 2)
+            hunk.prune_session_files(d, now=now)
+            self.assertEqual(sorted(os.listdir(d)), ["fedcba9876543210.json", "x.json"])
+
+    def test_a_window_gone_without_the_agent_closing_it_is_the_users_close(self):
+        with tempfile.TemporaryDirectory() as d, \
+                patch.object(hunk, "owner_id", lambda: "me"), \
+                patch.object(hunk, "installed", lambda: True):
+            live = {"sid": "s1"}
+            with patch.object(hunk, "find_session", lambda repo, owner: live["sid"]):
+                self.assertFalse(hunk.user_closed(d, "/r"))      # never opened
+                hunk.mark_open(d, "/r")
+                self.assertFalse(hunk.user_closed(d, "/r"))      # open
+                live["sid"] = None
+                self.assertTrue(hunk.user_closed(d, "/r"))       # gone: the user's close
+                self.assertFalse(hunk.user_closed(d, "/other"))
+                hunk.mark_shut(d, "/r")
+                self.assertFalse(hunk.user_closed(d, "/r"))      # the agent's own close
+
+    def test_the_age_matches_the_extensions(self):
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                           "hunk-extensions", "keep-notes", "src", "disk.ts")
+        with open(src) as fh:
+            self.assertIn(f"PRUNE_AFTER_MS = {hunk.KEEP_DAYS} * 24 * 60 * 60 * 1000", fh.read())
 
 
 if __name__ == "__main__":

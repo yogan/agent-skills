@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -26,11 +27,17 @@ import selfreview as S  # noqa: E402
 
 
 def setUpModule():
-    """Never read the notes the keep-notes Hunk extension saved on this machine: they would
-    add notes to what the faked viewer lists."""
+    """Never read the notes the keep-notes Hunk extension saved on this machine, which would
+    add notes to what the faked viewer lists, and never write the piece a window shows into
+    this machine's own state."""
     stub = patch.object(S.hunk, "keep_dir", lambda: None)
     stub.start()
     unittest.addModuleCleanup(stub.stop)
+    state = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(state.cleanup)
+    root = patch.object(S, "STATE_ROOT", state.name)
+    root.start()
+    unittest.addModuleCleanup(root.stop)
 
 
 def sh(*args, cwd):
@@ -188,7 +195,7 @@ class TestShow(Repo):
 class TestAmend(Repo):
     def amend(self, n):
         shown = []
-        with patch.object(S, "show", lambda target, cwd=None, after_amend=False:
+        with patch.object(S, "show", lambda target, cwd=None, after_amend=False, again=False:
                           shown.append((target, after_amend))), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -496,22 +503,22 @@ class FakeWindow:
         self.fail_reply_at = fail_reply_at
         self.n = 0
 
-    def _new(self, parent, path, line, text, author):
+    def _new(self, parent, path, line, text, author, side="new"):
         self.n += 1
         nid = f"mcp:new{self.n}"
         self.notes.append({"id": nid, "parent": parent, "source": "agent",
-                           "author": author, "file": path, "side": "new", "line": line,
+                           "author": author, "file": path, "side": side, "line": line,
                            "end": line, "text": text, "at": f"9{self.n}"})
         return nid
 
-    def add_note(self, sid, path, line, text, author):
-        return self._new(None, path, line, text, author)
+    def add_note(self, sid, path, line, text, author, side="new"):
+        return self._new(None, path, line, text, author, side)
 
     def reply(self, sid, parent, text, author="agent"):
         if self.fail_reply_at == self.n:
             return None
         root = next(n for n in self.notes if n["id"] == parent)
-        return self._new(parent, root["file"], root["line"], text, author)
+        return self._new(parent, root["file"], root["line"], text, author, root["side"])
 
     def drop_note(self, sid, nid):
         self.notes = [n for n in self.notes if n["id"] != nid]
@@ -580,6 +587,186 @@ class TestMoveNotes(unittest.TestCase):
         removed = parsed(note("user:1", "user", "why removed?", side="old"))
         w = FakeWindow(removed)
         self.assertEqual(w.run(removed, [(1, 5, 1, 0)]), [])
+
+
+class TestClosedWindow(Repo):
+    """A window the author closed: its notes, saved by the keep-notes extension, are read
+    from that copy and go back into the next window of the same piece."""
+
+    THREAD = parsed(note("user:1", "user", "why?", line=2),
+                    note("mcp:2", "agent", "because", parent="user:1", at="2", line=2),
+                    note("user:3", "user", "rename it", parent="mcp:2", at="3", line=2))
+    ANSWERED = THREAD[:2]
+
+    def setUp(self):
+        super().setUp()
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.window = FakeWindow([])
+        self.forgotten = []
+        self.kept = list(self.THREAD)
+        for p in (patch.object(S, "STATE_ROOT", state.name),
+                  patch.object(S.hunk, "owner_id", lambda: "me"),
+                  patch.object(S.hunk, "installed", lambda: True),
+                  patch.object(S.hunk, "find_session", lambda repo, owner: None),
+                  patch.object(S.hunk, "closed_viewer_threads",
+                               lambda repo, tag: (["/k/777.json"] if self.kept else [],
+                                                  list(self.kept))),
+                  patch.object(S.hunk, "forget_viewer_files", self.forgotten.extend),
+                  patch.object(S.hunk, "show_review", lambda *a: ("s2", "3 (self-review)")),
+                  patch.object(S.hunk, "set_mark", lambda *a: True),
+                  patch.object(S.hunk, "whole_review", lambda sid: None),
+                  patch.object(S.hunk, "add_note", self.window.add_note),
+                  patch.object(S.hunk, "reply", self.window.reply),
+                  patch.object(S.hunk, "drop_note", self.window.drop_note)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_cmd(self, fn, *args):
+        got = io.StringIO()
+        with contextlib.redirect_stdout(got), contextlib.redirect_stderr(got):
+            try:
+                if fn is S.show and len(args) == 2:
+                    fn(args[0], cwd=self.clone, again=args[1])
+                else:
+                    fn(*args, cwd=self.clone)
+            except SystemExit:
+                return got.getvalue(), True
+        return got.getvalue(), False
+
+    def remember(self, target, shows):
+        S.remember_piece(S.root(self.clone), target, shows, f"commit {target}")
+
+    def restored(self):
+        return [(n["author"], n["side"], n["line"], n["text"]) for n in self.window.notes]
+
+    def test_the_same_piece_reopens_with_every_thread_and_whose_it_was(self):
+        self.remember("1", S.commits(self.clone)[0][0])
+        said, refused = self.run_cmd(S.show, "1")
+        self.assertFalse(refused, said)
+        self.assertEqual(self.restored(), [("you", "new", 2, "why?"),
+                                           ("agent", "new", 2, "because"),
+                                           ("you", "new", 2, "rename it")])
+        self.assertEqual(S.open_threads(self.window.notes)[0][3], ["rename it"])
+        self.assertIn("restored 1 diff note(s) from the closed window", said)
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+
+    def test_another_piece_is_refused_while_the_closed_windows_notes_wait(self):
+        self.remember("1", S.commits(self.clone)[0][0])
+        said, refused = self.run_cmd(S.show, "2")
+        self.assertTrue(refused)
+        self.assertIn("`show 1` reopens it", said)
+        self.assertEqual((self.window.notes, self.forgotten), ([], []))
+
+    def test_a_fix_made_since_the_window_closed_moves_the_notes_with_it(self):
+        write(self.path("f.txt"), "a\nB\nc\nd\ne\n")
+        self.remember("work", S.snapshot(self.clone))
+        self.kept = parsed(note("user:1", "user", "and e?", line=5))
+        write(self.path("f.txt"), "z\ny\na\nB\nc\nd\ne\n")
+        said, _ = self.run_cmd(S.show, "work")
+        self.assertEqual(self.restored(), [("you (moved from R5)", "new", 7, "and e?")])
+        self.assertIn("#1 f.txt:R5 shifted: moved to R7", said)
+
+    def test_a_snapshot_git_has_removed_since_leaves_every_note_on_its_line(self):
+        """An unreferenced tree goes with `git gc`: the restore goes on without the remap
+        instead of failing half-way, with the copy still on disk."""
+        self.remember("1", "0" * 40)
+        said, refused = self.run_cmd(S.show, "1")
+        self.assertFalse(refused, said)
+        self.assertEqual(self.restored()[0][:3], ("you", "new", 2))
+        self.assertIn("gone from git: each kept its line", said)
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+
+    def test_an_open_window_whose_earlier_snapshot_is_gone_keeps_its_notes(self):
+        moved = []
+        with patch.object(S.hunk, "find_session", lambda repo, owner: "s1"), \
+                patch.object(S, "require_all_shown", lambda sid, cwd=None: None), \
+                patch.object(S, "guard_switch", lambda *a, **k: None), \
+                patch.object(S.hunk, "notes", lambda sid: list(self.THREAD)), \
+                patch.object(S.hunk, "mark", lambda sid, key: "0" * 40), \
+                patch.object(S, "move_notes", lambda *a, **k: moved.append(a) or []):
+            said, refused = self.run_cmd(S.show, "1")
+        self.assertFalse(refused, said)
+        self.assertEqual(moved, [])
+        self.assertIn("keep their line numbers", said)
+
+    def test_a_piece_file_left_behind_goes_with_the_extensions_files(self):
+        folder = os.path.dirname(S.piece_file(S.root(self.clone)))
+        os.makedirs(folder, exist_ok=True)
+        stale = os.path.join(folder, "0123456789abcdef.json")
+        open(stale, "w").close()
+        old = time.time() - (S.hunk.KEEP_DAYS + 1) * 86400
+        os.utime(stale, (old, old))
+        self.remember("1", "x")
+        self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.exists(S.piece_file(S.root(self.clone))))
+
+    def test_a_note_on_a_removed_line_goes_back_on_the_old_side(self):
+        self.remember("1", S.commits(self.clone)[0][0])
+        self.kept = parsed(note("user:1", "user", "why drop b?", line=2, side="old"))
+        self.run_cmd(S.show, "1")
+        self.assertEqual(self.restored(), [("you", "old", 2, "why drop b?")])
+
+    def test_a_thread_that_cannot_go_back_is_printed_whole_before_its_copy_goes(self):
+        self.remember("1", S.commits(self.clone)[0][0])
+        self.kept = [dict(n, file="gone.txt") for n in self.THREAD]
+        said, _ = self.run_cmd(S.show, "1")
+        self.assertEqual(self.window.notes, [])
+        self.assertIn("#1 gone.txt:R2 could not be restored", said)
+        for text in ("author: why?", "agent: because", "author: rename it"):
+            self.assertIn(text, said)
+
+    def test_notes_are_handed_to_the_chat_once_and_then_gone_from_the_copy(self):
+        """Closing the window means the author has seen enough: the answers go in the chat,
+        and a window opened later starts without what was answered there."""
+        self.remember("1", "x")
+        said, _ = self.run_cmd(S.notes)
+        self.assertIn("the author closed the window: answer these in the chat", said)
+        self.assertIn("#1  f.txt:2\n    rename it", said)
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+
+    def test_a_reply_or_a_pointer_goes_in_the_chat_once_the_author_closed_the_window(self):
+        self.remember("1", "x")
+        said, refused = self.run_cmd(S.reply, "1", "Done.")
+        self.assertTrue(refused)
+        self.assertIn("read its 1 diff note(s) with `notes` and answer them in the chat", said)
+        self.kept = []
+        for fn, args in ((S.reply, ("1", "Done.")), (S.point, ("f.txt", 2, "here"))):
+            with self.subTest(fn.__name__):
+                said, refused = self.run_cmd(fn, *args)
+                self.assertTrue(refused)
+                self.assertIn("the author closed the window: answer in the chat", said)
+
+    def test_a_fix_is_not_shown_again_in_a_window_the_author_closed(self):
+        self.remember("1", "x")
+        self.kept = []
+        opened = []
+        write(self.path("f.txt"), "fixed\n")
+        with patch.object(S.hunk, "show_review", lambda *a: opened.append(a) or ("s2", "3")):
+            said, refused = self.run_cmd(S.amend, 3)
+            self.assertFalse(refused, said)
+            self.assertIn("the window is closed: commit 3 of 3", said)
+            write(self.path("f.txt"), "fixed again\n")
+            said, _ = self.run_cmd(S.show, "work", True)
+            self.assertIn("the uncommitted change is not shown again", said)
+            sh("git", "checkout", "-q", "f.txt", cwd=self.clone)
+            said, refused = self.run_cmd(S.show, "2")
+            self.assertFalse(refused, said)
+        self.assertEqual(len(opened), 1, "only `show` of a piece opens the window")
+        self.assertEqual(self.subjects(), ["one", "two", "three"])
+
+    def test_ack_and_close_clear_the_copy_only_once_every_note_is_answered(self):
+        self.remember("1", "x")
+        for fn in (S.ack, S.close):
+            with self.subTest(fn.__name__):
+                _, refused = self.run_cmd(fn)
+                self.assertTrue(refused)
+                self.assertEqual(self.forgotten, [])
+        self.kept = list(self.ANSWERED)
+        self.assertFalse(self.run_cmd(S.ack)[1])
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+        self.assertFalse(self.run_cmd(S.close)[1])
+        self.assertEqual(S.remembered_piece(S.root(self.clone)), {})
 
 
 class TestPoint(unittest.TestCase):

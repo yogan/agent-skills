@@ -38,9 +38,14 @@ def setUpModule():
     closed viewer says what was in its file. And no test reaches the real diff viewer or
     tmux: every `hunk` and tmux call goes through `hunk._run`, which answers here as a
     machine without them would, so a test whose fake misses a call cannot open a viewer
-    window in the tmux the suite runs in. A test that wants a viewer fakes the call it makes."""
+    window in the tmux the suite runs in, and records none of the windows it opens
+    (`hunk.mark_open`) beside this machine's own. A test that wants a viewer fakes the call
+    it makes."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
     for stub in (mock.patch.object(T.hunk, "keep_dir", lambda: None),
-                 mock.patch.object(T.hunk, "_run", lambda *a, **k: (1, ""))):
+                 mock.patch.object(T.hunk, "_run", lambda *a, **k: (1, "")),
+                 mock.patch.object(T, "WINDOW_DIR", folder.name)):
         stub.start()
         unittest.addModuleCleanup(stub.stop)
 
@@ -238,6 +243,13 @@ class TestDiffViewRouting(unittest.TestCase):
 
     def setUp(self):
         critical_manifest.reset()
+        # Each test's own record of the windows opened: one test's open window, gone in the
+        # next, would read as the user's close there.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        windows = mock.patch.object(T, "WINDOW_DIR", folder.name)
+        windows.start()
+        self.addCleanup(windows.stop)
         self._git = mock.patch.object(
             T,
             "_git",
@@ -456,12 +468,36 @@ class TestDiffViewRouting(unittest.TestCase):
         """Its title where the state has one, its id meanwhile (lib/tab.py `viewer`); the
         id alone where no state is at hand, never the MR's or another topic's name."""
         state = {"topics": [{"id": "t3", "summary": "Retry with backoff"}, {"id": "t4"}]}
-        with mock.patch.object(T.hunk, "show_working_diff", return_value=("sid", "9 (x)")) as show:
+        with mock.patch.object(T.hunk, "show_working_diff", return_value=("sid", "9 (x)")) as show, \
+                mock.patch.object(T.hunk, "installed", lambda: True), \
+                mock.patch.object(T.hunk, "find_session", lambda repo, owner: "sid"):
             T.diff_view_block("t3", SAMPLE_DIFF, state=state)
             T.diff_view_block("t4", SAMPLE_DIFF, state=state)
             T.diff_view_block("t3", SAMPLE_DIFF)
         self.assertEqual([c[0][1] for c in show.call_args_list],
                          [("Retry with backoff", "t3"), (None, "t4"), (None, "t3")])
+
+    def test_a_window_the_user_closed_gives_the_next_fix_inline(self):
+        """Closing the window is the user saying they have seen enough of the code: the fix
+        goes in the chat, until they ask for the viewer (`hunk-show`)."""
+        with mock.patch.object(T.hunk, "owner_id", lambda: "me"), \
+                mock.patch.object(T.hunk, "show_working_diff",
+                                  return_value=("sid", "9 (x)")) as show:
+            first = T.diff_view_block("t3", SAMPLE_DIFF)
+            second = T.diff_view_block("t3", SAMPLE_DIFF)    # the window is gone since
+        self.assertIn("tmux window 9 (x)", first)
+        self.assertIn("```diff", second)
+        self.assertEqual(show.call_count, 1)
+
+    def test_a_window_the_agent_closed_itself_opens_again_for_the_next_fix(self):
+        with mock.patch.object(T.hunk, "owner_id", lambda: "me"), \
+                mock.patch.object(T.hunk, "show_working_diff",
+                                  return_value=("sid", "9 (x)")) as show:
+            T.diff_view_block("t3", SAMPLE_DIFF)
+            T.hunk.mark_shut(T.WINDOW_DIR, "/repo")           # `push` / `hunk-close`
+            out = T.diff_view_block("t4", SAMPLE_DIFF)
+        self.assertIn("tmux window 9 (x)", out)
+        self.assertEqual(show.call_count, 2)
 
     def test_both_shapes_satisfy_the_stop_hook_gate(self):
         """The gate has one signature and two renders to cover; pinning it to the old

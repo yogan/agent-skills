@@ -9,7 +9,9 @@ range, because once the default branch has moved on a diff against its tip would
 newer commits reversed as part of the change.
 
   plan            what there is to review: the branch's commits, and uncommitted changes
-  show N|work     put commit N, or the uncommitted change, in the window
+  show N|work [--again]
+                  put commit N, or the uncommitted change, in the window; --again (a fix
+                  shown again) leaves a window the author closed closed
   notes           the author's diff notes still awaiting an answer, numbered
   reply N TEXT    answer diff note N (as `notes` numbers it) under it in the window
   point FILE LINE TEXT [--old]
@@ -19,8 +21,14 @@ newer commits reversed as part of the change.
   ack             the author signed off on what the window holds: clear its notes
   close           close the window
 
+Closing the window is the author saying they have seen enough of the code. With the
+keep-notes Hunk extension loaded, `notes` then hands its diff notes over once, from the copy
+it saved, to answer in the chat; fixes are described there, and the window opens again only
+on `show` (a new piece, or the author asking).
+
 Run: `python3 selfreview.py plan`
 """
+import json
 import os
 import re
 import subprocess
@@ -36,6 +44,11 @@ if _REPO_ROOT not in sys.path:
 from lib import hunk, tmux  # noqa: E402
 from lib.cli import die  # noqa: E402
 from lib.git import default_base, git  # noqa: E402
+from lib.mr_common import state_root  # noqa: E402
+
+# Which piece this agent's window shows, kept beside it on disk: the window's own marks go
+# with it, and the notes of a closed window can only go back onto the piece they were on.
+STATE_ROOT = state_root("self-review")
 
 # Recorded on the window: the tree-ish whose new side it shows — the commit, or a snapshot
 # of the working tree — so a reload can tell where each noted line went since.
@@ -50,6 +63,65 @@ DIFF = ["-c", "diff.noprefix=false", "-c", "color.ui=false"]
 
 def root(cwd=None):
     return os.path.realpath(git("rev-parse", "--show-toplevel", cwd=cwd))
+
+
+def piece_file(repo):
+    """Where the piece this agent's window for `repo` shows is kept, or None when the agent
+    cannot tell itself from another. Keyed like rework-mr's copy of its viewer's notes."""
+    return hunk.session_file(os.path.join(STATE_ROOT, "hunk-window"), repo)
+
+
+def remember_piece(repo, target, shows, what):
+    """Rewritten on every load. A review left without `close` leaves its file behind, which
+    goes `hunk.KEEP_DAYS` after its last load, with the keep-notes files it belongs with."""
+    path = piece_file(repo)
+    if not path:
+        return
+    hunk.prune_session_files(os.path.dirname(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"target": target, "shows": shows, "what": what}, fh)
+    os.replace(tmp, path)
+
+
+def remembered_piece(repo):
+    """{target, shows, what} of the piece last shown, or {}."""
+    path = piece_file(repo)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def forget_piece(repo):
+    try:
+        os.remove(piece_file(repo) or "")
+    except OSError:
+        pass
+
+
+def closed_notes(repo):
+    """(paths, notes) the author's closed windows for `repo` left on disk, through the
+    keep-notes Hunk extension: every note, theirs and the agent's, in `hunk.notes`' shape.
+    Empty without the extension."""
+    if not hunk.installed():
+        return [], []
+    return hunk.closed_viewer_threads(repo, hunk.owner_id())
+
+
+def known(obj, cwd=None):
+    """Whether git still has `obj`. A snapshot of the uncommitted change is a tree nothing
+    refers to, which `git gc` removes in time."""
+    return bool(obj) and git("cat-file", "-e", obj, cwd=cwd, check=False) is not None
+
+
+def user_closed(repo):
+    """The author closed the window: it was opened (the piece file is there) and is gone,
+    while `close` was not run."""
+    return hunk.user_closed(os.path.dirname(piece_file(repo) or "/x/x"), repo)
 
 
 def base(cwd=None):
@@ -109,7 +181,7 @@ def snapshot(cwd=None):
         os.remove(index)
 
 
-def show(target, cwd=None, after_amend=False):
+def show(target, cwd=None, after_amend=False, again=False):
     """Load `target` ("work" or a position) into the window; print where it is.
 
     Notes stay in the window across a reload and re-anchor by line number, so moving to
@@ -138,12 +210,24 @@ def show(target, cwd=None, after_amend=False):
         name = (subject, f"commit {target}/{total}")
     if not after_amend:
         guard_switch(repo, args, cwd)
+    if again and user_closed(repo):
+        print(f"the window is closed: {what} is not shown again. Describe the change in the "
+              "chat; `show` it only when the author asks to see it")
+        return
     # Taken before the reload: a reload can drop a note whose line no longer exists, and
     # this copy is then all that is left of it.
     sid = hunk.installed() and hunk.find_session(repo, hunk.owner_id())
     if sid:
         # Before the reload: notes on hidden files would not be taken along by `move_notes`.
         require_all_shown(sid, cwd)
+    # A window the author closed left its notes on disk: they go back into the new one,
+    # which therefore has to show the piece they were written on.
+    kept_paths, kept = ([], []) if sid else closed_notes(repo)
+    saved = remembered_piece(repo) if kept else {}
+    if kept and saved.get("target") not in (None, target):
+        die(f"the window was closed holding {len(threads(kept))} diff note(s) on "
+            f"{saved.get('what')}; `show {saved['target']}` reopens it with them, and only "
+            "after their `ack` can the review move on")
     before = (hunk.notes(sid) or []) if sid else []
     shown_before = hunk.mark(sid, SHOWN) if sid else ""
     shown = hunk.show_review(repo, name, args, stat)
@@ -153,11 +237,21 @@ def show(target, cwd=None, after_amend=False):
         die("the Hunk window could not be made to show exactly this diff (needs tmux and "
             "hunk; check `hunk session list`)")
     hunk.set_mark(shown[0], SHOWN, shows)
+    remember_piece(repo, target, shows, what)
     print(f"window {shown[1]}: {what}, {len(stat)} file(s)")
+    files = {p for p, _, _ in stat}
     if before and shown_before and shown_before != shows:
-        files = {p for p, _, _ in stat}
-        for line in move_notes(shown[0], before, shown_before, shows, files, cwd):
+        if not known(shown_before, cwd):
+            print("what the window showed before is gone from git: its diff notes keep "
+                  "their line numbers")
+        else:
+            for line in move_notes(shown[0], before, shown_before, shows, files, cwd):
+                print(line)
+    if kept:
+        for line in restore_notes(shown[0], kept, saved.get("shows"), shows, files, cwd):
             print(line)
+        # Every note is in the new window now, or printed above: the copy has done its job.
+        hunk.forget_viewer_files(kept_paths)
 
 
 HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -246,27 +340,7 @@ def move_notes(sid, before, old, new, files, cwd=None):
         if how == "same":
             continue
         where = f"{head['file']}:{span(head)}"
-        # The first note keeps whose it was: the author's, or the agent's own `point`.
-        who = YOU if is_author(head) else "agent"
-        label = f"{who} (moved from {span(head)}" + (", code deleted)" if how == "deleted"
-                                                    else ")")
-        made = []
-        root_id = hunk.add_note(sid, head["file"], line, head["text"], label)
-        if root_id:
-            made.append(root_id)
-            # Each reply goes under the copy of the note it answered, not under the first:
-            # flattened, the viewer would list the agent's replies above the author's.
-            copy_of = {head["id"]: root_id}
-            for n in thread[1:]:
-                rid = hunk.reply(sid, copy_of.get(n["parent"], root_id), n["text"],
-                                 YOU if is_author(n) else "agent")
-                if not rid:
-                    break
-                copy_of[n["id"]] = rid
-                made.append(rid)
-        if len(made) < len(thread):
-            for nid in reversed(made):
-                hunk.drop_note(sid, nid)
+        if not recreate(sid, thread, line, moved_label(head, how)):
             report.append(f"#{number} {where} could not be moved; it is still on its old line")
             continue
         still = {n["id"] for n in hunk.notes(sid) or []}
@@ -274,6 +348,83 @@ def move_notes(sid, before, old, new, files, cwd=None):
             if n["id"] in still:
                 hunk.drop_note(sid, n["id"])
         report.append(f"#{number} {where} {how}: moved to R{line}")
+    return report
+
+
+def moved_label(head, how):
+    """The author label of a re-created thread's first note: whose it was — the author's,
+    or the agent's own `point` — and, where its code changed, from where it moved."""
+    who = YOU if is_author(head) else "agent"
+    if how == "same":
+        return who
+    return f"{who} (moved from {span(head)}" + (", code deleted)" if how == "deleted"
+                                                else ")")
+
+
+def recreate(sid, thread, line, label):
+    """Re-create `thread` (its first note, then its replies) on `line` of its file, the
+    first note labelled `label`. True when it is whole; a copy that cannot be completed is
+    removed again."""
+    head = thread[0]
+    made = []
+    root_id = hunk.add_note(sid, head["file"], line, head["text"], label, side=head["side"])
+    if root_id:
+        made.append(root_id)
+        # Each reply goes under the copy of the note it answered, not under the first:
+        # flattened, the viewer would list the agent's replies above the author's.
+        copy_of = {head["id"]: root_id}
+        for n in thread[1:]:
+            rid = hunk.reply(sid, copy_of.get(n["parent"], root_id), n["text"],
+                             YOU if is_author(n) else "agent")
+            if not rid:
+                break
+            copy_of[n["id"]] = rid
+            made.append(rid)
+    if len(made) == len(thread):
+        return True
+    for nid in reversed(made):
+        hunk.drop_note(sid, nid)
+    return False
+
+
+def restore_notes(sid, kept, old, new, files, cwd=None):
+    """Put the threads a closed window left (`kept`, in `hunk.notes`' shape) into the new
+    window `sid`, each onto where its code is now; return one line for the agent to pass on.
+
+    `old` is what the closed window showed (None when unknown: then every note keeps its
+    line), `new` what the new one shows. A thread that cannot go back — its file no longer
+    in the change, or a line the new window refuses — is printed whole instead, since the
+    copy on disk goes once this returns.
+    """
+    report, lost, hunk_cache = [], [], {}
+    restored = 0
+    gone = bool(old) and not known(old, cwd)
+    old = None if gone else old
+    for number, tid, _, _ in threads(kept):
+        thread = [n for n in kept if n["id"] == tid or top_of(n, kept) == tid]
+        head = thread[0]
+        where = f"{head['file']}:{span(head)}"
+        line, how = head["line"], "same"
+        if head["file"] not in files or line is None:
+            lost.append((number, where, "the file is no longer part of this change", thread))
+            continue
+        if head["side"] == "new" and old and old != new:
+            if head["file"] not in hunk_cache:
+                hunk_cache[head["file"]] = changes(old, new, head["file"], cwd)
+            line, how = remap(hunk_cache[head["file"]], line, head["end"] or line)
+        if not show_unread(sid, head["file"], cwd) \
+                or not recreate(sid, thread, line, moved_label(head, how)):
+            lost.append((number, where, "the window refused it", thread))
+            continue
+        restored += 1
+        if how != "same":
+            report.append(f"#{number} {where} {how}: moved to R{line}")
+    report.insert(0, f"restored {restored} diff note(s) from the closed window" + (
+        "" if old else " (what it showed is gone from git: each kept its line)" if gone
+        else " (the piece it showed is unknown: each kept its line)"))
+    for number, where, why, thread in lost:
+        report.append(f"#{number} {where} could not be restored ({why}); it read:")
+        report += [f"    {'author' if is_author(n) else 'agent'}: {n['text']}" for n in thread]
     return report
 
 
@@ -355,10 +506,31 @@ def resolve(ref, all_notes):
 
 
 def own_session(cwd=None):
-    sid = hunk.installed() and hunk.find_session(root(cwd), hunk.owner_id())
+    repo = root(cwd)
+    sid = hunk.installed() and hunk.find_session(repo, hunk.owner_id())
     if not sid:
+        _, kept = closed_notes(repo)
+        if kept:
+            die(f"the window was closed; read its {len(threads(kept))} diff note(s) with "
+                "`notes` and answer them in the chat")
+        if user_closed(repo):
+            die("the author closed the window: answer in the chat, and name places as "
+                "file:line there")
         die("no self-review window of this agent is open; run `show` first")
     return sid
+
+
+def window_or_kept(cwd=None):
+    """(session, None) for the open window, or (None, (paths, notes)) for the notes a
+    closed one left; dies when there is neither."""
+    repo = root(cwd)
+    sid = hunk.installed() and hunk.find_session(repo, hunk.owner_id())
+    if sid:
+        return sid, None
+    paths, kept = closed_notes(repo)
+    if not kept and not user_closed(repo):
+        die("no self-review window of this agent is open; run `show` first")
+    return None, (paths, kept)
 
 
 def hidden(sid, cwd=None):
@@ -421,11 +593,17 @@ def require_all_shown(sid, cwd=None):
 
 
 def notes(cwd=None):
-    sid = own_session(cwd)
-    require_all_shown(sid, cwd)
-    got = hunk.notes(sid)
-    if got is None:
-        die("the Hunk window did not answer; nothing can be concluded about its diff notes")
+    sid, kept = window_or_kept(cwd)
+    if sid:
+        require_all_shown(sid, cwd)
+        got = hunk.notes(sid)
+        if got is None:
+            die("the Hunk window did not answer; nothing can be concluded about its diff "
+                "notes")
+    else:
+        got = kept[1]
+        print("the author closed the window: answer these in the chat, where they are "
+              "handed over once and then gone from the window's copy")
     waiting = open_threads(got)
     if not waiting:
         print("no diff notes awaiting an answer")
@@ -433,6 +611,9 @@ def notes(cwd=None):
         print(f"#{number}  {where}")
         for t in texts:
             print(f"    {t}")
+    if not sid:
+        # Printed, they have reached the chat: a window opened later starts without them.
+        hunk.forget_viewer_files(kept[0])
 
 
 def answering(tid, all_notes):
@@ -540,11 +721,18 @@ def amend(n, cwd=None):
             is not None:
         print(f"note: commit {n} was already on {upstream}; publishing this needs a "
               "force-push")
-    show(str(n), cwd, after_amend=True)
+    show(str(n), cwd, after_amend=True, again=True)
 
 
 def ack(cwd=None):
-    sid = own_session(cwd)
+    sid, kept = window_or_kept(cwd)
+    if not sid:
+        if open_threads(kept[1]):
+            die(f"{len(open_threads(kept[1]))} diff note(s) of the closed window still await "
+                "an answer; run `notes`")
+        hunk.forget_viewer_files(kept[0])
+        print("the window is closed; nothing left in it to clear")
+        return
     require_all_shown(sid, cwd)
     got = hunk.notes(sid)
     if got is None:
@@ -558,9 +746,16 @@ def ack(cwd=None):
 
 
 def close(cwd=None):
-    """Close the window. Notes exist only inside it, so one still awaiting an answer
-    would be lost unseen: that refuses."""
-    sid = own_session(cwd)
+    """Close the window. A note still awaiting an answer would be lost unseen: that
+    refuses, and so does one a window the author closed left behind."""
+    sid, kept = window_or_kept(cwd)
+    if not sid:
+        if open_threads(kept[1]):
+            die("diff notes of the closed window still await an answer; run `notes` first")
+        hunk.forget_viewer_files(kept[0])
+        forget_piece(root(cwd))
+        print("the window was closed already")
+        return
     require_all_shown(sid, cwd)
     got = hunk.notes(sid)
     if got is None:
@@ -571,6 +766,7 @@ def close(cwd=None):
         die("diff notes still await an answer; run `notes` first")
     if not hunk.close_session(sid, hunk.owner_id()):
         die("the window could not be closed")
+    forget_piece(root(cwd))
 
 
 def plan(cwd=None):
@@ -596,8 +792,9 @@ def main(argv):
         os.chdir(top)
     if cmd == "plan" and not rest:
         return plan()
-    if cmd == "show" and len(rest) == 1 and (rest[0] == "work" or rest[0].isdigit()):
-        return show(rest[0])
+    if cmd == "show" and rest and rest[1:] in ([], ["--again"]) \
+            and (rest[0] == "work" or rest[0].isdigit()):
+        return show(rest[0], again=True) if rest[1:] else show(rest[0])
     if cmd == "notes" and not rest:
         return notes()
     if cmd == "reply" and len(rest) == 2:

@@ -53,6 +53,10 @@ State the plan in one line, then start.
    number (`#2`), `file:line`, and what the author wrote since you last answered.
    - **None awaiting**, after the author has looked at the latest state of the piece: that
      is their **ACK** — go to 5.
+   - **The window is closed** (`sr notes` says so): the author has seen enough of the code.
+     From here this piece runs in the chat: answer there, with no `sr reply`, and describe
+     each fix there instead of showing it. Open the window again only when they ask to see
+     the diff; it then holds none of the diff notes already answered.
 3. **Answer, every diff note.** Discuss in chat, one at a time where they need it: answer
    the question, or recommend the fix. Then put the gist in the window under the note, so
    it reads as answered where they wrote it: `sr reply <number> '<one or two sentences>'`,
@@ -61,7 +65,10 @@ State the plan in one line, then start.
 4. **Fix.** Make the agreed changes and run the project's checks. Then:
    - a commit: `sr amend N` folds the working tree into commit N — in place for the newest,
      as a fixup squashed in by rebase for an older one — and shows commit N again;
-   - the uncommitted change: `sr show work` shows it again.
+   - the uncommitted change: `sr show work --again` shows it again.
+
+   Neither reopens a window the author closed: they say so instead, and you describe the
+   change in the chat.
 
    A diff note whose code the fix moved or rewrote moves with it, and the reload prints a
    line for each one it moved: below the code that replaced the noted lines, shifted with
@@ -70,7 +77,7 @@ State the plan in one line, then start.
    their diff notes. Ask them to look again and say done. Back to 2 — reading the numbers
    afresh from `sr notes`, since a moved diff note gets a new one.
 5. **ACK.** `sr ack` clears the window's diff notes — it refuses while any awaits an
-   answer. Then the next piece, from 1.
+   answer. Then the next piece, from 1: a new piece opens the window again.
 
 When every piece is ACKed: `sr close`, and point to the next step — open the MR with the
 project's own MR skill.
@@ -89,9 +96,13 @@ author writes under one comes back through `sr notes` like any other.
 
 Each refusal is deliberate; resolve its cause, never work around it.
 
-- **Diff notes live only in the open window.** Hunk saves nothing to disk: quitting the
-  window (`q`) loses them. Tell the author to leave it open until you have read; `sr close`
-  refuses while one awaits an answer.
+- **A closed window hands its diff notes to the chat.** With the keep-notes Hunk extension
+  loaded (this repo's `hunk-extensions/keep-notes`), `sr notes` reads them from the copy it
+  saved, once: printed, they are gone from it. `reply` and `point` then refuse, `amend` and
+  `show … --again` do not reopen it, and only `sr show` opens it again. Should the window
+  close before `sr notes` read it, that `show` puts the unread notes back in it, and `show`
+  of another piece refuses until then. (Without the extension Hunk saves nothing, and
+  quitting the window loses its notes.) `sr close` refuses while one awaits an answer.
 - **The window does not move on under diff notes.** They re-anchor by line number, so
   `sr show` refuses to load a different piece while the window holds any. Reloading the
   same piece keeps them; that is how the author checks a fix against what they wrote.
