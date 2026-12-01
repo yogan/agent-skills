@@ -5166,7 +5166,7 @@ class TestViewerMovesOn(ViewerCase):
                     {"old_path": "a.py", "new_path": "a.py", "diff": "@@ -1 +1 @@\n-a\n+b\n"}]), \
                 patch.object(F.hunk, "show_view", side_effect=AssertionError("loaded")):
             out = F.render_topic_diff(state, self.CTX, 1, "t1", True)
-        self.assertIn("the diff viewer did not answer", out)
+        self.assertIn("the Hunk window did not answer", out)
         self.assertIn("```diff", out)
 
     def test_a_shown_diff_records_its_topic_on_the_window(self):
@@ -5246,7 +5246,7 @@ class TestPointingOut(ViewerCase):
                 patch.object(F.hunk, "in_tmux", lambda: True):
             _, err, code = self.run_cli("point", "t2", "src/basket.py", "12", "here")
         self.assertEqual(code, 1)
-        self.assertIn("no diff viewer window of yours is open", err)
+        self.assertIn("no Hunk window of yours is open", err)
 
 
 class TestNotesHoldTheirTopic(ViewerCase):
@@ -5526,7 +5526,7 @@ class TestReadingNotes(ViewerCase):
                 patch.object(F.hunk, "in_tmux", lambda: True):
             _, err, code = self.run_cli("notes")
         self.assertEqual(code, 1)
-        self.assertIn("no diff viewer window of yours is open", err)
+        self.assertIn("no Hunk window of yours is open", err)
 
     def test_a_reply_goes_under_the_numbered_note(self):
         w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")],
@@ -5598,7 +5598,7 @@ class TestAckClearsTheViewer(ViewerCase):
         w = FakeViewer(self.notes(), shows=self.shows(), answers=False)
         out, _, code = self.ack(w)
         self.assertIsNone(code)
-        self.assertIn("the diff viewer did not answer; its notes stay", out)
+        self.assertIn("the Hunk window did not answer; its notes stay", out)
 
     def test_no_window_is_no_word(self):
         with patch.object(F, "viewer_window", lambda: None):

@@ -63,14 +63,14 @@ Invoke a skill by name, or just ask for what it does:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/review-skills-dark.png">
-  <img alt="Review skills: review-mr runs explain-branch and review-branch; explain-branch renders through explain-diff, which draws through the shared diagram engine; review-mr and rework-mr share the GitLab plumbing, have their views drawn as cards by the review-ui mod, and fall back to the paste-gate Stop hook without it; review-mr, rework-mr and self-review show diffs in the shared diff viewer window" src="docs/review-skills-light.png">
+  <img alt="Review skills: review-mr runs explain-branch and review-branch; explain-branch renders through explain-diff, which draws through the shared diagram engine; review-mr and rework-mr share the GitLab plumbing, have their views drawn as cards by the review-ui mod, and fall back to the paste-gate Stop hook without it; review-mr, rework-mr and self-review show diffs in the shared Hunk window" src="docs/review-skills-light.png">
 </picture>
 
 Drawn by `visualize` itself, from [`docs/review-skills.json`](docs/review-skills.json).
 
 - `explain-branch` needs `explain-diff`; `review-mr` needs `explain-branch` and
   `review-branch`. The others stand alone.
-- Shared code (the diagram engine, the GitLab plumbing, the diff viewer window) lives in `lib/`,
+- Shared code (the diagram engine, the GitLab plumbing, the Hunk window) lives in `lib/`,
   inside the clone every link points at, so it needs no install of its own.
 
 ## Installation
@@ -114,7 +114,7 @@ Then start a new session. On Claude Code, for `review-mr` and `rework-mr`:
 | [`glab`](https://gitlab.com/gitlab-org/cli), authenticated | `review-mr`, `rework-mr`, and `mr:` targets of the explainers |
 | [D2](https://d2lang.com) (`brew install d2`) | every diagram; the engine says when the installed release differs from the one it was measured against |
 | `node` and `puppeteer-core` (`npm i -g puppeteer-core`) | checking a diagram in your installed Chrome, Chromium or Edge |
-| `tmux` | `split-handoff`'s new window, and the diff viewer below. Nothing else needs it: the review skills and the mod run without it |
+| `tmux` | `split-handoff`'s new window, and the Hunk window below. Nothing else needs it: the review skills and the mod run without it |
 | [`hunk`](https://hunk.dev/) inside `tmux` | `self-review`; optional for `review-mr` and `rework-mr`, to show a diff beside the chat |
 
 ## Under the hood

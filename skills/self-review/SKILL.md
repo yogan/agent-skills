@@ -8,7 +8,7 @@ description: >-
 
 The author judges their own change, piece by piece, until they can follow it and stand
 behind it. A **piece** — one commit, or the uncommitted change — sits in a
-[Hunk](https://hunk.dev/) viewer window beside yours. The author writes **diff notes** on
+[Hunk](https://hunk.dev/) window beside yours. The author writes **diff notes** on
 its lines; you answer each one under it, fix what they agree to, show the piece again, and
 move on only on their **ACK**. Their diff notes, their verdict: you answer inside them, and
 start one only where they ask you to point something out.
@@ -62,7 +62,7 @@ State the plan in one line, then start.
    code it sits on, the author's words quoted): paste it verbatim, then your answer under it. Then put the gist in the window under the note, so
    it reads as answered where they wrote it: `sr reply <number> '<one or two sentences>'`,
    with the number `sr notes` printed; to correct one, answer again with `--replace`: it takes
-   your last one back. Make no edit until the author has agreed to that
+   your last one back. Your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping. Make no edit until the author has agreed to that
    fix. A diff note is done when it is answered and any fix in it is agreed or declined.
 4. **Fix.** Make the agreed changes and run the project's checks. Then:
    - a commit: `sr amend N` folds the working tree into commit N — in place for the newest,

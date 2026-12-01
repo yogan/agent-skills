@@ -309,7 +309,7 @@ propose a plan…`): research it with the code at hand, store the proposal and s
   push's `Fixed` link.
 - **A fix not wanted after all.** Where making it shows it would make things worse, cannot
   be done, or is too much for this MR, stop and tell the user what you found; never drop it
-  on your own. On their word (in the chat, or a note in the diff viewer: "this whole idea is
+  on your own. On their word (in the chat, or a note in the Hunk window: "this whole idea is
   wrong, stop"), run `drop-fix <t> --why '<what was found>' --plan '<one sentence: what the
   reply says>' [--outcome reply|push-back|question] [--new <file the fix added>]…`: the fix is
   kept in git, the working tree goes back to HEAD (a fix a stopped push already committed is
@@ -341,11 +341,11 @@ propose a plan…`): research it with the code at hand, store the proposal and s
   of the idea. Whatever you changed from the plan while making the fix (a wall you hit,
   something the plan missed) is a difference: pass `--differs '<one sentence: what, and why>'`
   instead. The card says it, and the user reviews the fix before pushing. The card is the whole step: the
-  diff is in the sidebar, and the diff viewer opens only when the user asks for it.
+  diff is in the sidebar, and the Hunk window opens only when the user asks for it.
 - **Pushing is the user's press** on the fix's card: the script commits, squashes and pushes,
   and does nothing else. What it cannot finish comes back to you as a prompt that says what to
-  do. Never offer to push ("say ack and I'll push"): once the user's notes from the diff
-  viewer are answered, show the fix again and leave the push to its card. A push that stops
+  do. Never offer to push ("say ack and I'll push"): once the user's notes from the Hunk
+  window are answered, show the fix again and leave the push to its card. A push that stops
   on commits the remote holds and the branch lacks (a suggestion applied on GitLab) is the
   card's too: Take in and push puts them on top of the fix's and pushes. Say in a line whose
   they are and what they change; never rebase onto them or push yourself.
@@ -494,9 +494,9 @@ Per topic:
    below it already says which files and how many lines. Keep it to the size of the change:
    where the fix is short and exactly what was asked, one line saying so ("Applied exactly as
    suggested.") is the whole summary, and for a reply-only topic there is nothing to summarise.
-   **The diff itself goes to a diff viewer in its own tmux window**, and the block names the
+   **The diff itself goes to a Hunk window, a tmux window of its own**, and the block names the
    window; the user reads it there. It falls back to an inline fenced diff on its own when
-   there is no viewer to use — you do not choose between them and do not mention the
+   there is no Hunk to use — you do not choose between them and do not mention the
    mechanism, you just paste what the command printed.
    You may anchor **at most 3** short notes in that window with
    `--note FILE:LINE:TEXT` — and only where the change **deviates from the agreed plan, does
@@ -508,7 +508,7 @@ Per topic:
    reaching the user, the same way it does for `present`/`quote`/`reply-view`/`change-preview` —
    and it blocks an ACK request that has no `diff-view.sh` run behind it at all.)
 3. On ACK — **first, always, before anything else: `python3 $SD/threads.py hunk-notes <t>`.**
-   The user reviews the diff in the viewer window and may answer by leaving notes on the
+   The user reviews the diff in the Hunk window and may answer by leaving notes on the
    lines themselves instead of typing them at you. **Any output at all means do NOT push:**
    answer each note, change what needs changing, and go back to step 2. Each note prints as
    a block (where it is, the code it sits on, the note quoted): paste it verbatim, then your
@@ -517,13 +517,13 @@ Per topic:
    text; `v2` is a pushed fix's window; to correct a gist, answer again with `--replace`: it
    takes your last one back). A note waits, and holds the push, until it is
    answered there; the user's reply to your gist waits again. A note without a number comes
-   from a window closed since: answer it in the chat only. No output is the common case and
+   from a window closed since: answer it in the chat only. Your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping. No output is the common case and
    means go ahead. Run it whatever the user typed — "ack", "check the notes", anything — so
    there is nothing for them to remember. Showing the fix again clears your own notes and
    every answered exchange from the window.
 4. `python3 $SD/threads.py push <t>`: it commits the fixup, squashes it into its commit and
    force-pushes, with no check run again where the files are the ones checked, then stores the
-   topic's diff URL and closes the viewer window. Exit 3 prints what to do instead (files
+   topic's diff URL and closes the Hunk window. Exit 3 prints what to do instead (files
    changed since the checks, a fix that goes into several commits or makes a new one); do that.
 5. Reply — **one topic at a time; the `c`/`p`/`n` prompt is a hard STOP.** Do all
    of this for the current topic before touching the next. The thread + draft + URL + prompt are
@@ -634,9 +634,9 @@ its own card. While a topic has notes not read yet, every command that acts on i
 resolve, push, wait, a plan or a reply stored) refuses until they are answered (`hunk-reply`).
 **A window the user closed stays closed:** they have seen enough of the code. `hunk-notes`
 hands its unanswered notes over once, each with its whole exchange: answer them in the chat, and `diff-view.sh` prints every fix
-inline from then on, until the user asks to see one in the viewer: `threads.py hunk-show <t>`.
+inline from then on, until the user asks to see one in the Hunk window: `threads.py hunk-show <t>`.
 **Never drive `hunk` yourself** (no `hunk session …`, no `hunk diff` in a pane, no restarting the
-viewer's pane): every view goes through `diff-view.sh` or the card's buttons, which check that
+Hunk window's pane): every view goes through `diff-view.sh` or the card's buttons, which check that
 the window holds exactly the fix and keep the notes the push waits on.
 `diff-url.py` (baseline·url), `clip.sh` (guards + copies), `guard-reply.sh` (topic-handle gate
 for the clipboard path),

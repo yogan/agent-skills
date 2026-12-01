@@ -989,10 +989,10 @@ def not_shown():
     """Why a diff could not be put in the viewer, said for the person: what is missing, or
     that the window did not come up holding exactly the diff."""
     if not installed():
-        return "the diff viewer needs `hunk` and `tmux` installed"
+        return "the Hunk window needs `hunk` and `tmux` installed"
     if not in_tmux():
-        return tmux.background_hint() if tmux.in_background() else "the diff viewer needs this session to run inside tmux"
-    return "the diff viewer did not come up holding exactly this diff (its files and line counts)"
+        return tmux.background_hint() if tmux.in_background() else "the Hunk window needs this session to run inside tmux"
+    return "the Hunk window did not come up holding exactly this diff (its files and line counts)"
 
 
 def show_working_diff(repo, name, expect_stat, owner=None, sleep=None):

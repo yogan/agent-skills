@@ -293,7 +293,21 @@ test('review-mr: notes waiting in the diff viewer are all its card offers, read 
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*in the chat/)
+  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*in the Hunk window \(`reply <number>`\)/)
+  expect(w.prompts[0]).not.toMatch(/viewer/)
+})
+
+// A closed window is not asked of: its notes are answered in the chat, and nothing says
+// "in the window".
+test('review-mr: notes from a closed Hunk window are answered in the chat', async ($, on) => {
+  const w = world(on, [stateOf('t2', [{ ...topic('t2', 'needs_ack'), verdict: 'settled' } as Topic],
+    { hunk: { open: false, topic: null, notes: 1 } })])
+  await openReview($, w, view('t2'))
+  const ui = await mountStep($, 'terminal')
+  await ui.press({ key: 'hunk-notes' })
+  await ui.unmount()
+  expect(w.prompts[0]).toMatch(/from the Hunk window \(`notes t2 --iid 42`\).*closed: answer each in the chat/)
+  expect(w.prompts[0]).not.toMatch(/in the window|`reply/)
 })
 
 // Another reviewer's thread with notes on it: its way on stays, and marks nothing read on
@@ -3757,7 +3771,10 @@ test('rework-mr: notes left in a diff viewer closed since are still read first',
   await openRework($, w, reworkView('t1'))
   const ui = await mountStep($, 'terminal')
   expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
+  await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
+  expect(w.prompts[0]).toMatch(/fix from the Hunk window.*closed: answer each in the chat/)
+  expect(w.prompts[0]).not.toMatch(/in the window|hunk-reply/)
 })
 
 // The viewer being open was learnt only from a state read, and the state was read again only

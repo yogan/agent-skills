@@ -20,17 +20,17 @@ How it fits together:
 - rework-mr gets the same: buttons for each step (Agree plan for the plan the agent proposed;
   Ack and push, Review in hunk for a fix made; Post, Post + resolve for a reply; Show fix
   in hunk once the fix is pushed, from the commits the push kept in git, which review-mr
-  offers too for the author's push that changed a topic's lines; a card leaves the diff
-  viewer's key out where the sidebar beside it carries it over the fix's files, but for
+  offers too for the author's push that changed a topic's lines; a card leaves the Hunk
+  window's key out where the sidebar beside it carries it over the fix's files, but for
   Read hunk notes while notes wait there, which the card keeps and the sidebar gives up;
-  review-mr offers Read hunk notes the same way, for its own viewer window),
+  review-mr offers Read hunk notes the same way, for its own Hunk window),
   rounds through a plan pass and then a fix pass, the inbox, and a model call of the mod's
   that sorts each reviewer's new thread or reply: one that asks nothing is noted on its card,
   one that only acknowledges an agreed plan keeps it, and one that needs the person gets its
   plan from the chat as its card comes up. Labels are short in both skills:
   the icon says the kind of press, and the pencil marks every one that has a text written
   without posting it. A fix shows in the sidebar; the
-  diff viewer opens on its button alone, and comes first where the agent that made the fix
+  Hunk window opens on its button alone, and comes first where the agent that made the fix
   says it differs from the plan agreed. A fix is shown once the repository's checks passed on it (its hooks
   run ahead of time, the fast local checks of the parts it touches); Push is then the script's, with no model turn and no
   check run again on the same files. A fix that goes into more than one commit, or makes a
@@ -74,9 +74,9 @@ How it fits together:
   folds (in review-mr to do, in the order a round visits them, set aside, waiting for author,
   from other reviewers, closed, folded at first), the legend's key in the line; then the
   current item's file with its thread under the lines it is on (or a thread with no file, or
-  the inbox between rounds); then the fix's other files, with the diff viewer's key, and in
+  the inbox between rounds); then the fix's other files, with the Hunk window's key, and in
   rework-mr the comments on the MR itself. A pushed fix kept in git takes the fix's files'
-  place: every file it changed ("Your fix", in review-mr "Author's fix"), the diff viewer's
+  place: every file it changed ("Your fix", in review-mr "Author's fix"), the Hunk window's
   key in its line. Every area but the file's has a height it grows
   to (the list a fifth of the pane, a fix's files an eighth, a folded area five rows, opened
   a third) and scrolls inside itself past it, by its arrows at its right corners or the

@@ -660,7 +660,7 @@ def reply(ref, text, cwd=None, replace=False):
             "(hunk-mark-read: \"Hide/show read files\"), then answer")
     new, took_back = hunk.answer(sid, e, text, replace, is_author)
     if not new:
-        die(f"the reply to {ref} was refused by the viewer")
+        die(f"the reply to {ref} was refused by Hunk")
     before = {n["id"] for n in got}
     after = hunk.notes(sid)
     if after is None or not any(n["parent"] == target and n["id"] not in before

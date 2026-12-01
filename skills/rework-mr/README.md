@@ -86,8 +86,8 @@ meaning).
   stays syntax-highlighted. `change-preview.sh <t> <file> [--for <path>]` renders the same
   block from a file.
 - `diff-view.sh <t> [--note FILE:LINE:TEXT]... [-- git-diff-args...]` — the one-paste working diff shown
-  before the fixup+push ACK — a per-file summary pointing at the viewer window holding the
-  diff (or the fenced diff itself, with no viewer), then the closing ACK question.
+  before the fixup+push ACK — a per-file summary pointing at the Hunk window holding the
+  diff (or the fenced diff itself, with no Hunk), then the closing ACK question.
 - `diff-url.py` — stable per-topic diff URL across force-pushes.
 - `clip.sh` — copy a reply body to the clipboard (guards topic handles first).
 - `guard-reply.sh` — the topic-handle gate for the clipboard path, reused by `clip.sh`.

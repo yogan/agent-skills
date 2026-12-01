@@ -683,7 +683,7 @@ did, whether it is what the thread agreed — then your recommendation, and offe
 the topic and survives force-pushes.
 
 When the user asks to see it ("show me the diff"), run `diff <t> --show` and paste its output
-verbatim. It puts the diff in your own viewer window when you run in tmux with `hunk` installed —
+verbatim. It puts the diff in your own Hunk window when you run in tmux with `hunk` installed —
 the output then names the window and lists each file's `+/−` counts — and inline otherwise
 (just the compare URL when it is too big). When they ask to see commits `diff` does not cover
 (another file of the push, an earlier push, the range between two commits), run `view <t>
@@ -691,7 +691,7 @@ the output then names the window and lists each file's `+/−` counts — and in
 paste its output the same way.
 
 **Never drive `hunk` yourself**: no `hunk session …` call, no `hunk diff` or `hunk patch` in a
-pane, no restarting the viewer's pane. Every view goes through `diff <t> --show`, the Show fix
+pane, no restarting the Hunk window's pane. Every view goes through `diff <t> --show`, the Show fix
 in hunk button, or `view`: only they check that the window holds exactly what you say it holds, keep the
 user's notes before it loads something else, and record what it shows for `point`, `notes` and
 `reply`.
@@ -705,9 +705,9 @@ python3 $SD/findings.py set <t> --state acked --iid <n>               # ● you'
 
 **Asked where something is in a topic's change** ("where in the fix…", "show me where…", "point
 out…"), run `point <t> <file> <line> '<text>' --iid <n>` (`--old` for a removed line) first,
-before answering, whether or not you know of a viewer window: the user often opens it with a
+before answering, whether or not you know of a Hunk window: the user often opens it with a
 card button whose output you never see. Your note goes on that line and the window jumps to it;
-write it, and every `reply`, as plain text, since the viewer shows backticks and asterisks as
+write it, and every `reply`, as plain text, since Hunk shows backticks and asterisks as
 typed. Then answer in the chat in a sentence or two, saying where the note is. Only the places
 they asked about, never a review of your own. Where `point` refuses (no window, it shows another
 topic, a line its diff does not show), name `file:line` in the chat instead. When they say done,
@@ -719,7 +719,7 @@ prints as a block (where it is, the code it sits on, the note quoted): paste it 
 under it in the chat, then `reply <number> '<gist>' --iid <n>`
 under it (to correct a gist, answer again with `--replace`: it takes your last one back); a note without a `#number` (from a diff the window moved on from, or a window the
 user closed, printed with its whole exchange) is answered in the chat only. A note waits until
-answered under it; the user's reply to your gist waits again. A window the user closed means
+answered under it; the user's reply to your gist waits again. Your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping. A window the user closed means
 they have seen enough of that diff: `notes` hands its unanswered notes over once, and nothing
 opens it again until they ask. Acking the topic clears every answered exchange.
 

@@ -3751,7 +3751,7 @@ def no_viewer(then):
     """Why there is no diff viewer window to work with, in one line."""
     if not hunk.installed() or not hunk.in_tmux():
         return hunk.not_shown()
-    return f"no diff viewer window of yours is open; {then}"
+    return f"no Hunk window of yours is open; {then}"
 
 
 def viewer_shows(sid):
@@ -3806,13 +3806,13 @@ def clear_notes_before_load(ctx, iid, args, text):
         return
     got = hunk.notes(sid)
     if got is None:
-        raise NotesNotCleared("the diff viewer did not answer, so it was left holding what it "
+        raise NotesNotCleared("the Hunk window did not answer, so it was left holding what it "
                          "had, any notes of yours in it included")
     unread = [n for e in hunk.waiting(got) for n in e["notes"]]
     if unread:
         keep_viewer_notes(ctx, shows.get("iid") or iid, shows.get("topic"), unread, shows.get("load"))
     if not hunk.clear_all_notes(sid):
-        raise NotesNotCleared("the notes in the diff viewer could not be cleared, so it was left "
+        raise NotesNotCleared("the notes in the Hunk window could not be cleared, so it was left "
                          "holding what it had")
 
 
@@ -3844,10 +3844,10 @@ def point_out(iid, tid, path, line, text, side):
     sid = viewer_window() or die(no_viewer(f"show the diff first with `diff {tid} --show`"))
     shows = viewer_shows(sid)
     if shows.get("iid") != iid or shows.get("topic") != tid or not shows.get("load"):
-        die(f"the diff viewer does not show {tid}'s diff; show it first with "
+        die(f"the Hunk window does not show {tid}'s diff; show it first with "
             f"`diff {tid} --show`")
     if not hunk.point(sid, path, line, text, "agent", side=side, args=shows["load"]):
-        die(f"{path}:{line} cannot carry a note: it is not a line {tid}'s diff in the viewer "
+        die(f"{path}:{line} cannot carry a note: it is not a line {tid}'s diff in the Hunk window "
             "shows (or it is hidden there as read). Name that place in the chat instead.")
     return f"pointed out {_where(path, side, line)} on {tref(tid)} in window {hunk.window_of(sid)}"
 
@@ -3891,7 +3891,7 @@ def viewer_notes(ctx, iid, tid=None, current=None, names=()):
         hunk.forget_viewer_files(u["paths"])
         die(no_viewer("there are no notes to read"))
     if not u["known"]:
-        die("the diff viewer did not answer; nothing can be said about the notes in it")
+        die("the Hunk window did not answer; nothing can be said about the notes in it")
 
     def mine(topic):
         return tid is None or topic == tid or (not topic and tid == current)
@@ -3915,7 +3915,7 @@ def viewer_notes(ctx, iid, tid=None, current=None, names=()):
                      tref(u["closed_topic"]) if u["closed_topic"] else "", True)
                for e in (hunk.waiting(u["closed"]) if closed_mine else [])]
     print(critical_manifest.with_manifest(note_view.notes_md(blocks)) if blocks
-          else "no notes of yours in the diff viewer wait for an answer")
+          else "no notes of yours in the Hunk window wait for an answer")
     if blocks and names:
         print(note_view.names_line(names))
     if kept:
@@ -4050,7 +4050,7 @@ def refuse_while_notes(state, tid):
     by = notes_by_topic(unread_notes(state.get("slug") or "", state.get("iid")))
     n = hunk.notes_on(by, tid, current_topic(state))
     if n:
-        die(f"{tref(tid)} has {n} note{'' if n == 1 else 's'} of yours in the diff viewer not "
+        die(f"{tref(tid)} has {n} note{'' if n == 1 else 's'} of yours in the Hunk window not "
             f"answered yet: read them first (`findings.py notes {tid}`) and answer each, then "
             "go on with it.")
 
@@ -4063,10 +4063,10 @@ def reply_note(number, text, replace=False):
     shows = viewer_shows(sid)
     got = hunk.notes(sid)
     if got is None:
-        die("the diff viewer did not answer; nothing was posted")
+        die("the Hunk window did not answer; nothing was posted")
     ref = number.lstrip("#")
     e = next((e for e in hunk.exchanges(got) if ref.isdigit() and e["number"] == int(ref)),
-             None) or die(f"no note #{ref} in the diff viewer; `notes` numbers them")
+             None) or die(f"no note #{ref} in the Hunk window; `notes` numbers them")
     if replace and not hunk.last_answer(e):
         die(f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
     head = e["root"]
@@ -4075,7 +4075,7 @@ def reply_note(number, text, replace=False):
             "again: Hunk takes no reply there. Answer it in the chat")
     new, took_back = hunk.answer(sid, e, text, replace)
     if not new:
-        die(f"the reply to #{ref} was refused by the viewer")
+        die(f"the reply to #{ref} was refused by Hunk")
     out = f"answered #{ref} under the note on {_where(head['file'], head['side'], head['line'])}"
     return out + hunk.replaced(took_back)
 
@@ -4090,7 +4090,7 @@ def tidy_viewer(iid, tid):
         return None
     got = hunk.notes(sid)
     if got is None:
-        return "the diff viewer did not answer; its notes stay"
+        return "the Hunk window did not answer; its notes stay"
     stays = {n["id"] for e in hunk.waiting(got) for n in e["notes"]}
     # Newest first, so a reply goes before the note it answers.
     for n in reversed(got):
@@ -5087,7 +5087,7 @@ def main():
     pdf.add_argument("topic")
     pdf.add_argument("--iid", type=int)
     pdf.add_argument("--show", action="store_true",
-                     help="the user asked to SEE the diff: put it in your viewer window "
+                     help="the user asked to SEE the diff: put it in your Hunk window "
                           "(or inline) and paste this output. Without it the diff is your "
                           "input, to summarise in a few bullets")
 
@@ -5158,38 +5158,38 @@ def main():
                    "stdin; prints what was stored and what was left unjudged").add_argument(
         "--iid", type=int)
     ph = sub.add_parser("hunk-show", help="on a person's press: the author's push that changed "
-                        "<t>'s lines, kept in git, in the diff viewer")
+                        "<t>'s lines, kept in git, in the Hunk window")
     ph.add_argument("topic")
     ph.add_argument("--pushed", action="store_true", help="the only kind there is here; "
                     "accepted as rework-mr's `hunk-show` takes it")
     ph.add_argument("--push", type=int, help="which of the author's fixes (1-based); the latest "
                     "where none is given")
     ph.add_argument("--iid", type=int)
-    pv = sub.add_parser("view", help="any commits of the review's worktree in your viewer "
+    pv = sub.add_parser("view", help="any commits of the review's worktree in your Hunk "
                         "window, for <t>: `view <t> <from>..<to> --iid <n> [-- <file>...]`")
     pv.add_argument("topic")
     pv.add_argument("range", help="<from>..<to>: two commits or refs the worktree has")
     pv.add_argument("files", nargs="*", help="after `--`: only these files")
     pv.add_argument("--iid", type=int)
     pt = sub.add_parser("point", help="on the user's request only: your note on a line of "
-                        "<t>'s diff in your viewer window, brought into view")
+                        "<t>'s diff in your Hunk window, brought into view")
     pt.add_argument("topic")
     pt.add_argument("file", help="the file, as the diff names it")
     pt.add_argument("line", type=int, help="its line number, on the new side unless --old")
     pt.add_argument("text", help="what to say there")
     pt.add_argument("--old", action="store_true", help="a removed line, by its old number")
     pt.add_argument("--iid", type=int)
-    sub.add_parser("hunk-window", help="whether your diff viewer window is open, the topic it "
+    sub.add_parser("hunk-window", help="whether your Hunk window is open, the topic it "
                    "shows and how many of the user's notes wait to be read, as JSON; reads "
-                   "only, and nothing but the viewer")
+                   "only, and nothing but Hunk")
     pn = sub.add_parser("notes", help="the user said done: their notes on <topic> (the "
-                        "current one where none is named) in your viewer window not yet "
+                        "current one where none is named) in your Hunk window not yet "
                         "answered, numbered for `reply`, and those from diffs it has moved on "
                         "from, to answer in the chat")
     pn.add_argument("topic", nargs="?")
     pn.add_argument("--iid", type=int)
     pry = sub.add_parser("reply", help="answer the user's note <number>, as `notes` numbers "
-                         "it, under it in the viewer window")
+                         "it, under it in the Hunk window")
     pry.add_argument("number")
     pry.add_argument("text")
     pry.add_argument("--replace", action="store_true",
@@ -5408,7 +5408,7 @@ def main():
             die(hunk.not_shown())
         mark_shown(shown[0], iid, args.topic, load, text)
         hunk.focus_window(shown[0])
-        print(f"the author's fix for {tref(args.topic)} is in the diff viewer, window {shown[1]}")
+        print(f"the author's fix for {tref(args.topic)} is in the Hunk window {shown[1]}")
         return
     if cmd == "view":
         topic_for(state, args.topic) or die(f"no topic {args.topic}")

@@ -45,9 +45,9 @@ push's `Fixed:` link.
    the reasoning, not a retelling of the diffstat the block already prints, and it scales with
    the change: one line ("Applied exactly as suggested.") where the fix is short and literally
    what was asked, nothing at all on a reply-only topic. Iterate until the user
-   explicitly **ACKs**. Nothing gets committed before that. The diff itself goes to a diff
-   viewer in its own tmux window, named in the block; `diff-view.sh` falls back to an inline
-   fenced diff by itself when there is no viewer, so you never choose between the two shapes.
+   explicitly **ACKs**. Nothing gets committed before that. The diff itself goes to a Hunk
+   window, a tmux window of its own named in the block; `diff-view.sh` falls back to an inline
+   fenced diff by itself when there is no Hunk, so you never choose between the two shapes.
    Up to 3 short notes can be anchored in that window with `--note FILE:LINE:TEXT`, only where
    the change deviates from the agreed plan, does more than was asked, or is not obvious from
    the diff. **Postcondition:** the diff-view block must be pasted verbatim; if you summarised
@@ -57,13 +57,13 @@ push's `Fixed:` link.
    by the time the message was written. A `Stop` hook enforces the diff-view block actually
    reaching the user, the same way it does for `present`/`quote`/`reply-view`/`change-preview` —
    and it blocks an ACK request that has no `diff-view.sh` run behind it at all.)
-6. On ACK, **read the viewer's notes first**: `python3 $SD/threads.py hunk-notes <t>`. The user
+6. On ACK, **read the notes in the Hunk window first**: `python3 $SD/threads.py hunk-notes <t>`. The user
    may answer on the diff's own lines rather than in chat, and any output at all means do not
    push — answer each note, put the gist under each numbered one in the window
    (`hunk-reply <number> '<gist>'`), and go back to step 5. No output means go ahead. Run it
    whatever they typed, so there is nothing for them to remember. A note waits until it is
    answered in the window, and stays there. A note the user wrote in a window they closed
-   since is printed too, with its whole exchange and no number (answer it in the chat), and
+   since is printed too, with its whole exchange and no number (answer it in the chat; your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping), and
    one on a file hidden as read: the keep-notes Hunk extension saves each note the moment it
    is written (without it, the script keeps a copy of every note it has seen), and the push
    refuses until those are answered.
@@ -80,11 +80,11 @@ push's `Fixed:` link.
    skipped only where the files committed are exactly the ones checked; a hook with no early
    run, and every hook on a record's first push, runs for real. Then it records the push: its own diff
    URL (this push alone, never another topic's change; never a commit URL, which force-push
-   rots), the change kept in git for the viewer, and closes the viewer window. A topic pushed
+   rots), the change kept in git for the Hunk window, and closes that window. A topic pushed
    again later keeps each push; its `Fixed:` reply links only what no earlier reply of yours
    linked, pushes that follow on each other as one link from the first one's start (another
    topic's push between them starts a second link). Exit 3 means it stopped and printed what to do instead: verify again
-   after a change, answer notes in the viewer, or, for a fix that goes into several commits
+   after a change, answer notes in the Hunk window, or, for a fix that goes into several commits
    or makes a new one, the commits it lists and then `push <t> --committed --token <token>`.
 7. Reply — thread + draft + URL are shown via **one** command so none can be dropped:
    a. Store the reply **body only** (raw, no `>` prefixes) in the state file with a **quoted
