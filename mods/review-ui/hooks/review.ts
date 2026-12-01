@@ -159,17 +159,13 @@ export const showFix: BandButton = { key: 'hunk-pushed', label: 'Show fix in hun
 // pushed holds it (its files are in the working tree). Its card has no ✕ then.
 export const isHeldTopic = (t: ReviewTopic | undefined): boolean => t?.step === 'fixed'
 
-// Said with every prompt that reads the person's viewer notes: each is shown as the script
-// prints it (lib/note_view.py), above its answer, so the Stop hook has nothing to send back.
-const SHOW_NOTES = 'Show each note\'s block exactly as the script prints it (its `path:line`, the code, my note quoted), with your answer right under it.'
-
-// Where the answer to a Hunk note goes: under it in the window while it is open (a note
-// waits until then), in the chat alone for one a closed window handed over (no number). A
-// closed window is never asked of. Which note is answered where is for the agent: the person
-// reads answers, not the bookkeeping behind them.
-const ANSWER_WHERE = (isOpen: boolean, cmd: string): string => isOpen
-  ? `Then put the gist under each numbered one in the Hunk window (\`${cmd} <number>\`); one without a number is answered in the chat only. Keep that bookkeeping to yourself: tell me your answers, not where each one went or why.`
-  : 'The Hunk window is closed: answer each in the chat.'
+// Said with every prompt that reads the person's diff notes. Each thread comes up as its note
+// card, and its answer goes into it (lib/note_view.py's `card_md`): under the note in the Hunk
+// window too while that is open, which a closed one is never asked of. One text for both, so
+// a few sentences. The cards hold the answers, and a model asked only for "at most one short
+// line" wrote its answers out as chat prose as well: the prompt names that and forbids it.
+const ANSWER_NOTES = (isOpen: boolean, cmd: string): string =>
+  `Answer each thread with \`${cmd} <number> '<answer>'\`, in a few sentences: it goes into its card${isOpen ? ' and under the note in the Hunk window' : ''}. The answers live in the note cards, so your reply in the chat is at most one short line, such as what changes next: do not repeat or summarise the answers there.`
 
 // Said with every prompt whose answer comes with a card: the person decides on the card, so
 // the answer comes first and the card last.
@@ -337,17 +333,17 @@ export const notesLabel = (n: number | null | undefined): string => (n ? `Read h
 
 // The press that hands topic `t`'s viewer notes to the chat, and only its: another topic's
 // wait for that topic's card. They stay in the window, where the agent answers each under it
-// while the window is open; one from a window closed since is answered in the chat only. On
+// while the window is open; one from a window closed since is answered in its card alone. On
 // rework-mr's fix waiting for its push, a note may change the fix.
 const readNotes = (review: ReviewState, topic: ReviewTopic, n: number): BandButton => {
   const t = topic.id
   const isOpen = review.hunk?.open === true
   const where = isOpen ? 'in the Hunk window' : 'from the Hunk window'
   const prompt = review.skill !== 'rework-mr'
-    ? `Read my notes on ${t} ${where} (\`notes ${t} --iid ${review.iid}\`). ${SHOW_NOTES} ${ANSWER_WHERE(isOpen, 'reply')}`
+    ? `Read my notes on ${t} ${where} (\`notes ${t} --iid ${review.iid}\`). ${ANSWER_NOTES(isOpen, 'reply')}`
     : topic.step === 'fixed'
-      ? `Read my notes on ${t}'s fix ${where} (\`hunk-notes ${t}\`). ${SHOW_NOTES} ${ANSWER_WHERE(isOpen, 'hunk-reply')} Only where they ask for a change: change the fix, run its checks again and show the fix again; otherwise leave the fix as it is shown. ${SAY_FIRST} Pushing is my press on its card.`
-      : `Read my notes on ${t} ${where} (\`hunk-notes ${t}\`). ${SHOW_NOTES} ${ANSWER_WHERE(isOpen, 'hunk-reply')} I decide on ${t}'s card.`
+      ? `Read my notes on ${t}'s fix ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(isOpen, 'hunk-reply')} Only where they ask for a change: change the fix, run its checks again and show the fix again as the last thing in your reply, as pushing is my press on its card; otherwise leave the fix as it is shown.`
+      : `Read my notes on ${t} ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(isOpen, 'hunk-reply')} I decide on ${t}'s card.`
   return { key: 'hunk-notes', label: notesLabel(n), isPrimary: true, press: ask(prompt) }
 }
 

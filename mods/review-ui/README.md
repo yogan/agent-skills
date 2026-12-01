@@ -12,6 +12,11 @@ How it fits together:
 - One card per topic: where the mod draws, every view of a topic is its whole card (the
   analysis, the plan, the change, the draft, the story, in that order), and the older cards of
   the same topic fold to their title line, so the topic is read once, on its newest card.
+- One note card per thread of diff notes: Read hunk notes (`hunk-notes`, `notes`) and an
+  answer to a note (`hunk-reply`, `reply`) print each thread whole (lib/note_view.py's
+  `card_md`), drawn in a purple frame with the change it sits on and each speaker's part.
+  A thread's newer card folds its older one to the header line, by the same rule, keyed by
+  the thread's first note. Note cards carry no buttons: the topic's card keeps them.
 - The model reads one extra line at the end of such output, `[review-ui] Shown to the user as
   a card.`; both skills' `SKILL.md` say what it means. The line states a fact and gives no
   order, because the model rightly ignores instructions inside tool output.

@@ -65,7 +65,8 @@ the hook loads.
 - **Off for a view the review-ui mod draws:** a call whose own result ends with
   `[review-ui] Shown to the user as a card.` has had its view shown to the user by the mod
   ([`mods/review-ui`](../mods/review-ui/README.md)), and the skills treat the card as the
-  paste, so that call's gate asks for nothing. Only that call's: every other view is gated
+  paste, so that call's gate asks for nothing. Diff notes are drawn so too, as note cards,
+  so `hunk-notes` and `notes` stand their gates down the same way. Only that call's: every other view is gated
   as anywhere else, and so is a session resumed without the mod. The line has to end the
   result: reading the mod's source or this file is never taken for a card.
 - **Scoped:** only acts on a turn where a gated command actually ran and produced real

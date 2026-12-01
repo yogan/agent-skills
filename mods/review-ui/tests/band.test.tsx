@@ -285,7 +285,7 @@ test("review-mr: the author's push that changed the topic's lines is shown in th
 
 // A topic whose notes wait in the diff viewer does nothing but read them, in review-mr as in
 // rework-mr: a note may be what the person needs answered first. The way on stays.
-test('review-mr: notes waiting in the diff viewer are all its card offers, read on a press, answered in the chat', async ($, on) => {
+test('review-mr: notes waiting in the diff viewer are all its card offers, read on a press, each answered into its card', async ($, on) => {
   const w = world(on, [stateOf('t2', [{ ...topic('t2', 'needs_ack'), verdict: 'settled', fix_kept: true } as Topic],
     { hunk: { open: true, topic: 't2', notes: 2, by_topic: { t2: 2 } } })])
   await openReview($, w, view('t2'))
@@ -293,21 +293,22 @@ test('review-mr: notes waiting in the diff viewer are all its card offers, read 
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*in the Hunk window \(`reply <number>`\)/)
+  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*`reply <number> '<answer>'`, in a few sentences: it goes into its card and under the note in the Hunk window\. The answers live in the note cards, so your reply in the chat is at most one short line, such as what changes next: do not repeat or summarise the answers there\./)
   expect(w.prompts[0]).not.toMatch(/viewer/)
+  expect(w.prompts[0]).not.toMatch(/answer first|last thing/)
 })
 
-// A closed window is not asked of: its notes are answered in the chat, and nothing says
+// A closed window is not asked of: its notes are answered into their cards, and nothing says
 // "in the window".
-test('review-mr: notes from a closed Hunk window are answered in the chat', async ($, on) => {
+test('review-mr: notes from a closed Hunk window are answered into their cards', async ($, on) => {
   const w = world(on, [stateOf('t2', [{ ...topic('t2', 'needs_ack'), verdict: 'settled' } as Topic],
     { hunk: { open: false, topic: null, notes: 1 } })])
   await openReview($, w, view('t2'))
   const ui = await mountStep($, 'terminal')
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/from the Hunk window \(`notes t2 --iid 42`\).*closed: answer each in the chat/)
-  expect(w.prompts[0]).not.toMatch(/in the window|`reply/)
+  expect(w.prompts[0]).toMatch(/from the Hunk window \(`notes t2 --iid 42`\).*`reply <number> '<answer>'`, in a few sentences: it goes into its card\./)
+  expect(w.prompts[0]).not.toMatch(/in the window|under the note/)
 })
 
 // Another reviewer's thread with notes on it: its way on stays, and marks nothing read on
@@ -3755,7 +3756,7 @@ test('rework-mr: once the person left notes in the diff viewer, reading them com
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/hunk-notes.*Pushing is my press/)
+  expect(w.prompts[0]).toMatch(/hunk-notes.*as pushing is my press on its card/)
 })
 
 test('Read hunk notes is a note, and a stack of them while several wait', () => {
@@ -3773,8 +3774,8 @@ test('rework-mr: notes left in a diff viewer closed since are still read first',
   expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/fix from the Hunk window.*closed: answer each in the chat/)
-  expect(w.prompts[0]).not.toMatch(/in the window|hunk-reply/)
+  expect(w.prompts[0]).toMatch(/fix from the Hunk window.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card\./)
+  expect(w.prompts[0]).not.toMatch(/in the window|under the note/)
 })
 
 // The viewer being open was learnt only from a state read, and the state was read again only
@@ -3870,7 +3871,13 @@ test('rework-mr: no push is offered while notes wait, and it comes back once the
   expect(await labels(before)).toEqual(['Read hunk notes (2)', 'Show sidebar'])
   await before.press({ key: 'hunk-notes' })
   await before.unmount()
-  expect(w.prompts[0]).toMatch(/hunk-notes.*block exactly as the script prints it/)
+  // The window closed: each answer goes into its card alone, and the Hunk window is not named.
+  expect(w.prompts[0]).toMatch(/hunk-notes t1.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card\. The answers live in the note cards, so your reply in the chat is at most one short line.*do not repeat or summarise the answers there\./)
+  expect(w.prompts[0]).not.toContain('under the note in the Hunk window')
+  // A fix waiting for its push: its card comes last only where the fix is shown again, for
+  // its push; the answers never come first in the chat.
+  expect(w.prompts[0]).toMatch(/show the fix again as the last thing in your reply, as pushing is my press on its card; otherwise leave the fix as it is shown\./)
+  expect(w.prompts[0]).not.toContain('Say your answer first')
   states[0] = fixed({ open: false, notes: 0 })        // read: the model's call reads the state again
   await openRework($, w, reworkView('t1'))
   const after = await mountStep($, 'terminal')
@@ -3886,7 +3893,8 @@ test("rework-mr: notes on a pushed fix's view window are all its card offers, at
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/hunk-notes t2.*`hunk-reply <number>`.*in the chat only/)
+  // The window open: the answer goes into its card and under the note there.
+  expect(w.prompts[0]).toMatch(/hunk-notes t2.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card and under the note in the Hunk window\./)
 })
 
 // Notes belong to the topic they were written on: t1's wait on t1's card alone, t2's on t2's,

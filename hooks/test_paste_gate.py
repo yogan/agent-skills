@@ -466,6 +466,25 @@ class TestCardsStandTheGateDown(HookCase):
             assistant_text("t7: agreed."),
         ], contains="threads.py quote")
 
+    def test_diff_notes_drawn_as_note_cards_ask_for_no_paste(self):
+        """Read hunk notes in review-mr printed the notes, and the chat showed none of them:
+        where the mod draws them as note cards, the card is the paste, in both skills."""
+        icon = "\U000F11D7"
+        cards = (f"{icon} #1 · `src/a.ts:3` · t1\n\n**You:**\nwhy upper case?")
+        out = with_manifest(cards, [f"{icon} #1 · `src/a.ts:3` · t1", "**You:**", "why upper case?"]) \
+            + "\nName people only as here: you (the reviewer)."
+        for cmd in ["python3 $SD/findings.py notes t1 --iid 123", "python3 $SD/threads.py hunk-notes t1"]:
+            with self.subTest(cmd=cmd):
+                self.assertAllowed([
+                    user_prompt(), bash_call("u1", cmd),
+                    tool_result("u1", out + "\n\n" + CARD_LINE + "\n"),
+                    assistant_text("Answered in its card."),
+                ])
+                self.assertBlocked([
+                    user_prompt(), bash_call("u1", cmd), tool_result("u1", out),
+                    assistant_text("Answered in its card."),
+                ], contains="notes")
+
     def test_the_line_printed_by_another_command_stands_down_nothing(self):
         self.assertBlocked([
             user_prompt(),

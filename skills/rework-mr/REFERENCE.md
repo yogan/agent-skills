@@ -59,11 +59,15 @@ push's `Fixed:` link.
    and it blocks an ACK request that has no `diff-view.sh` run behind it at all.)
 6. On ACK, **read the notes in the Hunk window first**: `python3 $SD/threads.py hunk-notes <t>`. The user
    may answer on the diff's own lines rather than in chat, and any output at all means do not
-   push — answer each note, put the gist under each numbered one in the window
-   (`hunk-reply <number> '<gist>'`), and go back to step 5. No output means go ahead. Run it
+   push — answer each note with `hunk-reply <number> '<answer>'` (where cards are drawn, a few
+   sentences that go into the thread's note card, and under the note while the window is
+   open; otherwise the gist, under the numbered note in the window), and go back to step 5. No output means go ahead. Run it
    whatever they typed, so there is nothing for them to remember. A note waits until it is
    answered in the window, and stays there. A note the user wrote in a window they closed
-   since is printed too, with its whole exchange and no number (answer it in the chat; your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping), and
+   since is printed too, with its whole exchange (where cards are drawn it has a number, and
+   its answer goes into its card alone; otherwise it has none: answer it in the chat, your
+   message carrying your answers alone, the numbers and which answer went where being your
+   bookkeeping), and
    one on a file hidden as read: the keep-notes Hunk extension saves each note the moment it
    is written (without it, the script keeps a copy of every note it has seen), and the push
    refuses until those are answered.

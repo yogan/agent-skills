@@ -18,7 +18,8 @@ comment, diff, or question they are being asked to act on. So:
 tool call: running the command was the paste. Wherever the rules below say *paste*, read
 *run*. Your reply then carries only your judgment and the question, at most 3 lines per
 topic, longer only when the user asks why: no view, and no part of one, in your message.
-The overview table lives in the user's sidebar then, so an opener without one is the
+A `hunk-reply` that ends with that line put your answer into its note card: the answer is
+shown, so your message leaves it out. The overview table lives in the user's sidebar then, so an opener without one is the
 expected opener; it is what the rules below mean by a pasted table. Output without that line
 is pasted as below.
 
@@ -45,15 +46,18 @@ Whatever you have to say (the answer to the user's question, what you did and wh
 before the call that shows the card, and the turn ends on the card. Text after it lands below
 the user's decision, and a retelling of the card there only makes them scroll. Where a rule
 below orders a pasted view first and your reasoning after it, a card turns that round: your
-reasoning, then the card.
+reasoning, then the card. Answers to diff notes are the exception: each lives in its note card,
+so the chat gets one short line at most (*Phase 3*, on ACK).
 
 1. When a `threads.py` command prints something, **paste that output verbatim into your
    reply** — markdown table, blockquote and all. Do **not** summarize it, shorten it,
    re-type it, or wrap it in a code fence. Reproduce it exactly.
-   **Run a user-facing rendering command in its own tool call.** Never chain setup before
-   `present`/`todo`/`quote`/`diff-view.sh`/`reply-view`/`change-view`: setup output would
-   then become part of the same tool result and can leak into the pasted block. Finish
-   setup first, then run the rendering command alone as the final action before replying.
+   **Run a user-facing rendering command in its own tool call**, with nothing chained
+   before or after it: `present`/`todo`/`quote`/`diff-view.sh`/`reply-view`/`change-view`,
+   and the notes commands `hunk-notes` and `hunk-reply`. Setup chained before leaks into
+   the pasted block; a command chained after (`; quote t1 | tail -5`) ends the tool result
+   on its own output instead of the view. Finish setup first, run the rendering command
+   alone, and check anything else in a call of its own.
 2. **One topic at a time.** After presenting the current topic, **STOP and wait**. Never
    mention, preview, or recommend anything about other topics. On t24? Don't write "t25/t26…".
 3. **Never re-paste a topic's context while you sit on that topic.** Its header, the code the
@@ -510,14 +514,23 @@ Per topic:
 3. On ACK — **first, always, before anything else: `python3 $SD/threads.py hunk-notes <t>`.**
    The user reviews the diff in the Hunk window and may answer by leaving notes on the
    lines themselves instead of typing them at you. **Any output at all means do NOT push:**
-   answer each note, change what needs changing, and go back to step 2. Each note prints as
-   a block (where it is, the code it sits on, the note quoted): paste it verbatim, then your
-   answer under it; the Stop hook holds a reply that leaves one out. Then put the gist in
-   the window under each numbered one: `threads.py hunk-reply <number> '<gist>'` (plain
-   text; `v2` is a pushed fix's window; to correct a gist, answer again with `--replace`: it
-   takes your last one back). A note waits, and holds the push, until it is
-   answered there; the user's reply to your gist waits again. A note without a number comes
-   from a window closed since: answer it in the chat only. Your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping. No output is the common case and
+   answer each note, change what needs changing, and go back to step 2.
+   - **Where cards are drawn**, each thread is a note card holding its whole exchange, every
+     one numbered. Answer each with `threads.py hunk-reply <number> '<answer>'`: a few
+     sentences of plain text (`v2` is a pushed fix's window; `--replace` takes your last
+     answer back). The answer goes into its card, and under the note in the Hunk window
+     while that is open. The cards hold the answers: your message is at most one short
+     line of your own, such as what changes next, and never repeats or summarises them.
+   - **Otherwise** each note prints as a block (where it is, the code it sits on, the note
+     quoted): paste it verbatim, then your answer under it; the Stop hook holds a reply that
+     leaves one out. Then put the gist in the window under each numbered one:
+     `threads.py hunk-reply <number> '<gist>'` (plain text; `v2` is a pushed fix's window;
+     `--replace` takes your last one back). A note without a number comes from a window
+     closed since: answer it in the chat only. Your message carries your answers alone: the
+     numbers, and which answer went where, are your bookkeeping.
+
+   A note waits, and holds the push, until it is answered; the user's reply to your answer
+   waits again. No output is the common case and
    means go ahead. Run it whatever the user typed — "ack", "check the notes", anything — so
    there is nothing for them to remember. Showing the fix again clears your own notes and
    every answered exchange from the window.
@@ -633,7 +646,8 @@ hands over `<t>`'s alone (the current topic's where none is named), and another 
 its own card. While a topic has notes not read yet, every command that acts on it (agree, post,
 resolve, push, wait, a plan or a reply stored) refuses until they are answered (`hunk-reply`).
 **A window the user closed stays closed:** they have seen enough of the code. `hunk-notes`
-hands its unanswered notes over once, each with its whole exchange: answer them in the chat, and `diff-view.sh` prints every fix
+hands its unanswered notes over once, each with its whole exchange: answer them into their
+cards where cards are drawn (`hunk-reply <number>`), in the chat otherwise, and `diff-view.sh` prints every fix
 inline from then on, until the user asks to see one in the Hunk window: `threads.py hunk-show <t>`.
 **Never drive `hunk` yourself** (no `hunk session …`, no `hunk diff` in a pane, no restarting the
 Hunk window's pane): every view goes through `diff-view.sh` or the card's buttons, which check that

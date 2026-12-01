@@ -64,7 +64,9 @@
     {
       "key": "notes",
       "note": ["The signature is the note icon every note's block opens with (lib/note_view.py);",
-               "the run that finds none says so in words of its own, and is never gated."],
+               "the run that finds none says so in words of its own, and is never gated.",
+               "Where the review-ui mod is loaded the notes are drawn as note cards, and the",
+               "result ends on the card line, which stands the gate down."],
       "cmd": "findings\\.py\\s+notes\\b",
       "signature": ["\udb84\uddd7"],
       "reason": "You ran `findings.py notes` and it printed the user's notes from the Hunk window, but your message did not show them. Re-send your message showing each note block verbatim before your answer to it: the `path:line` heading, the fenced code with the noted line marked, and the user's note as the blockquote. Answer under each one; never paraphrase the note or leave its code out."

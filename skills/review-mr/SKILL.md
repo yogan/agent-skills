@@ -23,7 +23,8 @@ comment, or question they are being asked to act on. So:
 tool call: running the command was the paste. Wherever the rules below say *paste*, read
 *run*. Your reply then carries only your judgment and the question, at most 3 lines per
 topic, longer only when the user asks why: no view, and no part of one, in your message.
-The overview table lives in the user's sidebar then, so an opener without one is the
+A `reply` that ends with that line put your answer into its note card: the answer is shown,
+so your message leaves it out. The overview table lives in the user's sidebar then, so an opener without one is the
 expected opener; it is what the rules below mean by a pasted table. Output without that line
 is pasted as below.
 
@@ -54,7 +55,8 @@ Whatever you have to say (the answer to the user's question, what you did and wh
 before the call that shows the card, and the turn ends on the card. Text after it lands below
 the user's decision, and a retelling of the card there only makes them scroll. Where a rule
 below orders a pasted view first and your reasoning after it, a card turns that round: your
-reasoning, then the card.
+reasoning, then the card. Answers to diff notes are the exception: each lives in its note card,
+so the chat gets one short line at most (*The re-review loop*).
 
 0. **Your first reply in a session is an opener, pasted whole.** Before anything else —
    no "picking up where we left off", no summary of what is left, no question:
@@ -80,10 +82,12 @@ reasoning, then the card.
    one line if you like — but the table, the quote and the code block go in whole. Dropping
    them to save space removes the only thing the user can act on.
 
-   **Run a user-facing rendering command in its own tool call.** Never chain setup before
-   `present`/`resume`/`todo`/`quote`/`updates`/`diff`: setup output would then become part of
-   the same tool result and can leak into the pasted block. Finish setup first, then run the
-   rendering command alone as the final action before replying.
+   **Run a user-facing rendering command in its own tool call**, with nothing chained
+   before or after it: `present`/`resume`/`todo`/`quote`/`updates`/`diff`, and the notes
+   commands `notes` and `reply`. Setup chained before leaks into the pasted block; a command
+   chained after (`; quote t1 | tail -5`) ends the tool result on its own output instead of
+   the view. Finish setup first, run the rendering command alone, and check anything else
+   in a call of its own.
 
    **This holds even when the output looks wrong to you.** If a rendered state
    contradicts what you expected (or the state file), paste the output anyway and add one
@@ -714,12 +718,19 @@ topic, a line its diff does not show), name `file:line` in the chat instead. Whe
 or press Read hunk notes (the card offers it while notes wait), run `notes <t> --iid <n>`: `<t>`'s
 notes alone (the current topic's where none is named), as notes belong to the topic they were
 written on and another topic's wait for its own card. While a topic has notes not answered yet,
-every command that acts on it (post, resolve, ack, drop, a draft stored) refuses until they are. Each note
-prints as a block (where it is, the code it sits on, the note quoted): paste it verbatim and answer
-under it in the chat, then `reply <number> '<gist>' --iid <n>`
-under it (to correct a gist, answer again with `--replace`: it takes your last one back); a note without a `#number` (from a diff the window moved on from, or a window the
-user closed, printed with its whole exchange) is answered in the chat only. A note waits until
-answered under it; the user's reply to your gist waits again. Your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping. A window the user closed means
+every command that acts on it (post, resolve, ack, drop, a draft stored) refuses until they are.
+Where cards are drawn, each thread is a note card holding its whole exchange, every one
+numbered: answer each with `reply <number> '<answer>' --iid <n>`, a few sentences of plain text
+(`--replace` takes your last answer back). Your answer goes into its card, and under the note in
+the Hunk window while that shows it. The cards hold the answers: your message is at most one
+short line of your own, such as what changes next, and never repeats or summarises them.
+Otherwise each note prints as a block (where it is, the code it sits on, the note quoted):
+paste it verbatim and answer under it in the chat, then
+`reply <number> '<gist>' --iid <n>` under it (`--replace` takes your last one back); a note
+without a `#number` (from a diff the window moved on from, or a window the user closed, printed
+with its whole exchange) is answered in the chat only, your message carrying your answers alone:
+the numbers, and which answer went where, are your bookkeeping. A note waits until answered;
+the user's reply to your answer waits again. A window the user closed means
 they have seen enough of that diff: `notes` hands its unanswered notes over once, and nothing
 opens it again until they ask. Acking the topic clears every answered exchange.
 
