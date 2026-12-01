@@ -984,6 +984,27 @@ def verify(sc, model, out_root, keep, reset, record=False):
     return True
 
 
+SHOWCASE_PATH = "E2E_SHOWCASE_PATH"
+
+
+def showcase_launch(sc, model, mock):
+    """(the `-e` options for the tmux window a showcase starts claude in, the line typed there).
+
+    The line is typed into the window's shell, and a terminal cuts a typed line at 1024 bytes,
+    so nothing whose length the caller decides is spelled out in it: such a value goes to tmux,
+    which hands it to the window's environment, and the line names it."""
+    # `env -u`: a caller may have switched the mod's rendering and the tab names off for its
+    # own checks (tmux-demo.sh does), and a tmux server it started hands that on to every window.
+    # `demo-bin` first on its PATH: the talk's own `open` (demo-bin/open), so an explainer opens
+    # in a browser other than the slides'. Under a name of its own, as the window's shell sets
+    # its own PATH as it starts and may put `/usr/bin/open` ahead again; quoted, as the shell
+    # may be one whose `$PATH` is a list, which a quoted expansion joins with `:` again.
+    path = f"{E2E / 'demo-bin'}:{os.environ.get('PATH', '')}"
+    line = (f'clear; env -u REVIEW_UI_DRAWN -u AGENT_TAB_OFF "PATH=${SHOWCASE_PATH}" '
+            + claude_command(sc, model, verify=False, mock=mock.command if mock else None))
+    return ["-e", f"{SHOWCASE_PATH}={path}"], line
+
+
 def showcase(sc, model, session, pace):
     """One window in `session` (created when missing), steps paced by Enter or `pace`.
 
@@ -1003,19 +1024,15 @@ def showcase(sc, model, session, pace):
     # claude runs inside the window's shell, so the window survives claude exiting and the
     # person can start it again where it was.
     # Addressed by its id, not its name: the skills rename the window they run in (lib/tab.py).
+    window_env, line = showcase_launch(sc, model, mock)
     if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode:
-        wid = tmux("new-session", "-d", "-P", "-F", "#{window_id}", "-s", session, "-n", window, "-c", cwd)
+        wid = tmux("new-session", "-d", "-P", "-F", "#{window_id}", "-s", session, "-n", window,
+                   "-c", cwd, *window_env)
     else:
-        wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{session}:", "-n", window, "-c", cwd)
+        wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{session}:", "-n", window,
+                   "-c", cwd, *window_env)
     pane = Pane(wid.strip(), cwd=cwd, env=rig_env())
-    # `env -u`: a caller may have switched the mod's rendering and the tab names off for its
-    # own checks (tmux-demo.sh does), and a tmux server it started hands that on to every window.
-    # `demo-bin` first on its PATH: the talk's own `open` (demo-bin/open), so an explainer opens
-    # in a browser other than the slides'. Spelled out here, as the window's shell may be one
-    # whose `$PATH` is a list.
-    path = shlex.quote(f"PATH={E2E / 'demo-bin'}:{os.environ.get('PATH', '')}")
-    pane.type(f"clear; env -u REVIEW_UI_DRAWN -u AGENT_TAB_OFF {path} " + claude_command(
-        sc, model, verify=False, mock=mock.command if mock else None))
+    pane.type(line)
     pane.keys("Enter")
     print(f"── {sc.name}: {sc.about}  (window {session}:{window})")
     pane.wait_ready()

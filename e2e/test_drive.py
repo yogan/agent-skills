@@ -413,6 +413,29 @@ class TestLaunch(unittest.TestCase):
             drive.ready_in_fullscreen(self.pane([self.NOTE, self.NOTE]), mock.Mock())
 
 
+class TestShowcaseLaunch(unittest.TestCase):
+    """A terminal cuts a typed line at 1024 bytes, and a caller's PATH can be most of that."""
+    PATH = "/opt/" + "x" * 2000
+
+    def launch(self, session_exists):
+        sc = drive.Scenario("x", "x", cwd="/run/checkout", steps=[])
+        tmux, pane = mock.Mock(return_value="@1\n"), mock.Mock()
+        has = mock.Mock(returncode=0 if session_exists else 1)
+        with mock.patch.object(drive, "tmux", tmux), mock.patch.object(drive, "Pane", return_value=pane), \
+                mock.patch.object(drive.subprocess, "run", return_value=has), \
+                mock.patch.dict(os.environ, {"PATH": self.PATH}), mock.patch("builtins.print"):
+            drive.showcase(sc, "haiku", "s", pace=0)
+        return tmux.call_args_list[0].args, "".join(c.args[0] for c in pane.type.call_args_list)
+
+    def test_the_callers_path_goes_to_tmux_and_the_typed_line_stays_short(self):
+        for exists in (False, True):
+            window, typed = self.launch(session_exists=exists)
+            self.assertIn(f"{drive.SHOWCASE_PATH}={drive.E2E / 'demo-bin'}:{self.PATH}", window)
+            self.assertNotIn(self.PATH, typed)
+            self.assertIn(f'"PATH=${drive.SHOWCASE_PATH}" ', typed)
+            self.assertLess(len(typed.encode()), 1024)
+
+
 class TestCopy(unittest.TestCase):
     """A scenario on the rig runs in a copy of the rig that is its alone."""
 
