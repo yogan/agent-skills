@@ -99,15 +99,18 @@ OTHER = re.compile(r"\x1b\[[0-9;?]*[A-Za-ln-z]")
 
 
 def cells(ansi):
-    """The capture as rows of cells: (char, style), a wide char followed by a None cell."""
+    """The capture as rows of cells: (char, style), a wide char followed by a None cell.
+
+    The style carries over from one line to the next, as it does in the terminal: tmux's
+    capture states a style only where it changes, so a line may start in the last one's."""
     text = OTHER.sub("", OSC.sub("", ansi))
     style = {}
     rows = []
     for line in text.split("\n"):
         row = []
         pos = 0
-        for m in SGR.finditer(line + "\x1b[m"):
-            for ch in line[pos:m.start()]:
+        for m in [*SGR.finditer(line), None]:
+            for ch in line[pos:m.start() if m else len(line)]:
                 w = width(ch)
                 if w == 0 and row:
                     row[-1] = (row[-1][0] + ch, row[-1][1])
@@ -115,8 +118,9 @@ def cells(ansi):
                 row.append((ch, dict(style)))
                 if w == 2:
                     row.append(None)
-            pos = m.end()
-            style = apply(style, m.group(1))
+            if m:
+                pos = m.end()
+                style = apply(style, m.group(1))
         rows.append(row)
     while rows and not rows[-1]:
         rows.pop()

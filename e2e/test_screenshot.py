@@ -23,6 +23,11 @@ class TestCells(unittest.TestCase):
         row = S.cells("\x1b[1;2ma\x1b[22mb")[0]
         self.assertEqual((row[0][1], row[1][1]), ({"bold": True, "faint": True}, {}))
 
+    def test_a_colour_carries_over_to_the_next_line(self):
+        rows = S.cells("\x1b[38;5;214m╭──╮\n│ok│\x1b[39m\nx")
+        self.assertEqual({c[1].get("fg") for c in rows[0] + rows[1]}, {S.palette(214)})
+        self.assertIsNone(rows[2][0][1].get("fg"))
+
     def test_a_link_leaves_only_its_text(self):
         self.assertEqual("".join(c[0] for c in S.cells("\x1b]8;id=1;http://x\x1b\\!3\x1b]8;;\x1b\\")[0]), "!3")
 
