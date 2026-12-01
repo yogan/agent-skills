@@ -17,6 +17,11 @@ How it fits together:
   `card_md`), drawn in a purple frame with the change it sits on and each speaker's part.
   A thread's newer card folds its older one to the header line, by the same rule, keyed by
   the thread's first note. Note cards carry no buttons: the topic's card keeps them.
+- `self-review` takes the note cards alone: in a session that used it, the mod marks the
+  session so `selfreview.py notes` and `reply` print note cards, and draws those. There is no
+  merge request, so no band, sidebar, topic card or button ever comes up for it; its other
+  commands stay plain rows. A diff note a fix moved is re-created with a new id, so its new
+  card leaves the card from before the move whole.
 - The model reads one extra line at the end of such output, `[review-ui] Shown to the user as
   a card.`; both skills' `SKILL.md` say what it means. The line states a fact and gives no
   order, because the model rightly ignores instructions inside tool output.

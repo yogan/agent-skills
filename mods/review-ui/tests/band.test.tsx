@@ -5522,3 +5522,94 @@ test('back after a restart, an older note card of a thread folds to its header a
   expect((await labels(topicCard)).filter(l => /\w/.test(String(l)))).toEqual(['Keep waiting', 'Follow up', 'Resolve', 'Next'])
   await topicCard.unmount()
 })
+
+// self-review: no merge request and no topics; the mod draws its diff notes as note cards and
+// nothing else (lib/note_view.py's `cards_md`, with no review and no topic in the manifest).
+const selfHead = (n: NoteSpec, label = '') => `${NOTE_ICON} #${n.ref} · \`f.txt:${n.line}\`${label}`
+const selfOut = (cards: NoteSpec[], lead = '', label = '') => {
+  const text = cards.map(n => [
+    selfHead(n, label), '', `\`\`\`diff path=f.txt mark=${n.line}-${n.line} side=new`,
+    `@@ -${n.line - 1},3 +${n.line - 1},3 @@`, ` a`, `-b`, `+B`, ` c`, '```',
+    ...n.parts.flatMap(([who, md]) => ['', `**${who}:**`, md]),
+  ].join('\n')).join('\n\n')
+  const notes = cards.map(n => ({ key: n.key, ref: n.ref, first: selfHead(n, label), topic: null }))
+  return `${lead}${text}\n\n<!-- paste-gate:critical\n${JSON.stringify({ first: notes[0]?.first, critical: [], notes })}\n-->`
+}
+const SELF_NOTES = 'python3 $SD/selfreview.py notes'
+const SELF_REPLY = "python3 $SD/selfreview.py reply 1 'Renamed it.'"
+
+test('in self-review a read of the diff notes is a note card per thread, and nothing else is drawn', async ($, on) => {
+  const w = world(on, [])
+  await $.tool.call({ tool: 'Skill', skill: 'self-review' } as never)
+  const out = selfOut([ASKED, OTHER])
+  const ran = await readNotes($, w, 'tu-notes', out, SELF_NOTES)
+  // Marked before the script ran, so it printed the cards (lib/ui.py's `drawn`).
+  expect(w.written).toEqual(['/home/me/.claude/review-ui/sessions/s-1'])
+  expect(ran.result?.stdout).toContain('[review-ui] Shown to the user as a card.')
+  const ui = await $.ui.mount(noteRow('tu-notes', out, SELF_NOTES))
+  expect(await noteBoxes(ui)).toHaveLength(2)
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
+  // No band and no sidebar: there is no review.
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['engine'])
+  await band.unmount()
+  expect(w.opened).toEqual([])
+  // self-review's other commands stay rows as they were.
+  w.tool.stdout = 'window 3: commit 1 of 3'
+  await $.tool.call({ tool: 'Bash', command: 'python3 $SD/selfreview.py show 1', tool_use_id: 'tu-show' } as never)
+  const show = await $.ui.mount(noteRow('tu-show', 'window 3: commit 1 of 3', 'python3 $SD/selfreview.py show 1'))
+  expect((await show.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['engine'])
+  await show.unmount()
+})
+
+test("in self-review an answer's card folds the thread's older card; a moved note's header says where from", async ($, on) => {
+  const w = world(on, [])
+  await $.prompt.submit({ text: '/self-review', command: { name: 'self-review', args: '' } } as never)
+  const first = selfOut([ASKED], '', ' · moved from R5')
+  await readNotes($, w, 'tu-notes', first, SELF_NOTES)
+  const answer = selfOut([ANSWERED], 'answered 1\n', ' · moved from R5')
+  await readNotes($, w, 'tu-reply', answer, SELF_REPLY)
+  const old = await $.ui.mount(noteRow('tu-notes', first, SELF_NOTES))
+  expect(await noteTexts(old)).not.toContain('why upper case?')
+  expect((await old.findAll({ type: 'Text' })).some(t => t.text === `${NOTE_ICON} #1 · f.txt:3 · moved from R5`)).toBe(true)
+  await old.unmount()
+  const now = await $.ui.mount(noteRow('tu-reply', answer, SELF_REPLY))
+  expect(await noteTexts(now)).toContain('It is a constant.')
+  expect(await noteTexts(now)).not.toContain('answered 1')
+  expect((await now.findAll({ type: 'Text' })).some(t => t.text === '\u{f0013} You')).toBe(true)
+  await now.unmount()
+})
+
+test('without self-review in use, its script marks nothing and its notes stay a plain row', async ($, on) => {
+  const w = world(on, [])
+  const out = selfOut([ASKED])
+  const ran = await readNotes($, w, 'tu-notes', out, SELF_NOTES)
+  expect(w.written).toEqual([])
+  expect(ran.result?.stdout).not.toContain('[review-ui]')
+  const ui = await $.ui.mount(noteRow('tu-notes', out, SELF_NOTES))
+  expect(await noteBoxes(ui)).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('self-review back after a restart draws its note cards again, the older copy folded', async ($, on) => {
+  const w = world(on, [])
+  on('tool.register' as never, (() => ({ value: undefined })) as never)
+  on('session.start' as never, ((_: unknown, e: object) => e) as never)
+  const first = selfOut([ASKED])
+  const answer = selfOut([ANSWERED])
+  const call = (id: string, command: string, out: string) => [
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool: 'Bash', input: { command }, result: { stdout: out, stderr: '', interrupted: false }, text: out }] },
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: id, text: out }] },
+  ]
+  on('session.messages', () => ({ value: [
+    { role: 'user', text: '<command-name>/self-review</command-name><command-args></command-args>', toolUses: [] },
+    ...call('tu-notes', SELF_NOTES, first), ...call('tu-reply', SELF_REPLY, answer),
+  ] as never }))
+  await startSession($)
+  expect(w.written).toEqual(['/home/me/.claude/review-ui/sessions/s-1'])
+  const old = await $.ui.mount(noteRow('tu-notes', first, SELF_NOTES))
+  expect(await noteBoxes(old)).toHaveLength(1)
+  expect(await noteTexts(old)).not.toContain('why upper case?')
+  await old.unmount()
+})

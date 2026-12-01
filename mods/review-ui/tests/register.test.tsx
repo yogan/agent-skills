@@ -981,3 +981,37 @@ test('the marked rows are the noted lines on their side only', () => {
   expect(markedRows(hunk, 'old', 9, 9)).toEqual([false, true, false, false, false])
   expect(markedRows('no hunk', 'new', 1, 1)).toEqual([])
 })
+
+// self-review's diff notes, a note card (lib/note_view.py's `cards_md`), and the rest of its
+// output, which stays as the engine draws it.
+const SELF_HEAD = '\u{F11D7} #1 · `f.txt:2`'
+const SELF_NOTES = `${SELF_HEAD}\n\n**You:**\nwhy?\n\n<!-- paste-gate:critical\n${JSON.stringify({ first: SELF_HEAD, critical: [], notes: [{ key: 'user:1', ref: '1', first: SELF_HEAD, topic: null }] })}\n-->`
+
+test("in self-review a group holding a note card unfolds, and the card's own result is left out; nothing else is", async ($, on) => {
+  const expanded: boolean[] = []
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolGroup') expanded.push((e.props as { isExpanded: boolean }).isExpanded)
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine row</Text>
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  await $.prompt.submit({ text: '/self-review', command: { name: 'self-review', args: '' } } as never)
+  const call = (id: string, command: string, out: string) => ({
+    tool_use_id: id, tool: 'Bash', input: { command }, isRunning: false, isErrored: false, isInterrupted: false,
+    output: { stdout: out, stderr: '', interrupted: false },
+  })
+  const group = (calls: object[]) => ({ plugin: 'review-ui', component: 'ToolGroup', surface: 'terminal', props: { calls, isActive: false, isExpanded: false } }) as never
+  await (await $.ui.mount(group([call('tu9', 'git status', 'clean'), call('tu1', 'python3 selfreview.py notes', SELF_NOTES)]))).unmount()
+  await (await $.ui.mount(group([call('tu9', 'git status', 'clean'), call('tu2', 'python3 selfreview.py show 1', 'window 3')]))).unmount()
+  expect(expanded).toEqual([true, false])
+  const result = (out: string) => ({
+    plugin: 'review-ui', component: 'ToolResult', surface: 'terminal',
+    props: { tool_use_id: 'tu1', tool: 'Bash', isErrored: false, isExpanded: false, output: { stdout: out, stderr: '', interrupted: false } },
+  }) as never
+  const under = await $.ui.mount(result(SELF_NOTES))
+  expect(await under.find({ type: 'Text', text: 'engine row' })).toBeUndefined()
+  await under.unmount()
+  const other = await $.ui.mount(result('window 3'))
+  expect(await other.find({ type: 'Text', text: 'engine row' })).toBeDefined()
+  await other.unmount()
+})

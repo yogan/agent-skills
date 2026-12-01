@@ -42,7 +42,7 @@ _REPO_ROOT = os.path.dirname(
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from lib import hunk, note_view, tmux  # noqa: E402
+from lib import hunk, note_view, tmux, ui  # noqa: E402
 from lib.cli import die  # noqa: E402
 from lib.git import default_base, git  # noqa: E402
 from lib.mr_common import state_root  # noqa: E402
@@ -84,6 +84,15 @@ def remember_piece(repo, target, shows, what):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump({"target": target, "shows": shows, "what": what}, fh)
     os.replace(tmp, path)
+    # A window's numbers start over: the diff notes kept from a closed one go.
+    note_view.clear_handed(handed_path(repo))
+
+
+def handed_path(repo):
+    """Where the diff notes handed over from a closed window wait for their answer while the
+    review-ui mod draws (`note_view.hand_over`); None where the session cannot be told.
+    Mirrors threads.py's `handed_path`."""
+    return hunk.session_file(os.path.join(STATE_ROOT, "handed"), repo)
 
 
 def remembered_piece(repo):
@@ -588,6 +597,26 @@ def piece_source(shows, is_work, side, path, cwd=None):
     return git("show", f"{ref}:{path}", cwd=cwd, check=False)
 
 
+def moved_from(head):
+    """Where a fix moved the thread `head` starts from (`moved_label`), as its card's header
+    says it, or None for a thread still on the line it was written on."""
+    m = re.search(r"\((moved from [^)]*)\)", head.get("author") or "")
+    return m.group(1) if m else None
+
+
+def note_card(repo, e, shows, is_work, cwd=None):
+    """The note card (`note_view.card_md`) of the exchange `e`, on the piece the window
+    showed (`shows`, as `piece_source` takes it): the change it sits on, the commit against
+    its parent or the uncommitted change against HEAD, in the `cards_view` entry's shape."""
+    head = e["root"]
+    side, path = head["side"], head["file"]
+    before = ("HEAD" if is_work else f"{shows}^") if shows else None
+    lines = note_view.note_hunk(repo, before, shows, side, path, head["line"], head.get("end"),
+                                piece_source(shows, is_work, side, path, cwd))
+    return {"key": head["id"], "ref": str(e["number"]), "topic": None,
+            "label": moved_from(head), "notes": e["notes"], "hunk": lines}
+
+
 def notes(cwd=None):
     sid, kept = window_or_kept(cwd)
     if sid:
@@ -602,11 +631,26 @@ def notes(cwd=None):
         got = kept[1]
         piece = remembered_piece(root(cwd))
         shows, is_work = piece.get("shows"), piece.get("target") == "work"
-        print("the author closed the window: answer these in the chat, where they are "
+        print("the author closed the window: answer each with `reply <number> TEXT`, which "
+              "goes into its card; they are handed over once and then gone from the "
+              "window's copy" if ui.drawn() else
+              "the author closed the window: answer these in the chat, where they are "
               "handed over once and then gone from the window's copy")
     waiting = open_threads(got)
     if not waiting:
         print("no diff notes awaiting an answer")
+    if ui.drawn():
+        # Where the mod draws, a card per thread, always the whole exchange: the one place
+        # the author reads it next to the answer. One handed over from a closed window is
+        # kept, so its answer still goes into its card.
+        cards = [note_card(root(cwd), e, shows, is_work, cwd)
+                 for e in hunk.waiting(got, is_author)]
+        if cards:
+            print(note_view.cards_view(handed_path(root(cwd)), cards if sid else [],
+                                       [] if sid else cards, is_user=is_author))
+        if not sid:
+            hunk.forget_viewer_files(kept[0])
+        return
     # Each on the code it was written on, quoted (lib/note_view.py): the chat shows it above
     # the answer.
     # Open, the thread is in the window: its first words, then the author's since the last
@@ -638,7 +682,19 @@ def answering(tid, all_notes):
 def reply(ref, text, cwd=None, replace=False):
     """Answer thread `ref` under the note it answers (`hunk.answer`), then confirm the
     answer is there: a reply the viewer silently dropped would leave the author's note
-    looking ignored. `replace` takes the agent's last answer there back."""
+    looking ignored. `replace` takes the agent's last answer there back.
+
+    Where the mod draws, the thread's note card follows, the answer in it, read back from
+    the window; and one handed over from a closed window (`handed_path`) takes the answer
+    into its card alone. Mirrors threads.py's `reply_in_viewer`."""
+    repo = root(cwd) if ui.drawn() else None
+    if repo and not (hunk.installed() and hunk.find_session(repo, hunk.owner_id())) \
+            and note_view.handed(handed_path(repo), ref):
+        print(note_view.answer_in_card(handed_path(repo), ref, text, replace,
+                                       is_user=is_author)
+              or die(f"{ref} holds no answer of yours since the author last wrote: nothing "
+                     "to replace"))
+        return
     sid = own_session(cwd)
     got = hunk.notes(sid)
     if got is None:
@@ -667,6 +723,11 @@ def reply(ref, text, cwd=None, replace=False):
                                 for n in after):
         die(f"the reply to {ref} cannot be found in the window after posting it")
     print(f"answered {ref}{hunk.replaced(took_back)}")
+    if repo:
+        now = exchange_of(tid, after)
+        card = note_card(repo, now, hunk.mark(sid, SHOWN),
+                         hunk.loaded_input(sid) == ("vcs", None), cwd)
+        print(note_view.cards_view(None, [card], [], is_user=is_author))
 
 
 def point(path, line, text, side="new", cwd=None):
@@ -741,6 +802,7 @@ def ack(cwd=None):
             die(f"{len(open_threads(kept[1]))} diff note(s) of the closed window still await "
                 "an answer; run `notes`")
         hunk.forget_viewer_files(kept[0])
+        note_view.clear_handed(handed_path(root(cwd)))
         print("the window is closed; nothing left in it to clear")
         return
     require_all_shown(sid, cwd)
@@ -752,6 +814,7 @@ def ack(cwd=None):
         die(f"{len(waiting)} diff note(s) still await an answer; run `notes`")
     if not hunk.clear_all_notes(sid):
         die("the diff notes could not be cleared")
+    note_view.clear_handed(handed_path(root(cwd)))
     print(f"cleared {len(threads(got))} diff note(s)")
 
 
@@ -764,6 +827,7 @@ def close(cwd=None):
             die("diff notes of the closed window still await an answer; run `notes` first")
         hunk.forget_viewer_files(kept[0])
         forget_piece(root(cwd))
+        note_view.clear_handed(handed_path(root(cwd)))
         print("the window was closed already")
         return
     require_all_shown(sid, cwd)
@@ -777,6 +841,7 @@ def close(cwd=None):
     if not hunk.close_session(sid, hunk.owner_id()):
         die("the window could not be closed")
     forget_piece(root(cwd))
+    note_view.clear_handed(handed_path(root(cwd)))
 
 
 def plan(cwd=None):

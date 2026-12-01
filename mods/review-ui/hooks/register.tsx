@@ -31,6 +31,13 @@ const inUse = atom({ plugin: 'review-ui', key: 'in-use' } as const, false, { sha
 // second can be wrong, and is checked again at every turn.
 const inUseBy = atom({ plugin: 'review-ui', key: 'in-use-by' } as const, null as 'skill' | 'recovered' | null, { shape: 'in-use-by-1' })
 const REVIEW_SKILLS = ['review-mr', 'rework-mr']
+// self-review, which has no merge request, no topics and no band: of all the mod draws, it
+// takes the note cards alone. The session is marked for it (`markSession`) so its script
+// prints them, and only a view of diff notes is drawn; the review's own state stays empty,
+// so nothing else (band, sidebar, topic cards, buttons) ever comes up for it.
+const SELF_REVIEW = 'self-review'
+const SELF_REVIEW_SCRIPT = /selfreview\.py/
+const notesOnly = atom({ plugin: 'review-ui', key: 'notes-only' } as const, false, { shape: 'notes-only-1' })
 const review = atom({ plugin: 'review-ui', key: 'review' } as const, null as ReviewState | null, { shape: 'review-1' })
 const card = atom({ plugin: 'review-ui', key: 'card' } as const, null as ReviewCard | null, { shape: 'card-1' })
 const placed = atom({ plugin: 'review-ui', key: 'placed' } as const, {} as ReviewPlaced, { shape: 'placed-1' })
@@ -216,7 +223,7 @@ const markOf = async ($: EngineInterface): Promise<string | undefined> => {
 }
 
 const markSession = async ($: EngineInterface) => {
-  if (!(await read($, inUse))) return
+  if (!(await read($, inUse)) && !(await read($, notesOnly))) return
   try {
     const file = await markOf($)
     if (file && !(await $.fs.exists(file))) await $.fs.write(file, '')
@@ -229,6 +236,11 @@ const markSession = async ($: EngineInterface) => {
 // its plugin's name in front (`agent-skills:rework-mr`), which is the same skill.
 const useSkill = async ($: EngineInterface, name: string | undefined) => {
   name = name?.replace(/^.*:/, '')
+  if (name === SELF_REVIEW) {
+    await update($, notesOnly, () => true)
+    await markSession($)
+    return
+  }
   if (!name || !REVIEW_SKILLS.includes(name)) return
   await update($, inUse, () => true)
   await update($, inUseBy, () => 'skill')
@@ -1345,6 +1357,29 @@ const usedReviewSkill = async ($: EngineInterface): Promise<boolean> => {
   }
 }
 
+// Whether the mod draws `view` here: every view in a review, a view of diff notes alone
+// where self-review is in use (`notesOnly`).
+const drawsView = async ($: EngineInterface, view: View | undefined): Promise<boolean> =>
+  Boolean(view) && ((await read($, inUse)) || (Boolean(view?.notes) && (await read($, notesOnly))))
+
+// self-review carried on in a process that did not see it start (`claude --resume`): its use
+// is in the transcript, the mod's state is not. Taken up again with its note cards' order.
+const SELF_REVIEW_USE = new RegExp(`<command-(?:name|message)>/?(?:[\\w-]+:)?${SELF_REVIEW}\\b|Base directory for this skill: \\S*/${SELF_REVIEW}\\b`)
+const recoverNotesOnly = async ($: EngineInterface) => {
+  if ((await read($, notesOnly)) || (await read($, inUse))) return
+  try {
+    const used = (await $.session.messages()).some(m =>
+      (m.role === 'user' && !(m.toolResults?.length) && SELF_REVIEW_USE.test(m.text))
+      || m.toolUses.some(u => u.tool === 'Skill' && String(u.input.skill ?? '').replace(/^.*:/, '') === SELF_REVIEW))
+    if (!used) return
+  } catch {
+    return
+  }
+  await update($, notesOnly, () => true)
+  await markSession($)
+  await recountCards($)
+}
+
 // A review the mod took up by itself that nothing bears out any more (no review in the
 // session's mark, no review skill in its conversation) is let go: the band and the sidebar
 // go with it. One the person started with a review skill is never let go.
@@ -2451,6 +2486,7 @@ export const register: Register = on => {
     await dropStray($)
     await markSession($)
     await recover($)
+    await recoverNotesOnly($)
     // The update check: GitLab asked again, with no model and no tokens. Every 30 seconds
     // while the person's own review is open (their comments show in the sidebar as they
     // post them), every 3 minutes otherwise; never while a turn runs, since the model's
@@ -2506,7 +2542,7 @@ export const register: Register = on => {
     if (isPostCommand(e.command)) {
       return { deny: 'Posting, resolving, approving, merging and cleaning up are the user\'s press: the buttons on the card and in the sidebar\'s box. Leave it to them.' }
     }
-    if (REVIEW_SCRIPT.test(e.command)) await markSession($)
+    if (REVIEW_SCRIPT.test(e.command) || SELF_REVIEW_SCRIPT.test(e.command)) await markSession($)
     // Only the main loop's calls arrive here: the engine runs no mod hook for a subagent's.
     const ran = await next(e)
     if (ran.deny !== undefined || ran.isError) return ran
@@ -2518,7 +2554,7 @@ export const register: Register = on => {
       if (s) await refresh($, s)
     }
     if (stdout === undefined || !isViewCommand(e.command) || !viewOf(stdout)) return ran
-    if (!(await read($, inUse))) return ran        // no review here: the output as printed
+    if (!(await drawsView($, viewOf(stdout)))) return ran        // no review here: the output as printed
     await shownCard($, e.tool_use_id, stdout)
     return { ...ran, result: { ...result, stdout: withNote(stdout) } }
   })
@@ -2526,7 +2562,13 @@ export const register: Register = on => {
   // The transcript folds a run of shell calls into one count line; a view folded away is a
   // view not shown, so a group holding one stays unfolded.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
-    if (!(await read($, inUse))) return next(e)
+    // self-review's: a group holding a note card unfolds, as it does in a review.
+    if (!(await read($, inUse))) {
+      if (e.props.isExpanded || !(await read($, notesOnly))) return next(e)
+      const holdsNotes = e.props.calls.some(c => isViewCall(c.tool, c.input)
+        && (c.output === undefined || viewOf(stdoutOf(c.output))?.notes !== undefined))
+      return next(holdsNotes ? { ...e, props: { ...e.props, isExpanded: true } } : e)
+    }
     // A run of nothing but the review scripts' quiet calls is left out whole.
     if (e.props.calls.length > 0 && e.props.calls.every(c => isHiddenCall(c.tool, c.input, c.output, c.output === undefined))) {
       const { Box } = $.ui.resolve(e)
@@ -2577,7 +2619,7 @@ export const register: Register = on => {
     if (isRunning || isErrored || !isViewCall(tool, input)) return next(e)
     // Drawn again since with the topic as it is now (`redrawCard`), else as the call printed it.
     const view = (await read($, redrawn))[e.props.tool_use_id] ?? viewOf(stdoutOf(output))
-    if (!view || !(await read($, inUse))) {
+    if (!(await drawsView($, view)) || !view) {
       // A view command whose row stays a row: why, in the debug log, as the screen cannot say.
       $.ui.log(`review-ui: ${e.props.tool_use_id} not drawn as a card: ${!view ? `no view in its output (${typeof output}${typeof stdoutOf(output) === 'string' ? `, ${String(stdoutOf(output)).length} chars` : ''})` : 'no review in use'}`, { to: 'debug' })
       return next(e)
@@ -2596,15 +2638,18 @@ export const register: Register = on => {
   // cards between them: the row says what ran, and the output is left out. Only the drawing:
   // the model keeps the whole result, ctrl+o shows it, and an error is always drawn.
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    if (e.props.isExpanded || e.props.isErrored || !(await read($, inUse))) return next(e)
-    if (!FOLDED_RESULTS.includes(e.props.tool) && !viewOf(stdoutOf(e.props.output))) return next(e)
+    if (e.props.isExpanded || e.props.isErrored) return next(e)
+    if (!(await read($, inUse))) {
+      // self-review's: only the result a note card stands in for.
+      if (!(await read($, notesOnly)) || !viewOf(stdoutOf(e.props.output))?.notes) return next(e)
+    } else if (!FOLDED_RESULTS.includes(e.props.tool) && !viewOf(stdoutOf(e.props.output))) return next(e)
     const { Box } = $.ui.resolve(e)
     return <Box />
   })
 
   // A reply's text, without what it pasted of a card above it.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    if (e.props.isSummary || !(await read($, inUse))) return next(e)
+    if (e.props.isSummary || !((await read($, inUse)) || (await read($, notesOnly)))) return next(e)
     if (drawnViews.size === 0) return next(e)
     const text = withoutPasted(e.props.text, drawnViews)
     if (text === e.props.text.trim()) return next(e)

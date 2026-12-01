@@ -22,6 +22,8 @@ from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+# The views as without the review-ui mod, whatever session runs this (lib/ui.py).
+os.environ["REVIEW_UI_DRAWN"] = "0"
 
 import selfreview as S  # noqa: E402
 
@@ -606,9 +608,9 @@ class TestMoveNotes(unittest.TestCase):
         self.assertEqual(w.run(removed, [(1, 5, 1, 0)]), [])
 
 
-class TestClosedWindow(Repo):
-    """A window the author closed: its notes, saved by the keep-notes extension, are read
-    from that copy and go back into the next window of the same piece."""
+class ClosedWindowRig(Repo):
+    """A window the author closed, its notes saved by the keep-notes extension; a new
+    window, faked, takes whatever goes back into it."""
 
     THREAD = parsed(note("user:1", "user", "why?", line=2),
                     note("mcp:2", "agent", "because", parent="user:1", at="2", line=2),
@@ -656,6 +658,11 @@ class TestClosedWindow(Repo):
 
     def restored(self):
         return [(n["author"], n["side"], n["line"], n["text"]) for n in self.window.notes]
+
+
+class TestClosedWindow(ClosedWindowRig):
+    """A window the author closed: its notes, saved by the keep-notes extension, are read
+    from that copy and go back into the next window of the same piece."""
 
     def test_the_same_piece_reopens_with_every_thread_and_whose_it_was(self):
         self.remember("1", S.commits(self.clone)[0][0])
@@ -810,6 +817,106 @@ class TestClosedWindow(Repo):
         self.assertEqual(self.forgotten, ["/k/777.json"])
         self.assertFalse(self.run_cmd(S.close)[1])
         self.assertEqual(S.remembered_piece(S.root(self.clone)), {})
+
+
+def manifest_of(out):
+    """The manifest a view ends on (lib/critical_manifest.py)."""
+    return __import__("json").loads(
+        out.split("<!-- paste-gate:critical\n", 1)[1].split("\n-->", 1)[0])
+
+
+class TestNoteCards(ClosedWindowRig):
+    """Where the review-ui mod draws, `notes` and `reply` print a note card per thread: the
+    change it sits on, then the whole exchange under "You" or "Agent"."""
+
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.sha = S.commits(self.clone)[0][0]
+
+    def open_window(self, notes):
+        """The window open on commit 1, holding `notes`; replies land in them."""
+        self.live = list(notes)
+
+        def post(sid, parent, text, author="agent"):
+            self.live.append({"id": f"mcp:a{len(self.live)}", "parent": parent,
+                              "source": "agent", "author": "agent", "file": "f.txt",
+                              "side": "new", "line": 2, "end": 2, "text": text, "at": "9"})
+            return self.live[-1]["id"]
+        for p in (patch.object(S.hunk, "find_session", lambda repo, owner: "s1"),
+                  patch.object(S, "require_all_shown", lambda sid, cwd=None: None),
+                  patch.object(S.hunk, "notes", lambda sid: list(self.live)),
+                  patch.object(S.hunk, "mark", lambda sid, key: self.sha),
+                  patch.object(S.hunk, "loaded_input", lambda sid: ("show", self.sha)),
+                  patch.object(S.hunk, "reply", post)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_each_waiting_thread_is_a_card_with_its_change_and_whole_exchange(self):
+        self.open_window(self.THREAD)
+        said, refused = self.run_cmd(S.notes)
+        self.assertFalse(refused, said)
+        self.assertIn(f"{S.note_view.ICON} #1 · `f.txt:2`\n\n```diff path=f.txt mark=2-2 "
+                      "side=new\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n```\n\n**You:**\nwhy?\n\n"
+                      "**Agent:**\nbecause\n\n**You:**\nrename it", said)
+        self.assertEqual(manifest_of(said)["notes"],
+                         [{"key": "user:1", "ref": "1", "first": f"{S.note_view.ICON} #1 · "
+                           "`f.txt:2`", "topic": None}])
+
+    def test_a_moved_thread_stays_the_authors_and_says_where_it_moved_from(self):
+        """A fix moved it: the viewer holds it as the agent's, labelled for the author."""
+        moved = [dict(n, id=f"mcp:m{i}", parent=n["parent"] and f"mcp:m{i - 1}",
+                      source="agent", author=a)
+                 for i, (n, a) in enumerate(zip(self.THREAD, (
+                     "you (moved from R5)", "agent", "you")))]
+        self.open_window(moved)
+        said, _ = self.run_cmd(S.notes)
+        self.assertIn(f"{S.note_view.ICON} #1 · `f.txt:2` · moved from R5\n", said)
+        self.assertIn("**You:**\nwhy?\n\n**Agent:**\nbecause\n\n**You:**\nrename it", said)
+
+    def test_an_answer_comes_back_as_the_threads_card_with_the_answer_in_it(self):
+        self.open_window(self.THREAD)
+        said, refused = self.run_cmd(S.reply, "1", "Renamed it.")
+        self.assertFalse(refused, said)
+        self.assertTrue(said.startswith("answered 1\n"), said)
+        self.assertIn("**You:**\nrename it\n\n**Agent:**\nRenamed it.", said)
+        self.assertEqual(manifest_of(said)["notes"][0]["key"], "user:1")
+
+    def test_a_closed_windows_thread_takes_its_answer_into_its_card_alone(self):
+        self.remember("1", self.sha)
+        said, _ = self.run_cmd(S.notes)
+        self.assertIn("answer each with `reply <number> TEXT`, which goes into its card", said)
+        self.assertIn(f"{S.note_view.ICON} #1 · `f.txt:2`", said)
+        self.assertEqual(self.forgotten, ["/k/777.json"])
+        self.kept = []
+        said, refused = self.run_cmd(S.reply, "1", "Renamed it.")
+        self.assertFalse(refused, said)
+        self.assertIn("answered #1 in its card", said)
+        self.assertIn("**You:**\nrename it\n\n**Agent:**\nRenamed it.", said)
+        said, _ = self.run_cmd(lambda *a, cwd: S.reply(*a, cwd=cwd, replace=True), "1",
+                              "Renamed it to x.")
+        self.assertIn("**Agent:**\nRenamed it to x.", said)
+        self.assertNotIn("Renamed it.", said.split("<!--")[0])
+
+    def test_ack_clears_the_threads_handed_over(self):
+        self.remember("1", self.sha)
+        self.run_cmd(S.notes)
+        self.kept = []
+        store = S.handed_path(S.root(self.clone))
+        self.assertIsNotNone(S.note_view.handed(store, "1"))
+        self.assertFalse(self.run_cmd(S.ack)[1])
+        self.assertIsNone(S.note_view.handed(store, "1"))
+
+    def test_without_the_mod_the_notes_are_quoted_as_before(self):
+        self.open_window(self.THREAD)
+        with patch.dict(os.environ, {"REVIEW_UI_DRAWN": "0"}):
+            said, _ = self.run_cmd(S.notes)
+            answered, _ = self.run_cmd(S.reply, "1", "Renamed it.")
+        self.assertNotIn("**You:**", said)
+        self.assertIn("> rename it", said)
+        self.assertEqual(answered, "answered 1\n")
 
 
 class TestPoint(unittest.TestCase):

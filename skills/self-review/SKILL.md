@@ -54,16 +54,29 @@ State the plan in one line, then start.
    - **None awaiting**, after the author has looked at the latest state of the piece: that
      is their **ACK** — go to 5.
    - **The window is closed** (`sr notes` says so): the author has seen enough of the code.
-     From here this piece runs in the chat: answer there, with no `sr reply`, and describe
-     each fix there instead of showing it. Open the window again only when they ask to see
+     From here this piece runs in the chat: answer into each note card where cards are
+     drawn (`sr reply <number>`, as in 3), in the chat otherwise, and describe each fix
+     there instead of showing it. Open the window again only when they ask to see
      the diff; it then holds none of the diff notes already answered.
-3. **Answer, every diff note.** Discuss in chat, one at a time where they need it: answer
-   the question, or recommend the fix. `sr notes` prints each as a block (where it is, the
-   code it sits on, the author's words quoted): paste it verbatim, then your answer under it. Then put the gist in the window under the note, so
-   it reads as answered where they wrote it: `sr reply <number> '<one or two sentences>'`,
-   with the number `sr notes` printed; to correct one, answer again with `--replace`: it takes
-   your last one back. Your message to the user carries your answers alone: the numbers, and which answer went where, are your bookkeeping. Make no edit until the author has agreed to that
-   fix. A diff note is done when it is answered and any fix in it is agreed or declined.
+3. **Answer, every diff note.** Answer the question, or recommend the fix, one diff note
+   at a time where they need it.
+   - **Where cards are drawn** (`sr notes` ends with `[review-ui] Shown to the user as a
+     card.`), each diff note is a note card already in front of the author, holding the
+     whole exchange. Answer each with `sr reply <number> '<answer>'`: a few sentences of
+     plain text. It goes into its card, and under the note in the window while that is
+     open; `--replace` takes your last answer back. Run `sr notes` and each `sr reply` as
+     a call of its own, nothing chained before or after it, so the tool result ends on its
+     card. The cards hold the answers: your message is at most one short line of your own,
+     such as what changes next, and never repeats or summarises them.
+   - **Otherwise** `sr notes` prints each as a block (where it is, the code it sits on, the
+     author's words quoted): paste it verbatim, then your answer under it. Then put the gist
+     in the window under the note, so it reads as answered where they wrote it:
+     `sr reply <number> '<one or two sentences>'`; `--replace` takes your last one back.
+     Your message carries your answers alone: the numbers, and which answer went where, are
+     your bookkeeping.
+
+   Make no edit until the author has agreed to that fix. A diff note is done when it is
+   answered and any fix in it is agreed or declined.
 4. **Fix.** Make the agreed changes and run the project's checks. Then:
    - a commit: `sr amend N` folds the working tree into commit N — in place for the newest,
      as a fixup squashed in by rebase for an older one — and shows commit N again;
@@ -100,7 +113,8 @@ Each refusal is deliberate; resolve its cause, never work around it.
 
 - **A closed window hands its diff notes to the chat.** With the keep-notes Hunk extension
   loaded (this repo's `hunk-extensions/keep-notes`), `sr notes` reads them from the copy it
-  saved, once: printed, they are gone from it. `reply` and `point` then refuse, `amend` and
+  saved, once: printed, they are gone from it. `point` then refuses, and so does `reply`
+  except into a note card the script handed over (where cards are drawn), `amend` and
   `show … --again` do not reopen it, and only `sr show` opens it again. Should the window
   close before `sr notes` read it, that `show` puts the unread notes back in it, and `show`
   of another piece refuses until then. (Without the extension Hunk saves nothing, and
@@ -111,6 +125,8 @@ Each refusal is deliberate; resolve its cause, never work around it.
 - **A moved diff note is a copy.** Hunk cannot move a note, nor create one as the author's,
   so a moved diff note is re-created and the original removed. Its first note is labelled
   `you (moved from R356–383)`; the author can reply to it but no longer edit or delete it.
+  Its note card says `moved from R356–383` in its header, and is a new card: the one
+  before the move stays as it was.
 - **Hidden files.** hunk-mark-read can hide files marked read, and Hunk itself lists no
   diff notes on a hidden file. With the keep-notes Hunk extension loaded (this repo's
   `hunk-extensions/keep-notes`) they are read anyway, so nothing changes. Without it,

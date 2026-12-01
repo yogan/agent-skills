@@ -27,6 +27,8 @@ const VIEW_COMMANDS = [
   // `reply`: threads.py's is the draft of a reply on GitLab.
   String.raw`threads\.py${Q}\s+hunk-(?:notes|reply)\b`,
   String.raw`findings\.py${Q}\s+(?:notes|reply)\b`,
+  // self-review's: the mod draws these alone for it, and nothing else of self-review's.
+  String.raw`selfreview\.py${Q}\s+(?:notes|reply)\b`,
   // A comment posted by hand that no longer holds: the verdict and its corrected version.
   String.raw`(?:findings|threads)\.py${Q}\s+posted\b[^\n]*--differs`,
   String.raw`(?:diff-view|change-preview)\.sh\b`,

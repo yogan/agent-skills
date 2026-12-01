@@ -221,9 +221,10 @@ def note_hunk(repo, before, after, side, path, line, end=None, source=None):
     return [f"@@ -{lo},{hi - lo + 1} +{lo},{hi - lo + 1} @@"] + [f" {x}" for x in lines[lo - 1:hi]]
 
 
-def card_md(exchange, hunk_lines, ref=None, topic=None, is_user=hunk.from_user):
+def card_md(exchange, hunk_lines, ref=None, topic=None, is_user=hunk.from_user, label=None):
     """`exchange` (`hunk.exchanges`) as a note card's text: a header (the note's icon, `#ref`
-    where it can be answered by number, where it is, `topic`), the excerpt `hunk_lines`
+    where it can be answered by number, where it is, `topic`, then `label`, such as where a
+    fix moved the note from), the excerpt `hunk_lines`
     (`note_hunk`, or None for none) as a ```diff fence that names the noted lines and their
     side, then every note of the thread in order, each under the name of whoever wrote it.
 
@@ -234,7 +235,8 @@ def card_md(exchange, hunk_lines, ref=None, topic=None, is_user=hunk.from_user):
     where = f"`{path}:{line}`" if line else f"`{path}`"
     removed = " (removed line)" if side == "old" else ""
     out = [critical_manifest.mark(" · ".join(
-        [f"{ICON} #{ref}" if ref else ICON, where + removed, *([topic] if topic else [])]))]
+        [f"{ICON} #{ref}" if ref else ICON, where + removed,
+         *([topic] if topic else []), *([label] if label else [])]))]
     if hunk_lines and line:
         first, last = _span(line, head.get("end"))
         out += ["", fence("\n".join(hunk_lines),
@@ -260,15 +262,17 @@ def cards_md(cards, extra=None):
                                            extra={**(extra or {}), "notes": notes})
 
 
-def cards_view(store, live, handed, extra=None, taken=()):
+def cards_view(store, live, handed, extra=None, taken=(), is_user=hunk.from_user):
     """The view a skill's notes command prints where the mod draws: a note card per thread
-    (`card_md`), each a dict of `key`, `ref`, `topic`, `notes` and `hunk`. Those of a window
-    still open (`live`) are answered there by number; those `handed` over whole from one
-    closed since are kept at `store` (`hand_over`), so an answer still goes into their card,
-    by a number no open window holds (`taken`)."""
+    (`card_md`), each a dict of `key`, `ref`, `topic`, `notes` and `hunk`, and optionally
+    `label`. Those of a window still open (`live`) are answered there by number; those
+    `handed` over whole from one closed since are kept at `store` (`hand_over`), so an answer
+    still goes into their card, by a number no open window holds (`taken`). `is_user` tells
+    whose each note is (`hunk.exchanges`)."""
     if handed and store:
         handed = hand_over(store, handed, taken)
-    cards = [{**c, "md": card_md(hunk.exchanges(c["notes"])[0], c["hunk"], c["ref"], c["topic"])}
+    cards = [{**c, "md": card_md(hunk.exchanges(c["notes"], is_user)[0], c["hunk"], c["ref"],
+                                 c["topic"], is_user, c.get("label"))}
              for c in [*live, *handed]]
     return cards_md(cards, extra)
 
@@ -336,12 +340,12 @@ def handed(path, ref):
     return next((t for t in _handed(path) if str(t["ref"]) == ref), None) if path else None
 
 
-def handed_exchange(thread):
+def handed_exchange(thread, is_user=hunk.from_user):
     """A kept thread (`hand_over`) in `hunk.exchanges`' shape, as `card_md` takes it."""
-    return hunk.exchanges(thread["notes"])[0]
+    return hunk.exchanges(thread["notes"], is_user)[0]
 
 
-def answer_handed(path, ref, text, replace=False):
+def answer_handed(path, ref, text, replace=False, is_user=hunk.from_user):
     """Add the agent's answer `text` to the thread `ref` kept at `path`, under the note
     `hunk.answering` names, as it would have gone into the window; `replace` takes the
     agent's last answer there back first (`hunk.last_answer`). The thread as it is now, or
@@ -350,32 +354,32 @@ def answer_handed(path, ref, text, replace=False):
     t = next((t for t in threads if str(t["ref"]) == str(ref).lstrip("#")), None)
     if not t:
         return None
-    e = handed_exchange(t)
+    e = handed_exchange(t, is_user)
     if replace:
-        old = hunk.last_answer(e)
+        old = hunk.last_answer(e, is_user)
         if not old:
             return None
         t["notes"] = [n for n in t["notes"] if n["id"] != old["id"]]
-        e = handed_exchange(t)
+        e = handed_exchange(t, is_user)
     head = e["root"]
     t["notes"].append({"id": f"{t['key']}:answer-{len(t['notes'])}",
-                       "parent": hunk.answering(e), "source": "agent", "author": "agent",
+                       "parent": hunk.answering(e, is_user), "source": "agent", "author": "agent",
                        "file": head["file"], "side": head["side"], "line": head["line"],
                        "end": head.get("end"), "text": text, "at": ""})
     _keep_handed(path, threads)
     return t
 
 
-def answer_in_card(path, ref, text, replace=False, extra=None):
+def answer_in_card(path, ref, text, replace=False, extra=None, is_user=hunk.from_user):
     """A skill's reply to the thread `ref` handed over from a closed window (`hand_over`): the
     answer goes into its card alone (`answer_handed`). The line saying so, then the card
     (`cards_view`); None where `replace` finds no answer to take back."""
-    t = answer_handed(path, ref, text, replace)
+    t = answer_handed(path, ref, text, replace, is_user)
     if not t:
         return None
     said = f"answered #{t['ref']} in its card: no Hunk window holds it any more" + (
         ", in place of your last answer" if replace else "")
-    return f"{said}\n{cards_view(None, [t], [], extra)}"
+    return f"{said}\n{cards_view(None, [t], [], extra, is_user=is_user)}"
 
 
 def clear_handed(path):

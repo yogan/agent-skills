@@ -294,6 +294,8 @@ declare module 'claude-code' {
       working: Shaped<boolean>
       'in-use': Shaped<boolean>
       'in-use-by': Shaped<'skill' | 'recovered' | null>
+      // self-review in use here: its diff notes are drawn as note cards, and nothing else is.
+      'notes-only': Shaped<boolean>
       'legend-shown': Shaped<boolean>
       explained: Shaped<string[]>
       'thread-open': Shaped<Record<string, boolean>>
