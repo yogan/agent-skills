@@ -145,6 +145,7 @@ class TestNoteHunk(unittest.TestCase):
 class TestCardMd(unittest.TestCase):
     def setUp(self):
         critical_manifest.reset()
+        self.addCleanup(critical_manifest.reset)
 
     THREAD = [note("n1", "why a list?"), note("a1", "order matters", "agent", "n1"),
               note("n2", "so should we remove it?", parent="a1")]

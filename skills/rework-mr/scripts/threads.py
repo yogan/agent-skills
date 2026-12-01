@@ -1157,6 +1157,31 @@ def hunk_note_blocks(exchanges, whole=False):
     return note_view.notes_md(blocks)
 
 
+def handed_path(root):
+    """Where the threads handed over from a closed Hunk window wait for their answer, while
+    the mod draws (`note_view.hand_over`); None where the session cannot be told."""
+    return hunk.session_file(os.path.join(STATE_ROOT, "handed"), root)
+
+
+def note_card(root, e, load, ref, topic):
+    """`card_md`'s card of the thread `e` (`hunk.exchanges`), written with the window holding
+    `load`: the working diff (`hunk.WORKING_DIFF`), on the working tree and HEAD as
+    `hunk_note_blocks` reads them, or a pushed fix's range. With the `key`, `ref`, `topic`
+    and `hunk` the store and the manifest take (`note_view.cards_md`)."""
+    head = e["root"]
+    path, side = head["file"], head["side"]
+    if load == hunk.WORKING_DIFF:
+        ends = ("HEAD", None)
+        source = _repo_file(path) if side == "new" else _git("show", f"HEAD:{path}")
+    else:
+        ends = note_view.range_of(load) or (None, None)
+        source = note_view.range_source(root, load, side, path)
+    lines = note_view.note_hunk(root, *ends, side, path, head["line"], head.get("end"),
+                                source or None)
+    return {"key": head["id"], "ref": ref, "topic": topic or None, "notes": e["notes"],
+            "hunk": lines}
+
+
 def note_names(state):
     """The MR's people as `hunk-notes` names them (`note_view.names_line`): the user is
     "you", the MR's author; the reviewers by first name. Mirrors findings.py's, where the
@@ -1998,6 +2023,7 @@ def close_work_window(root, sid):
     forget_work(root)
     if store := notes_store(root):
         hunk.forget_notes(store)
+    note_view.clear_handed(handed_path(root))
     return True
 
 
@@ -2038,7 +2064,9 @@ def reply_in_viewer(root, ref, text, replace=False):
 
 
 def remember_view(root, topic, load):
-    """The view window now shows `load` (a pushed fix's range) for `topic`."""
+    """The view window now shows `load` (a pushed fix's range) for `topic`. A window's numbers
+    start over: the threads kept from a closed one (`handed_path`) go."""
+    note_view.clear_handed(handed_path(root))
     hunk.mark_open(VIEW_DIR, root)
     path = hunk.session_file(VIEW_DIR, root)
     if path:
@@ -2132,7 +2160,9 @@ def work_topic_path(root):
 def remember_work(root, topic):
     """The working-diff window now shows `topic`'s fix: the notes written in it, and those it
     leaves once closed, are that topic's. Until `forget_work`, the state reads its notes
-    (`notes_may_wait`)."""
+    (`notes_may_wait`). Its numbers start over: the threads kept from a closed window
+    (`handed_path`) go."""
+    note_view.clear_handed(handed_path(root))
     path = work_topic_path(root)
     if path:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -4469,14 +4499,34 @@ def main():
         # A window still open holds its threads: each is numbered there for `hunk-reply`, and
         # stays. One closed since hands its waiting threads over whole, once: the chat is all
         # that is left of them.
-        blocks = [b for b in (
+        blocks = [] if ui.drawn() else [b for b in (
             work_mine and work["waiting"] and hunk_note_blocks(work["waiting"]),
             work_mine and work["left_waiting"] and hunk_note_blocks(work["left_waiting"], True),
             moved and moved_note_blocks(root, moved),
             view_mine and view["waiting"] and view_note_blocks(root, view["load"], view["waiting"]),
             view_mine and view["closed_waiting"] and view_note_blocks(
                 root, view["load"], view["closed_waiting"], True)) if b]
-        if blocks:
+        if ui.drawn():
+            # Where the mod draws, a card per thread, always the whole exchange: the one
+            # place the person reads it next to the answer.
+            wl = hunk.WORKING_DIFF
+            live = [*(note_card(root, e, wl, str(e["number"]), work["topic"])
+                      for e in (work["waiting"] if work_mine else [])),
+                    *(note_card(root, e, view["load"], f"v{e['number']}", view["topic"])
+                      for e in (view["waiting"] if view_mine else []))]
+            handed = [*(note_card(root, e, wl, str(e["number"]), work["topic"])
+                        for e in (work["left_waiting"] if work_mine else [])),
+                      *(note_card(root, e, e["root"].get("load"), f"v{e['number']}",
+                                  e["root"].get("topic")) for e in moved),
+                      *(note_card(root, e, view["load"], f"v{e['number']}", view["topic"])
+                        for e in (view["closed_waiting"] if view_mine else []))]
+            taken = ([str(e["number"]) for e in hunk.exchanges(work["live"])] if work["sid"] else []) + \
+                ([f"v{e['number']}" for e in hunk.exchanges(view["live"])] if view["sid"] else [])
+            if live or handed:
+                extra = {"review": view_context(state)["review"]} if state else {}
+                print(note_view.cards_view(handed_path(root), live, handed, extra, taken))
+                print(note_view.names_line(note_names(state)))
+        elif blocks:
             print(critical_manifest.with_manifest(note_view.notes_md(blocks)))
             print(note_view.names_line(note_names(state)))
         # Printed first, forgotten second: a copy is the user's only one of the request

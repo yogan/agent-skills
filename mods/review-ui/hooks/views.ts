@@ -4,7 +4,8 @@
 // (skills/*/scripts/paste-gates.json): a command listed there is a view here. Not the other
 // way round: the list also holds commands that print a view only where the mod draws one
 // and nothing to paste without it (a verdict, the explainer question, the own-review
-// matching, a posted comment that no longer holds), which no gate has.
+// matching, a posted comment that no longer holds, an answer to a diff note), which no gate
+// has. A diff note's view is one note card per thread (`noteCardsOf`).
 
 // The subcommands that print a view, by script. `Q` is the quote a script's path may carry
 // (`python3 "$SD/threads.py" present` is as common as the bare form).
@@ -22,6 +23,10 @@ const VIEW_COMMANDS = [
   String.raw`findings\.py${Q}\s+own(?:-analysis)?(?=\s|$)`,
   String.raw`findings\.py${Q}\s+diff\b[^\n]*--show`,
   String.raw`threads\.py${Q}\s+(?:present|todo|quote|reply-view|change-view)\b`,
+  // The person's diff notes, and an answer to one: a note card per thread. Only findings.py's
+  // `reply`: threads.py's is the draft of a reply on GitLab.
+  String.raw`threads\.py${Q}\s+hunk-(?:notes|reply)\b`,
+  String.raw`findings\.py${Q}\s+(?:notes|reply)\b`,
   // A comment posted by hand that no longer holds: the verdict and its corrected version.
   String.raw`(?:findings|threads)\.py${Q}\s+posted\b[^\n]*--differs`,
   String.raw`(?:diff-view|change-preview)\.sh\b`,
@@ -75,10 +80,15 @@ export type Manifest = {
   face?: string
   // review-mr: the person's own comment the view is about, by its discussion id.
   own?: string
+  // A view of diff notes (lib/note_view.py's `cards_md`): each card by the id of its
+  // thread's first note (`key`), the number it is answered by, its header line and topic.
+  notes?: NoteEntry[]
 }
 
+export type NoteEntry = { key: string; ref?: string | null; first: string; topic?: string | null }
+
 // `own`: the person's own comment the view is about (findings.py's `own`), by its discussion id.
-export type View = { text: string; topic?: string; step?: string; draft?: string; face?: string; own?: string }
+export type View = { text: string; topic?: string; step?: string; draft?: string; face?: string; own?: string; notes?: NoteEntry[] }
 
 // A script the command names through a variable it assigns first (`S=$SD/threads.py &&
 // python3 $S quote t1`) is the same script: the variable is read as what it holds.
@@ -149,9 +159,24 @@ const parseManifest = (stdout: string): { body: string; manifest?: Manifest } =>
   return { body: stdout.slice(0, m.index), manifest }
 }
 
-// The manifest a view command's stdout ends with, or undefined.
+// The manifest of the view a view command's stdout holds (`viewOutput`), or undefined.
 export const manifestOf = (stdout: unknown): Manifest | undefined =>
-  typeof stdout === 'string' ? parseManifest(withoutNote(stdout)).manifest : undefined
+  typeof stdout === 'string' ? parseManifest(viewOutput(withoutNote(stdout))).manifest : undefined
+
+// The part of a call's output that is its view: up to the end of the last manifest that
+// makes one. Output after a view is not part of it: the model chains another command behind
+// a view command (`; quote t1 | tail -5`), and that one's manifest, cut or research, would
+// otherwise stand for the view in front of it. Where no manifest makes a view, the output
+// whole, so its last manifest is still read (the review a view of research belongs to).
+const viewOutput = (stdout: string): string => {
+  const all = [...stdout.matchAll(MANIFEST)]
+  for (let i = all.length - 1; i >= 0; i -= 1) {
+    const m = all[i] as RegExpExecArray
+    const cut = stdout.slice(0, (m.index ?? 0) + m[0].length)
+    if (oneView(cut)) return cut
+  }
+  return stdout
+}
 
 // The view a view command's stdout holds, or undefined when there is none to show:
 // nothing printed, or a view of a topic that is not the current one. That one is research
@@ -159,13 +184,16 @@ export const manifestOf = (stdout: unknown): Manifest | undefined =>
 //
 // `first` names the view's opening line. Output ahead of it is not the view: the model
 // chains a formatter or a linter in front of a view command, and `2>&1` folds stderr in.
-export const viewOf = (stdout: unknown): View | undefined => {
-  if (typeof stdout !== 'string') return undefined
+export const viewOf = (stdout: unknown): View | undefined =>
+  typeof stdout === 'string' ? oneView(viewOutput(withoutNote(stdout))) : undefined
+
+// The view of output that ends on its manifest (`viewOutput`).
+const oneView = (stdout: string): View | undefined => {
   // Every view the scripts print ends on its manifest. Output without a whole one is the
   // model reading a view through `sed`, `head` or `grep`: its own research, not a view.
   // So the manifest is what makes a card: whatever replaces the paste gate's must keep an
   // end marker like it, in the same change, or every view falls back to a raw tool row.
-  const { body, manifest } = parseManifest(withoutNote(stdout))
+  const { body, manifest } = parseManifest(stdout)
   if (!manifest) return undefined
   if (manifest?.topic && manifest.focus !== undefined && manifest.topic !== manifest.focus) {
     return undefined
@@ -180,6 +208,8 @@ export const viewOf = (stdout: unknown): View | undefined => {
   }
   text = text.trim()
   if (!text) return undefined
+  // Diff notes have no topic of their own to be research for: the person sees them always.
+  if (manifest.notes?.length) return { text, notes: manifest.notes }
   if (manifest?.own) return { text, own: manifest.own }
   if (!manifest?.topic) return { text }
   return { text, topic: manifest.topic, ...(manifest.step ? { step: manifest.step } : {}), ...(manifest.draft ? { draft: manifest.draft } : {}), ...(manifest.face ? { face: manifest.face } : {}) }
@@ -748,4 +778,81 @@ export const withoutDraft = (text: string): string => {
     end += 1
   }
   return [...lines.slice(0, at), ...lines.slice(end)].join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// A view of diff notes as its cards (lib/note_view.py's `card_md`), one per entry of its
+// manifest, each cut from its header line to the next card's:
+//
+// - `icon`, `ref` (the number it is answered by, where it has one) and `title`, the rest of
+//   the header (where it is, its topic);
+// - `code`: the change it sits on, one hunk, and the noted lines `from`..`to` on `side`;
+// - `parts`: each note of the exchange, by who wrote it (NOTE_NAMES), its text as written.
+export type NoteCode = { path: string; side: 'new' | 'old'; from: number; to: number; hunk: string }
+export type NoteCard = { key: string; ref?: string; topic?: string; header: string; icon: string; title: string; code?: NoteCode; parts: { who: string; md: string }[] }
+// Mirrors lib/note_view.py's YOU and AGENT.
+export const NOTE_NAMES = ['You', 'Agent']
+const NOTE_HEADER = /^(\p{Co})(?: #(\S+))? · (.*)$/u
+const NOTE_CODE = /^(`{3,})diff path=(\S+) mark=(\d+)-(\d+) side=(new|old)[ \t]*$/
+const NOTE_NAME = new RegExp(`^\\*\\*(${NOTE_NAMES.join('|')}):\\*\\*$`)
+export const noteCardsOf = (text: string, notes: readonly NoteEntry[]): NoteCard[] => {
+  const lines = text.split('\n')
+  const starts: number[] = []
+  for (const n of notes) {
+    const at = lines.findIndex((l, i) => i > (starts[starts.length - 1] ?? -1) && l.trim() === n.first)
+    starts.push(at)
+  }
+  return notes.flatMap((n, i) => {
+    const from = starts[i] as number
+    if (from < 0) return []
+    const to = starts.slice(i + 1).find(x => x >= 0) ?? lines.length
+    const chunk = lines.slice(from, to)
+    const header = (chunk[0] as string).trim()
+    const h = NOTE_HEADER.exec(header)
+    const card: NoteCard = {
+      key: n.key, header, icon: h?.[1] ?? '', title: h ? (h[3] as string) : header, parts: [],
+      ...(h?.[2] ? { ref: h[2] } : {}), ...(n.topic ? { topic: n.topic } : {}),
+    }
+    let part: { who: string; md: string[] } | undefined
+    const done = () => {
+      if (part) card.parts.push({ who: part.who, md: part.md.join('\n').trim() })
+    }
+    for (let j = 1; j < chunk.length; j += 1) {
+      const line = chunk[j] as string
+      const fence = !part ? NOTE_CODE.exec(line) : null
+      const close = fence ? chunk.findIndex((l, k) => k > j && l.trim() === fence[1]) : -1
+      if (fence && close > 0) {
+        card.code = {
+          path: fence[2] as string, side: fence[5] as 'new' | 'old', from: Number(fence[3]), to: Number(fence[4]),
+          hunk: drawableDiff(chunk.slice(j + 1, close).join('\n')),
+        }
+        j = close
+        continue
+      }
+      const name = NOTE_NAME.exec(line.trim())
+      if (name) {
+        done()
+        part = { who: name[1] as string, md: [] }
+        continue
+      }
+      part?.md.push(line)
+    }
+    done()
+    return [card]
+  })
+}
+
+// Which of a hunk's lines (those after its `@@` line) are the noted ones `from`..`to`, on
+// the note's `side`: a line the other side alone has is never one.
+export const markedRows = (hunk: string, side: 'new' | 'old', from: number, to: number): boolean[] => {
+  const rows = hunk.split('\n')
+  const m = HUNK_HEAD.exec(rows[0] ?? '')
+  if (!m) return []
+  let at = Number(side === 'new' ? m[3] : m[1])
+  return rows.slice(1).map(row => {
+    const isOther = row.startsWith(side === 'new' ? '-' : '+') || row.startsWith('\\')
+    if (isOther) return false
+    const hit = at >= from && at <= to
+    at += 1
+    return hit
+  })
 }

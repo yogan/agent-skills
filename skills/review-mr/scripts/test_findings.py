@@ -5565,6 +5565,83 @@ class TestReadingNotes(ViewerCase):
         self.assertIn("`notes` numbers them", err)
 
 
+
+def manifest_of(out):
+    """The paste-gate manifest a view ends on, as a dict."""
+    return json.loads(out.split("<!-- paste-gate:critical\n", 1)[1].split("\n-->", 1)[0])
+
+
+class TestNoteCards(ViewerCase):
+    """Where the mod draws, `notes` prints a note card per thread, always the whole exchange,
+    named in the manifest by its first note's id; a thread handed over from a closed window
+    is kept so its answer can still go into its card."""
+
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1", "AGENT_SKILLS_PASTE_GATE": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        F.critical_manifest.reset()
+        self.addCleanup(F.critical_manifest.reset)
+
+    THREAD = [FakeViewer.note("user:1", "user", "why a list here?"),
+              FakeViewer.note("mcp:1", "agent", "order matters", parent="user:1"),
+              FakeViewer.note("user:2", "user", "so should we remove it?", parent="mcp:1")]
+
+    def test_an_open_window_s_thread_is_a_card_with_every_part_answered_by_its_number(self):
+        w = FakeViewer(list(self.THREAD), shows=self.shows(load=["diff", "aaa..bbb"]))
+        with w.patches(), patch.object(F.note_view, "note_hunk", return_value=["@@ -4 +4 @@", "+x"]) as nh:
+            out, _, code = self.run_cli("notes", "t2")
+        self.assertIsNone(code)
+        self.assertEqual(shown(out), [
+            f"{F.note_view.ICON} #1 · `src/basket.py:4` · t2", "",
+            "```diff path=src/basket.py mark=4-4 side=new", "@@ -4 +4 @@", "+x", "```", "",
+            "**You:**", "why a list here?", "", "**Agent:**", "order matters", "",
+            "**You:**", "so should we remove it?"])
+        self.assertEqual(nh.call_args.args[1:3], ("aaa", "bbb"))
+        m = manifest_of(out)
+        self.assertEqual([(n["key"], n["ref"], n["topic"]) for n in m["notes"]], [("user:1", "1", "t2")])
+        self.assertEqual(m["review"]["skill"], "review-mr")
+        self.assertNotIn("topic", m)
+
+    def test_a_closed_window_s_thread_is_kept_with_its_number_till_a_window_opens_anew(self):
+        with patch.object(F.hunk, "owner_id", lambda: "me"):
+            F.hunk.mark_open(F.viewer_record_dir(), "mr1")
+            with patch.object(F, "viewer_window", lambda: None), \
+                    patch.object(F.hunk, "installed", lambda: True), \
+                    patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: (["/k/7.json"], list(self.THREAD))), \
+                    patch.object(F.hunk, "forget_viewer_files", lambda paths: None):
+                out, _, _ = self.run_cli("notes")
+            self.assertIn(f"{F.note_view.ICON} #1 · `src/basket.py:4`", out)
+            kept = F.note_view.handed(F.handed_path(1), "1")
+            self.assertEqual([n["id"] for n in kept["notes"]], ["user:1", "mcp:1", "user:2"])
+            w = FakeViewer(shows=self.shows())
+            with w.patches():
+                F.mark_shown("s1", 1, "t2", ["diff", "aaa..bbb"], "text")      # a window anew
+            self.assertIsNone(F.note_view.handed(F.handed_path(1), "1"))
+
+    def test_a_kept_thread_takes_a_number_the_open_window_does_not_hold(self):
+        F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",
+                                                                    line=9, side="old"), "topic": "t2"}])
+        w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")], shows=self.shows())
+        with w.patches():
+            out, _, _ = self.run_cli("notes")
+        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:1", "1"), ("user:0", "2")])
+        self.assertEqual(F.note_view.handed(F.handed_path(1), "2")["key"], "user:0")
+
+    def test_without_the_mod_the_blocks_are_as_before_and_nothing_is_kept(self):
+        os.environ["REVIEW_UI_DRAWN"] = "0"
+        with patch.object(F.hunk, "owner_id", lambda: "me"):
+            F.hunk.mark_open(F.viewer_record_dir(), "mr1")
+            with patch.object(F, "viewer_window", lambda: None), \
+                    patch.object(F.hunk, "installed", lambda: True), \
+                    patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: (["/k/7.json"], list(self.THREAD))), \
+                    patch.object(F.hunk, "forget_viewer_files", lambda paths: None):
+                out, _, _ = self.run_cli("notes", "t2")
+            self.assertIn("> why a list here?", out)
+            self.assertNotIn("notes", manifest_of(out))
+            self.assertFalse(os.path.exists(F.handed_path(1)))
+
 class TestAckClearsTheViewer(ViewerCase):
     def notes(self):
         n = FakeViewer.note

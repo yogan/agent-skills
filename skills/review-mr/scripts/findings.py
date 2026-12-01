@@ -3826,7 +3826,9 @@ def keep_viewer_notes(ctx, iid, topic, notes, load=None):
 
 def mark_shown(sid, iid, tid, args, text):
     """Record on the window that it now shows `args` for topic `tid`, holding the diff
-    `text`."""
+    `text`. Its numbers start over: the threads kept from a closed window (`handed_path`)
+    go."""
+    note_view.clear_handed(handed_path(iid))
     hunk.mark_open(viewer_record_dir(), f"mr{iid}")
     # What it shows, beside the window's own mark: once the user closed it, its notes are
     # still shown on the code they were written on.
@@ -3875,13 +3877,37 @@ def last_shown(iid):
         return {}
 
 
-def viewer_notes(ctx, iid, tid=None, current=None, names=()):
+def handed_path(iid):
+    """Where the threads handed over from a closed Hunk window wait for their answer, while
+    the mod draws (`note_view.hand_over`); None where the session cannot be told."""
+    return hunk.session_file(os.path.join(viewer_record_dir(), "handed"), f"mr{iid}")
+
+
+def note_card(ctx, iid, e, load, ref, topic):
+    """`card_md`'s card of the thread `e` (`hunk.exchanges`), written with the window holding
+    `load` (a commit range of the review's worktree): the `key`, `ref`, `topic` and `hunk`
+    the store and the manifest take (`note_view.cards_view`)."""
+    head = e["root"]
+    wt = get_worktree(ctx["slug"], iid)
+    source = shown_source(ctx, iid, load, head["side"], head["file"])
+    lines = note_view.note_hunk(wt if wt and os.path.isdir(wt) else None,
+                                *(note_view.range_of(load) or (None, None)), head["side"],
+                                head["file"], head["line"], head.get("end"), source)
+    return {"key": head["id"], "ref": ref, "topic": topic or None, "notes": e["notes"],
+            "hunk": lines}
+
+
+def viewer_notes(ctx, iid, tid=None, current=None, names=(), extra=None):
     """The user's notes on topic `tid` waiting for the agent, as blocks (every topic's where
     `tid` is None): those in the window, numbered for `reply` and answered there, then those
     kept from diffs it has moved on from and those a window closed since left, whole, to
     answer in the chat. Printed before the kept copy is forgotten; a note in the window
     stays there, and waits again once the user answers back. Another topic's notes stay
-    where they are, for its own card."""
+    where they are, for its own card.
+
+    Where the mod draws, each thread is a note card instead, always the whole exchange,
+    `extra` naming the review in its manifest; one handed over from a closed window is kept
+    so its answer can still go into its card (`note_view.cards_view`)."""
     kept_path = kept_notes_path(ctx, iid, make=False)
     if os.path.exists(kept_path):
         hold(kept_path)
@@ -3911,11 +3937,23 @@ def viewer_notes(ctx, iid, tid=None, current=None, names=()):
                for e in kept]
     closed_mine = mine(u["closed_topic"])
     last = last_shown(iid)
-    blocks += [block(e, last.get("load"),
-                     tref(u["closed_topic"]) if u["closed_topic"] else "", True)
-               for e in (hunk.waiting(u["closed"]) if closed_mine else [])]
-    print(critical_manifest.with_manifest(note_view.notes_md(blocks)) if blocks
-          else "no notes of yours in the Hunk window wait for an answer")
+    closed = hunk.waiting(u["closed"]) if closed_mine else []
+    if ui.drawn():
+        live = [note_card(ctx, iid, e, shows.get("load"), str(e["number"]), u["topic"])
+                for e in (u["waiting"] if in_window else [])]
+        handed = [*(note_card(ctx, iid, e, e["root"].get("load"), str(e["number"]),
+                              e["root"].get("topic")) for e in kept),
+                  *(note_card(ctx, iid, e, last.get("load"), str(e["number"]), u["closed_topic"])
+                    for e in closed)]
+        taken = [str(e["number"]) for e in hunk.exchanges(u["live"])] if sid else []
+        blocks = [note_view.cards_view(handed_path(iid), live, handed, extra, taken)] \
+            if live or handed else []
+    else:
+        blocks += [block(e, last.get("load"),
+                         tref(u["closed_topic"]) if u["closed_topic"] else "", True)
+                   for e in closed]
+        blocks = [critical_manifest.with_manifest(note_view.notes_md(blocks))] if blocks else []
+    print(blocks[0] if blocks else "no notes of yours in the Hunk window wait for an answer")
     if blocks and names:
         print(note_view.names_line(names))
     if kept:
@@ -5421,7 +5459,7 @@ def main():
         return
     if cmd == "notes":
         viewer_notes(ctx, iid, args.topic or current_topic(state), current_topic(state),
-                     note_names(state))
+                     note_names(state), {"review": view_context(state)["review"]})
         return
     if cmd == "reply":
         print(reply_note(args.number, args.text, args.replace))

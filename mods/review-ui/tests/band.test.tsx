@@ -5374,3 +5374,143 @@ test("back days later with the MR merged meanwhile: the scripts run from the ses
   await tick()
   expect(w.ran.filter(r => r.argv[2] === 'refresh').length).toBe(1)
 })
+
+// The person's diff notes, as lib/note_view.py's `cards_md` prints them under the mod: a card
+// per thread, each `[ref, line, parts]` on src/a.ts, its parts `[who, text]` in order.
+const NOTE_ICON = '\u{F11D7}'
+const NOTE_BORDER = '#bb9af7'
+type NoteSpec = { key: string; ref: string; line: number; parts: [string, string][] }
+const noteHead = (n: NoteSpec) => `${NOTE_ICON} #${n.ref} · \`src/a.ts:${n.line}\` · t1`
+const noteOut = (cards: NoteSpec[], lead = '') => {
+  const text = cards.map(n => [
+    noteHead(n), '', `\`\`\`diff path=src/a.ts mark=${n.line}-${n.line} side=new`,
+    `@@ -${n.line - 1},3 +${n.line - 1},3 @@`, ` before${n.line}`, `-old${n.line}`, `+new${n.line}`, ` after${n.line}`, '```',
+    ...n.parts.flatMap(([who, md]) => ['', `**${who}:**`, md]),
+  ].join('\n')).join('\n\n')
+  const notes = cards.map(n => ({ key: n.key, ref: n.ref, first: noteHead(n), topic: 't1' }))
+  return `${lead}${text}\n\n<!-- paste-gate:critical\n${JSON.stringify({ first: notes[0]?.first, critical: [], review: REVIEW, notes })}\n-->\nName people only as here: you (the reviewer).`
+}
+const ASKED: NoteSpec = { key: 'n1', ref: '1', line: 3, parts: [['You', 'why upper case?']] }
+const OTHER: NoteSpec = { key: 'n5', ref: '2', line: 9, parts: [['You', 'and this one?']] }
+const ANSWERED: NoteSpec = { ...ASKED, parts: [['You', 'why upper case?'], ['Agent', 'It is a constant.']] }
+const noteRow = (id: string, stdout: string, command = 'python3 $SD/findings.py notes t1 --iid 42') => ({
+  plugin: 'review-ui', component: 'ToolUse', surface: 'terminal',
+  props: { tool_use_id: id, tool: 'Bash', input: { command }, output: { stdout, stderr: '', interrupted: false }, isRunning: false, isErrored: false },
+}) as never
+const readNotes = async ($: Engine, w: World, id: string, stdout: string, command = 'python3 $SD/findings.py notes t1 --iid 42') => {
+  w.tool.stdout = stdout
+  return $.tool.call({ tool: 'Bash', command, tool_use_id: id } as never) as Promise<{ result?: { stdout?: string } }>
+}
+// Each note card's frame in a drawn row, by the text of its first line.
+const noteBoxes = async (ui: { findAll: (q: Q) => Promise<Found[]> }) =>
+  (await ui.findAll({ type: 'Box' })).filter(b => b.props.borderColor === NOTE_BORDER)
+const noteTexts = async (ui: { findAll: (q: Q) => Promise<Found[]> }) =>
+  [...(await ui.findAll({ type: 'Text' })).map(t => String(t.text ?? '')), ...(await ui.findAll({ type: 'Markdown' })).map(m => String(m.props.text))].join('\n')
+
+test('two threads in one read of the notes are two note cards, each headed by its number, place and topic', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
+  await openReview($, w, view('t1'))
+  const out = noteOut([ASKED, OTHER])
+  const ran = await readNotes($, w, 'tu-notes', out)
+  // The model reads that the person has it as a card, which stands the paste gate down.
+  expect(ran.result?.stdout).toContain('[review-ui] Shown to the user as a card.')
+  const ui = await $.ui.mount(noteRow('tu-notes', out))
+  expect(await noteBoxes(ui)).toHaveLength(2)
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => String(t.text ?? ''))
+  expect(texts).toContain(`${NOTE_ICON} #1 · `)
+  expect(texts).toContain(`${NOTE_ICON} #2 · `)
+  expect(texts).toContain('src/a.ts:3')
+  expect((await ui.findAll({ type: 'Text' })).find(t => t.text === 't1')?.props.color).toBe('cyan')
+  // No buttons on a note card: the topic's card keeps them.
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
+  const card = await $.ui.mount(cardRow('tu-open', view('t1')))
+  expect((await labels(card)).length).toBeGreaterThan(0)
+  await card.unmount()
+})
+
+test('a lone note has no name line; once two have spoken each part has one, a rule between them', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
+  await openReview($, w, view('t1'))
+  const lone = noteOut([ASKED])
+  await readNotes($, w, 'tu-lone', lone)
+  const one = await $.ui.mount(noteRow('tu-lone', lone))
+  const oneTexts = (await one.findAll({ type: 'Text' })).map(t => String(t.text ?? ''))
+  expect(oneTexts.some(t => / You$/.test(t) || t === 'You')).toBe(false)
+  expect(oneTexts.some(t => t.startsWith('──'))).toBe(false)
+  expect(await noteTexts(one)).toContain('why upper case?')
+  await one.unmount()
+  const both = noteOut([ANSWERED])
+  await readNotes($, w, 'tu-both', both, "python3 $SD/findings.py reply 1 'It is a constant.' --iid 42")
+  // The rule as wide as the card's inside: a wider one ends in an ellipsis at the frame.
+  const two = await $.ui.mount({ ...(noteRow('tu-both', both) as object), viewport: { columns: 90, rows: 40 } } as never)
+  const found = await two.findAll({ type: 'Text' })
+  expect(found.find(t => String(t.text ?? '').startsWith('──'))?.text).toBe('─'.repeat(86))
+  // Each name with its icon: the person's in their magenta, the agent's robot in orange.
+  expect(found.find(t => t.text === '\u{f0013} You')?.props.color).toBe('magenta')
+  expect(found.find(t => t.text === '\u{f167a} Agent')?.props).toMatchObject({ bold: true, color: '#ff9e64' })
+  expect(found.filter(t => String(t.text ?? '').startsWith('──') && t.props.color === 'inactive')).toHaveLength(1)
+  expect(await noteTexts(two)).toContain('It is a constant.')
+  await two.unmount()
+})
+
+test("the noted lines are marked at the code's left edge, in the sidebar's orange; no other mark and no gutter", async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
+  await openReview($, w, view('t1'))
+  const out = noteOut([ASKED])
+  await readNotes($, w, 'tu-notes', out)
+  const ui = await $.ui.mount(noteRow('tu-notes', out))
+  const code = await ui.findAll({ type: 'Code' })
+  expect(code.map(c => c.props.source)).toEqual(['@@ -2,3 +2,3 @@\n before3\n-old3\n+new3\n after3'])
+  // A mark per row of the hunk, on the added line 3 alone: never on the line it replaced.
+  const marks = (await ui.findAll({ type: 'Text' })).filter(t => t.text === '▌' || t.text === ' ')
+  expect(marks.map(t => (t.text === '▌' ? t.props.color : null))).toEqual([null, null, '#e0af68', null])
+  expect(JSON.stringify(await ui.drawn())).not.toMatch(/►| \| /)
+  await ui.unmount()
+})
+
+test("a thread's newer card folds its older one to the header line; the other thread's card stays whole", async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
+  await openReview($, w, view('t1'))
+  const first = noteOut([ASKED, OTHER])
+  await readNotes($, w, 'tu-notes', first)
+  const answer = noteOut([ANSWERED], 'answered #1 under the note on src/a.ts:3\n')
+  await readNotes($, w, 'tu-reply', answer, "python3 $SD/findings.py reply 1 'It is a constant.' --iid 42")
+  const old = await $.ui.mount(noteRow('tu-notes', first))
+  const boxes = await noteBoxes(old)
+  expect(boxes).toHaveLength(2)
+  const texts = await noteTexts(old)
+  // #1 is its header alone, dim; #2 has nothing newer and keeps all of it.
+  expect((await old.findAll({ type: 'Text' })).find(t => t.text === `${NOTE_ICON} #1 · src/a.ts:3 · t1`)?.props.color).toBe('inactive')
+  expect(texts).not.toContain('why upper case?')
+  expect(texts).toContain('and this one?')
+  await old.unmount()
+  const now = await $.ui.mount(noteRow('tu-reply', answer))
+  expect(await noteTexts(now)).toContain('why upper case?')
+  expect(await noteTexts(now)).toContain('It is a constant.')
+  expect(await noteTexts(now)).not.toContain('answered #1')
+  await now.unmount()
+  // The topic's card still holds the step's buttons.
+  const card = await $.ui.mount(cardRow('tu-open', view('t1')))
+  expect((await labels(card)).length).toBeGreaterThan(0)
+  await card.unmount()
+})
+
+test('back after a restart, an older note card of a thread folds to its header as it did', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
+  heldClock(on)
+  const head = '\u{f0182} **t1** **summary of t1** · `src/cache.ts:17`'
+  const card = `${head}\n\nsome view\n\n<!-- paste-gate:critical\n` + JSON.stringify({ first: head, critical: [], topic: 't1', focus: 't1', review: REVIEW }) + '\n-->'
+  const first = noteOut([ASKED, OTHER])
+  const answer = noteOut([ANSWERED])
+  resumed(on, w, REVIEW, [{ id: 'tu-card', out: card }, { id: 'tu-notes', out: first }, { id: 'tu-reply', out: answer }])
+  await startSession($)
+  const old = await $.ui.mount(noteRow('tu-notes', first))
+  expect(await noteTexts(old)).not.toContain('why upper case?')
+  expect(await noteTexts(old)).toContain('and this one?')
+  await old.unmount()
+  // The topic's card, not a note card, hosts the step's buttons again.
+  const topicCard = await $.ui.mount(cardRow('tu-card', card))
+  expect((await labels(topicCard)).filter(l => /\w/.test(String(l)))).toEqual(['Keep waiting', 'Follow up', 'Resolve', 'Next'])
+  await topicCard.unmount()
+})

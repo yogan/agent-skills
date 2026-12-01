@@ -4,7 +4,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { boxRowsOf, inboxMark, oneLineNote, plainTitle, reflow, rowOf, sectionsOf, urlLabel, whenOf, personColor, PEOPLE_COLORS } from '../hooks/panel.ts'
 import { withEmoji } from '../hooks/views.ts'
-import { blocksOf, drawableDiff, inlineOf, inPresses, isPostCommand, isViewCommand, namesPresses, NOTE, partsOf, sizeRunsOf, withOutcome, withoutDraft } from '../hooks/views.ts'
+import { blocksOf, drawableDiff, inlineOf, inPresses, isPostCommand, isViewCommand, markedRows, namesPresses, manifestOf, NOTE, noteCardsOf, partsOf, sizeRunsOf, viewOf, withOutcome, withoutDraft } from '../hooks/views.ts'
 
 test('only a command that runs one of the scripts\' writes is the person\'s press; one that names it is not', () => {
   for (const ran of [
@@ -218,6 +218,23 @@ test('a running, failed or empty call is not drawn', async ($, on) => {
     expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
     await ui.unmount()
   }
+})
+
+test("a view's call still running is its row without the output it streams; any other call runs as it is", async ($, on) => {
+  const running: boolean[] = []
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolUse') running.push((e.props as { isRunning: boolean }).isRunning)
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine row</Text>
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  await reviewing($)
+  for (const command of ['python3 $SD/threads.py hunk-notes t1', 'git status']) {
+    const ui = await $.ui.mount({ ...row(command, '', { isRunning: true, output: undefined }), surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: 'engine row' })).toBeDefined()
+    await ui.unmount()
+  }
+  expect(running).toEqual([false, true])
 })
 
 test('a view of a topic that is not the current one is research, not a card', async ($, on) => {
@@ -897,4 +914,70 @@ test('a comment folded to one line keeps what fits of a code span it is cut in',
   const body = 'We have real cases in `tests/assets/edge_cases_of_all_kinds`. Add two more.'
   expect(oneLineNote(body, 30)).toEqual({ text: 'We have real cases in `tests/…`', isCut: true })
   expect(oneLineNote(body, 12)).toEqual({ text: 'We have rea…', isCut: true })
+})
+
+test("the person's diff notes and an answer to one are views; rework-mr's draft of a GitLab reply is not one", () => {
+  for (const ran of [
+    'python3 $SD/threads.py hunk-notes',
+    'python3 "$SD/threads.py" hunk-notes t2',
+    "python3 $SD/threads.py hunk-reply 1 'because'",
+    'python3 $SD/threads.py hunk-reply v2 - --replace <<< x',
+    'python3 $SD/findings.py notes t1 --iid 4',
+    "python3 $SD/findings.py --iid 4 reply 2 'because'",
+  ]) expect(isViewCommand(ran)).toBe(true)
+  expect(isViewCommand("python3 $SD/threads.py reply t1 'Fixed'")).toBe(false)
+  expect(isViewCommand('python3 $SD/threads.py hunk-window')).toBe(false)
+})
+
+// A note view as lib/note_view.py's `cards_md` prints it: two threads, the second answered.
+const NOTE_ICON = '\u{F11D7}'
+const noteView = (): { text: string; notes: { key: string; ref: string; first: string; topic: string }[] } => {
+  const one = `${NOTE_ICON} #1 · \`src/a.ts:3\` · t1`
+  const two = `${NOTE_ICON} #2 · \`src/a.ts:9\` (removed line) · t1`
+  const text = [
+    one, '', '```diff path=src/a.ts mark=3-3 side=new', '@@ -2,3 +2,3 @@', ' two', '-three', '+THREE', ' four', '```', '',
+    '**You:**', 'why upper case?',
+    '', two, '', '```diff path=src/a.ts mark=9-9 side=old', '@@ -8,3 +8,2 @@', ' eight', '-nine', ' ten', '```', '',
+    '**You:**', 'gone?', '', '**Agent:**', 'Yes, it was dead code.', '', 'Nothing calls it.',
+  ].join('\n')
+  return { text, notes: [{ key: 'n1', ref: '1', first: one, topic: 't1' }, { key: 'n7', ref: '2', first: two, topic: 't1' }] }
+}
+
+test('a note view is a card per thread: its header, the hunk and the noted lines, and each part by its speaker', () => {
+  const { text, notes } = noteView()
+  const cards = noteCardsOf(text, notes)
+  expect(cards.map(c => [c.key, c.ref, c.title])).toEqual([['n1', '1', '`src/a.ts:3` · t1'], ['n7', '2', '`src/a.ts:9` (removed line) · t1']])
+  expect(cards[0]?.code).toEqual({ path: 'src/a.ts', side: 'new', from: 3, to: 3, hunk: '@@ -2,3 +2,3 @@\n two\n-three\n+THREE\n four' })
+  expect(cards[0]?.parts).toEqual([{ who: 'You', md: 'why upper case?' }])
+  expect(cards[1]?.parts).toEqual([{ who: 'You', md: 'gone?' }, { who: 'Agent', md: 'Yes, it was dead code.\n\nNothing calls it.' }])
+  expect(cards[1]?.code?.side).toBe('old')
+})
+
+test('a note view is shown whatever topic is current, and its cards are named by the manifest', () => {
+  const { text, notes } = noteView()
+  const out = `answered #2 under the note\n${text}\n\n<!-- paste-gate:critical\n${JSON.stringify({ first: notes[0]?.first, critical: [], notes })}\n-->\nName people only as here: you.`
+  const view = viewOf(out)
+  expect(view?.notes?.map(n => n.key)).toEqual(['n1', 'n7'])
+  expect(view?.text.startsWith(notes[0]?.first as string)).toBe(true)
+  expect(view?.text).not.toContain('answered #2')
+})
+
+test('a note view stays the view when a command chained after it prints a view cut short', () => {
+  const { text, notes } = noteView()
+  const reply = `answered #1 under the note\n${text}\n\n<!-- paste-gate:critical\n${JSON.stringify({ first: notes[0]?.first, critical: [], review: { skill: 'rework-mr', iid: 3 }, notes })}\n-->\nName people only as here: you.`
+  // \`; quote t1 | tail -5\`: the topic's view, its first line cut away, its manifest whole.
+  const cut = `Draft line.\n\n<!-- paste-gate:critical\n${JSON.stringify({ first: '\u{f0182} **t1** **Cap the retries**', critical: [], review: { skill: 'rework-mr', iid: 4 }, topic: 't1' })}\n-->`
+  const view = viewOf(`${reply}\n${cut}\n`)
+  expect(view?.notes?.map(n => n.key)).toEqual(['n1', 'n7'])
+  expect(view?.text).not.toContain('Draft line.')
+  expect(manifestOf(`${reply}\n${cut}\n`)?.review?.iid).toBe(3)
+  // A view chained after another is still the one shown, as before.
+  expect(viewOf(`${cut}\n${reply}\n`)?.notes?.map(n => n.key)).toEqual(['n1', 'n7'])
+})
+
+test('the marked rows are the noted lines on their side only', () => {
+  const hunk = '@@ -8,4 +8,4 @@\n eight\n-nine\n+NINE\n ten\n eleven'
+  expect(markedRows(hunk, 'new', 9, 10)).toEqual([false, false, true, true, false])
+  expect(markedRows(hunk, 'old', 9, 9)).toEqual([false, true, false, false, false])
+  expect(markedRows('no hunk', 'new', 1, 1)).toEqual([])
 })

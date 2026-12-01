@@ -260,6 +260,19 @@ def cards_md(cards, extra=None):
                                            extra={**(extra or {}), "notes": notes})
 
 
+def cards_view(store, live, handed, extra=None, taken=()):
+    """The view a skill's notes command prints where the mod draws: a note card per thread
+    (`card_md`), each a dict of `key`, `ref`, `topic`, `notes` and `hunk`. Those of a window
+    still open (`live`) are answered there by number; those `handed` over whole from one
+    closed since are kept at `store` (`hand_over`), so an answer still goes into their card,
+    by a number no open window holds (`taken`)."""
+    if handed and store:
+        handed = hand_over(store, handed, taken)
+    cards = [{**c, "md": card_md(hunk.exchanges(c["notes"])[0], c["hunk"], c["ref"], c["topic"])}
+             for c in [*live, *handed]]
+    return cards_md(cards, extra)
+
+
 # The threads handed over from a Hunk window the person closed, kept where the mod draws so
 # an answer can go into the thread's card when no window can take it. One file per skill
 # session (`hunk.session_file`), cleared whenever the skill opens a window anew: a window's

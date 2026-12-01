@@ -5375,5 +5375,77 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
         self.assertIsNone(self.refused("t1"))                   # no longer current
 
 
+
+def manifest_of(out):
+    """The paste-gate manifest a view ends on, as a dict."""
+    return json.loads(out.split("<!-- paste-gate:critical\n", 1)[1].split("\n-->", 1)[0])
+
+
+class TestNoteCards(unittest.TestCase):
+    """Where the mod draws, `hunk-notes` prints a note card per thread, always the whole
+    exchange, named in the manifest by its first note's id; a thread handed over from a
+    closed window is kept so its answer can still go into its card. The windows are
+    `TestNotesHoldTheirTopic`'s."""
+
+    notes, reply = TestNotesHoldTheirTopic.notes, TestNotesHoldTheirTopic.reply
+
+    def setUp(self):
+        TestNotesHoldTheirTopic.setUp(self)
+        T.critical_manifest.reset()
+        self.addCleanup(T.critical_manifest.reset)
+        mock.patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1", "AGENT_SKILLS_PASTE_GATE": "1"}).start()
+        mock.patch.object(T, "view_context", return_value={"review": {"iid": 3}}).start()
+
+    def test_an_open_window_s_threads_are_cards_answered_by_their_number(self):
+        hunk = mock.patch.object(T.note_view, "note_hunk", return_value=["@@ -3 +3 @@", "+x"]).start()
+        out = self.notes("t1")
+        self.assertIn(f"{T.note_view.ICON} #1 · `a.py:3` · t1\n\n```diff path=a.py mark=3-3 side=new\n"
+                      "@@ -3 +3 @@\n+x\n```\n\n**You:**\nis this the fix?", out)
+        self.assertNotIn("> is this the fix?", out)
+        self.assertEqual(hunk.call_args.args[:3], ("/repo", "HEAD", None))   # the working diff
+        m = manifest_of(out)
+        self.assertEqual(m["notes"], [{"key": "w:1", "ref": "1", "topic": "t1",
+                                       "first": f"{T.note_view.ICON} #1 · `a.py:3` · t1"}])
+        self.assertEqual(m["review"], {"iid": 3})
+        self.assertNotIn("topic", m)
+        out = self.notes("t2")
+        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]],
+                         [("v:1", "v1"), ("v:2", "v2")])
+        self.assertEqual(hunk.call_args.args[:3], ("/repo", "aaa", "bbb"))  # the pushed fix
+
+    def test_an_answered_thread_the_person_wrote_back_in_shows_every_part(self):
+        self.reply("1", "yes, the cap")
+        self.windows["w1"].append(hnote("w:2", "raise it then", parent="a:1"))
+        out = self.notes("t1").split("<!-- paste-gate")[0]
+        self.assertIn("**You:**\nis this the fix?\n\n**Agent:**\nyes, the cap\n\n**You:**\nraise it then", out)
+
+    def test_a_closed_window_s_threads_are_kept_with_their_number_till_a_window_opens_anew(self):
+        thread = [hnote("w:1", "is this the fix?"),
+                  hnote("a:1", "yes, and the cap", source="agent", parent="w:1"),
+                  hnote("w:2", "raise the cap then", parent="a:1")]
+        T.hunk.find_session.return_value = None
+        mock.patch.object(T.hunk, "forget_viewer_files").start()
+        T.hunk.closed_viewer_threads.side_effect = lambda repo, tag: (
+            (["/k/1.json"], thread) if tag == "me" else ([], []))
+        out = self.notes("t1")
+        self.assertIn(f"{T.note_view.ICON} #1 · `a.py:3` · t1", out)
+        self.assertIn("**Agent:**\nyes, and the cap", out)
+        kept = T.note_view.handed(T.handed_path("/repo"), "1")
+        self.assertEqual(([n["id"] for n in kept["notes"]], kept["topic"]), (["w:1", "a:1", "w:2"], "t1"))
+        T.remember_work("/repo", "t1")                         # a window opened anew
+        self.assertIsNone(T.note_view.handed(T.handed_path("/repo"), "1"))
+
+    def test_without_the_mod_nothing_is_kept_and_the_blocks_are_as_before(self):
+        os.environ["REVIEW_UI_DRAWN"] = "0"
+        T.hunk.find_session.return_value = None
+        mock.patch.object(T.hunk, "forget_viewer_files").start()
+        T.hunk.closed_viewer_threads.side_effect = lambda repo, tag: (
+            (["/k/1.json"], [hnote("w:1", "is this the fix?")]) if tag == "me" else ([], []))
+        out = self.notes("t1")
+        self.assertIn(f"{T.note_view.ICON} `a.py:3`\n\n> is this the fix?", out)
+        self.assertNotIn("notes", manifest_of(out))
+        self.assertFalse(os.path.exists(T.handed_path("/repo")))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

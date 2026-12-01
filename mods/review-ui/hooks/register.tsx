@@ -10,7 +10,7 @@ import {
   boxRowsOf, fitTitle, plainTitle, INBOX_ICON, MR_COLOR, INBOX_WORD, inboxMark, kindOf, kindSlot, legendFor, oneLineNote, reflow, sectionsOf, STATE_ICON, stateIconOf,
   whenOf, personColor, YOU, YOU_COLOR, type BoxRow, type Row,
 } from './panel.ts'
-import { blocksOf, drawableDiff, type DiffSize, type SizeRun, inPresses, inlineOf, namesPresses, withEmoji, withOutcome, withoutDraft, isPostCommand, isViewCommand, partsOf, sizeOf, sizeRunsOf, withoutPasted, withSuggestions, manifestOf, titleOf, viewOf, withNote, withoutExcerpt, withoutExcerptLabel, withoutThread } from './views.ts'
+import { blocksOf, drawableDiff, type DiffSize, type SizeRun, inPresses, inlineOf, markedRows, namesPresses, noteCardsOf, type NoteEntry, type View, withEmoji, withOutcome, withoutDraft, isPostCommand, isViewCommand, partsOf, sizeOf, sizeRunsOf, withoutPasted, withSuggestions, manifestOf, titleOf, viewOf, withNote, withoutExcerpt, withoutExcerptLabel, withoutThread } from './views.ts'
 import {
   askedFor, barPaint, cellsOf, changeKinds, clampOffset, codeArgsOf, codeWindow, currentOwn, firstOffset, NO_OWN, phaseOf, pressOf, pushOf, revealedAt, stepOwn,
   type BarLook, type BarSpec, type CodeView,
@@ -691,6 +691,8 @@ const openSidebar = async ($: EngineInterface, s: ReviewSession, focus: boolean)
 const shownCard = async ($: EngineInterface, id: string, stdout: string) => {
   const view = viewOf(stdout)
   if (!view) return
+  // Diff notes are not the step's: the topic's card keeps its buttons.
+  if (view.notes) return noteCard($, id, undefined, view.text, view.notes)
   await update($, hostCard, () => ({ id, topic: view.topic ?? null, step: view.step ?? null, face: view.face ?? null, own: view.own ?? null }))
   await followOwn($, view.own)
   await noteCard($, id, view.topic, view.text)
@@ -708,11 +710,18 @@ const followOwn = async ($: EngineInterface, own: string | undefined) => {
 // topic's title on it takes over: a view that is not the topic's card (a diff on its own)
 // leaves the card before it whole. `text`: the view's, or null for a card that waits for
 // the judgment (`drawPending`), which is drawn with its title.
-const noteCard = async ($: EngineInterface, id: string, topic: string | undefined, text: string | null) => {
+//
+// A view of diff notes holds a card per thread, and each folds by the same rule, keyed by the
+// thread (`note:<id of its first note>`, apart from every topic's id): an answer drawn as the
+// thread's card anew leaves the older copy its header line alone (`drawNoteCards`).
+const noteCard = async ($: EngineInterface, id: string, topic: string | undefined, text: string | null, notes: readonly NoteEntry[] = []) => {
   const isCard = !!topic && (text === null || !!titleOf(splitLead(text)[1]))
   await update($, cards, c => ({
     n: c.n + 1, at: { ...c.at, [id]: c.n + 1 },
-    retold: isCard && topic ? { ...c.retold, [topic]: id } : c.retold,
+    retold: {
+      ...(isCard && topic ? { ...c.retold, [topic]: id } : c.retold),
+      ...Object.fromEntries(notes.map(n => [noteKey(n.key), id])),
+    },
   }))
   const n = await read($, turns)
   await update($, cardTurn, m => Object.fromEntries([...Object.entries(m), [id, n]].slice(-CARDS_KEPT)))
@@ -750,6 +759,8 @@ const readIfMoved = async ($: EngineInterface, s: ReviewSession, view: { topic?:
   const known = view?.topic ? (await read($, review))?.topics.find(t => t.id === view.topic)?.step : undefined
   if (view?.step && known && view.step !== known) await refresh($, s)
 }
+
+const noteKey = (key: string) => `note:${key}`
 
 // Any view the script prints, as a row of its own at the transcript's end.
 const placeView = async ($: EngineInterface, s: ReviewSession, args: string[]) => {
@@ -1390,8 +1401,8 @@ const recountCards = async ($: EngineInterface) => {
       if (u.isError || !isViewCall(u.tool, u.input)) continue
       const view = viewOf(stdoutOf(u.result) ?? u.text)
       if (!view) continue
-      await noteCard($, u.tool_use_id, view.topic, view.text)
-      host = { id: u.tool_use_id, view, at }
+      await noteCard($, u.tool_use_id, view.topic, view.text, view.notes)
+      if (!view.notes) host = { id: u.tool_use_id, view, at }
     }
   }
   if (!host) return
@@ -1516,6 +1527,27 @@ const stepText = (els: Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Text'
         : r.kind === 'aside' ? <Text key={`a${n}`} color={DIM_COLOR} italic>{r.text}</Text>
         : <Text key={`s${n}`}>{drawSize(Text, (sizeOf(r.text) as { size: DiffSize }).size, isDim)}</Text>))}
     </Text>
+  )
+}
+
+// Code in diff form with a column of marks at its left, a mark per line, or per row where a
+// line wraps (`spans`): the sidebar's file, its changed lines and the topic's own marked, and
+// a note card's hunk, its noted lines marked. A mark is its glyph and colour; null, none.
+type CodeMark = { glyph: string; color: string } | null
+const markedCode = (
+  els: Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Code' | 'Text'>, key: string, source: string, path: string,
+  marks: readonly CodeMark[], wrap: 'wrap' | 'truncate-end', spans: readonly number[] = [],
+) => {
+  const { Box, Code, Text } = els
+  return (
+    <Box key={key} flexDirection="row" flexShrink={0}>
+      <Box flexDirection="column">
+        {marks.flatMap((m, i) => Array.from({ length: spans[i] ?? 1 }, (_, k) => <Text key={`mark-${i}-${k}`} color={m?.color}>{m?.glyph ?? ' '}</Text>))}
+      </Box>
+      <Box flexGrow={1}>
+        <Code source={drawableDiff(source)} path={path} format="diff" wrap={wrap} />
+      </Box>
+    </Box>
   )
 }
 
@@ -2024,12 +2056,89 @@ const drawPending = async ($: EngineInterface, e: Parameters<EngineInterface['ui
   )
 }
 
+// A note card's frame, apart from a topic card's, the dim grey of an older card and the
+// sidebar's marks; and the mark on the noted lines, as the sidebar marks a changed line.
+const NOTE_BORDER = '#bb9af7'
+const NOTE_MARK = { glyph: '▌', color: BAR_LOOK.modified }
+// The thin rule between two parts of a note card, as the sidebar's thread box draws one: as
+// wide as the card's inside, the row's columns less its frame and padding, since a line cut
+// at the edge ends in an ellipsis on the terminal. As wide as the narrowest card where the
+// surface says no width.
+const NOTE_INSIDE = 4
+// Who wrote a part of a note card, over it: "You" in the person's colour with a person's
+// icon, "Agent" in an orange of the people's palette with the robot its tmux windows carry
+// (lib/tab.py's AGENT_ICON). Orange stands apart from the person's magenta, the topic's cyan
+// and the card's purple frame; the noted lines' mark is the palette's amber.
+// Note cards only: elsewhere a name is a person's, drawn by `author`.
+const NOTE_SPEAKERS: Record<string, { icon: string; color: string }> = {
+  [YOU]: { icon: '\u{f0013}', color: YOU_COLOR }, // md-account_outline, lib/ui.py's "human"
+  Agent: { icon: '\u{f167a}', color: '#ff9e64' }, // md-robot_outline
+}
+const noteSpeaker = (Text: ReturnType<EngineInterface['ui']['resolve']>['Text'], who: string) => {
+  const look = NOTE_SPEAKERS[who]
+  return <Text bold color={look?.color}>{look ? `${look.icon} ${who}` : who}</Text>
+}
+const noteRule = (columns: number | undefined) => '─'.repeat(Math.max(1, (columns ?? 40) - NOTE_INSIDE))
+
+// A view of diff notes: a card per thread (`noteCardsOf`), each folded to its header line,
+// dim, where a newer card of the same thread is below it (`noteCard`), as an older topic
+// card folds to its title. Whole, a card has its header, the change it sits on with the noted
+// lines marked, then each part of the exchange as the sidebar draws a thread: a name line
+// over each, and the rule between two. A thread one person wrote alone needs no names.
+// It carries no buttons: the topic's card keeps them.
+const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], text: string, id: string, notes: readonly NoteEntry[]) => {
+  const { Box, Code, Text } = $.ui.resolve(e)
+  const { Link } = $.ui.resolve(e) as ReturnType<EngineInterface['ui']['resolve']> & { Link: (p: { href: string; label?: string }) => JSX.Element }
+  const order = await read($, cards)
+  const at = order.at[id]
+  const people = (await known($)).r?.people ?? []
+  const rule = noteRule((e as { viewport?: { columns?: number } }).viewport?.columns)
+  // Each card set apart from the one above it, as the chat sets its rows apart.
+  return (
+    <Box flexDirection="column" rowGap={1}>
+      {noteCardsOf(text, notes).map(c => {
+        const newest = order.retold[noteKey(c.key)]
+        if (newest && newest !== id && at !== undefined && at < (order.at[newest] ?? 0)) {
+          return (
+            <Box key={`note-${c.key}`} borderStyle="round" borderColor={NOTE_BORDER} paddingX={1} flexDirection="column" width="100%">
+              <Text bold color={DIM_COLOR} wrap="truncate-end">{plainTitle(c.header)}</Text>
+            </Box>
+          )
+        }
+        const isOne = new Set(c.parts.map(p => p.who)).size <= 1
+        return (
+          <Box key={`note-${c.key}`} borderStyle="round" borderColor={NOTE_BORDER} paddingX={1} flexDirection="column" width="100%">
+            <Text>
+              {c.icon && <Text bold>{`${c.icon}${c.ref ? ` #${c.ref}` : ''} · `}</Text>}
+              {stepText({ Link, Text }, c.title, `note-title-${c.key}`, false, people)}
+            </Text>
+            {c.code && (
+              <Box marginTop={1}>
+                {markedCode({ Box, Code, Text }, `note-code-${c.key}`, c.code.hunk, c.code.path,
+                  markedRows(c.code.hunk, c.code.side, c.code.from, c.code.to).map(m => (m ? NOTE_MARK : null)), 'truncate-end')}
+              </Box>
+            )}
+            {c.parts.map((p, j) => (
+              <Box key={`note-part-${c.key}-${j}`} flexDirection="column" marginTop={j === 0 ? 1 : 0}>
+                {j > 0 && <Text color={DIM_COLOR} wrap="truncate-end">{rule}</Text>}
+                {!isOne && noteSpeaker(Text, p.who)}
+                {drawParts($, e, p.md, `${id}-${c.key}-${j}`, false, null, people)}
+              </Box>
+            ))}
+          </Box>
+        )
+      })}
+    </Box>
+  )
+}
+
 // A view as the chat shows it. The explainer link heads the opener; it is about the whole MR,
 // not the topic below it, so it stands on its own line above the topic's card.
 // `of`: the topic and the draft version the view was printed with (its manifest's).
-type ViewOf = { topic?: string; draft?: string; own?: string }
+type ViewOf = { topic?: string; draft?: string; own?: string; notes?: View['notes'] }
 const drawView = async ($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], text: string, id: string, of: ViewOf = {}) => {
   const { Box, Markdown } = $.ui.resolve(e)
+  if (of.notes) return drawNoteCards($, e, text, id, of.notes)
   const [lead, body] = splitLead(text)
   return (
     <Box flexDirection="column">
@@ -2461,6 +2570,10 @@ export const register: Register = on => {
       }
       return next(e)
     }
+    // A view's call still running: its row, without the output it streams. That output is the
+    // view as printed, its manifest and all, shown until the call's result is in and the
+    // card stands in its place. The row then says it waits, not that it runs.
+    if (isRunning && isViewCall(tool, input)) return next({ ...e, props: { ...e.props, isRunning: false } })
     if (isRunning || isErrored || !isViewCall(tool, input)) return next(e)
     // Drawn again since with the topic as it is now (`redrawCard`), else as the call printed it.
     const view = (await read($, redrawn))[e.props.tool_use_id] ?? viewOf(stdoutOf(output))
@@ -3292,18 +3405,9 @@ export const register: Register = on => {
       const runsOf = (w: ReturnType<typeof codeWindow> | null) => (w ? w.runs.map(run => {
         const marks = w.changed.slice(run.from - w.start, run.to - w.start + 1)
         const spans = run.isDiscussed ? rowsOfLines(run.source, codeWidth) : marks.map(() => 1)
-        return (
-          <Box key={`run-${run.from}`} flexDirection="row" flexShrink={0}>
-            <Box flexDirection="column">
-              {marks.flatMap((m, i) => Array.from({ length: spans[i] ?? 1 }, (_, k) => (run.isDiscussed
-                ? <Text key={`at-${run.from + i}-${k}`} color={barColor}>▌</Text>
-                : <Text key={`mark-${run.from + i}-${k}`} color="green">{m ? '▎' : ' '}</Text>)))}
-            </Box>
-            <Box flexGrow={1}>
-              <Code source={drawableDiff(run.source)} path={v.file} format="diff" wrap={run.isDiscussed ? 'wrap' : 'truncate-end'} />
-            </Box>
-          </Box>
-        )
+        return markedCode({ Box, Code, Text }, `run-${run.from}`, run.source, v.file,
+          marks.map(m => (run.isDiscussed ? { glyph: '▌', color: barColor } : { glyph: m ? '▎' : ' ', color: 'green' })),
+          run.isDiscussed ? 'wrap' : 'truncate-end', spans)
       }) : [])
       // The window as drawn: the file before the box, the box (its head moved up under the
       // area's edge where the window starts inside it), the file after it; the area clips
