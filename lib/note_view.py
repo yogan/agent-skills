@@ -5,8 +5,14 @@ quoted, as a GitLab comment is quoted in the skills' views.
 Shared by rework-mr's `hunk-notes`, review-mr's `notes` and self-review's `notes`, which each
 know which version of the file the window showed and hand its text in: the note's line
 number belongs to that version, not to the file as it is now.
+
+Where the review-ui mod draws, a thread is a note card instead (`card_md`, below): the change
+it sits on as a diff hunk, and the whole exchange under each speaker's name.
 """
 
+import json
+import os
+import re
 import subprocess
 
 from lib import critical_manifest, hunk
@@ -122,3 +128,231 @@ def names_line(names):
     session far behind, and a name it fills in itself is a person who does not exist. ""
     where the state names nobody."""
     return f"Name people only as here: {', '.join(names)}." if names else ""
+
+
+# ---------------------------------------------------------------- note cards
+#
+# Where the review-ui mod draws, each thread of diff notes is a card of its own in the chat
+# (mods/review-ui/hooks/views.ts' `noteCardsOf` reads what is written here): where it is, the
+# change it sits on as a diff hunk with the noted lines marked, then every part of the
+# exchange under the name of whoever wrote it. Without the mod, the blocks above stay.
+
+# The name line of each part of a card, by who wrote it. Mirrors views.ts' NOTE_NAMES.
+YOU, AGENT = "You", "Agent"
+# Context enough that a file's whole diff comes as one hunk, so every line of it has both
+# its numbers, whichever hunk a short context would have left it out of.
+_WHOLE = 1_000_000
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def range_of(load):
+    """(before, after) of a view window's commit range (`["diff", "<before>..<after>",
+    ...]`), or None where `load` is no such range (a patch)."""
+    if not (load and load[0] == "diff" and len(load) > 1 and ".." in load[1]):
+        return None
+    before, after = load[1].split("..", 1)
+    return (before, after) if before and after else None
+
+
+def _rows(diff):
+    """The rows of a unified diff's hunks, each `(kind, old, new, text, hunk)`: `old`/`new`
+    the line's number on that side, or for a line the side has not, the number the next line
+    of that side would have; `hunk` which hunk it is in."""
+    rows, old, new, at = [], 0, 0, -1
+    for line in diff.splitlines():
+        m = _HUNK.match(line)
+        if m:
+            old, new, at = int(m.group(1)), int(m.group(3)), at + 1
+            continue
+        if at < 0 or not line or line[0] not in " +-":
+            continue
+        kind = line[0]
+        rows.append((kind, old, new, line[1:], at))
+        old += kind != "+"
+        new += kind != "-"
+    return rows
+
+
+def _hunk_of(rows):
+    """`rows` (`_rows`) as one hunk's lines, its `@@` line first, counted as written."""
+    olds = [r for r in rows if r[0] != "+"]
+    news = [r for r in rows if r[0] != "-"]
+    o = rows[0][1] if olds else rows[0][1] - 1
+    n = rows[0][2] if news else rows[0][2] - 1
+    return [f"@@ -{o},{len(olds)} +{n},{len(news)} @@"] + [f"{k}{t}" for k, _, _, t, _ in rows]
+
+
+def _span(line, end):
+    """The noted lines, `line` to `end`, capped at MOST as `code_at` caps them."""
+    return line, min(max(end or line, line), line + MOST - 1)
+
+
+def note_hunk(repo, before, after, side, path, line, end=None, source=None):
+    """The change a note sits on, as one diff hunk's lines (its `@@` line first): the diff
+    of `path` in `repo` from `before` to `after` (None: the working tree), cut to AROUND lines
+    either side of the noted lines `line`..`end`, numbered on the note's `side`. Where no
+    change of that diff reaches the line (the file is unchanged, or the diff cannot be had),
+    the same lines of `source`, the file's text on that side, as context; None where neither
+    holds the line.
+
+    A hunk, not the file's lines: the card shows what the change did around the note, the
+    removed lines beside the added ones, as the window showed it."""
+    if not line:
+        return None
+    first, last = _span(line, end)
+    lo, hi = max(1, first - AROUND), last + AROUND
+    rows = []
+    if repo and before:
+        r = subprocess.run(["git", "-C", repo, "diff", "--no-color", "--no-ext-diff",
+                            f"-U{_WHOLE}", before, *([after] if after else []), "--", path],
+                           capture_output=True, text=True)
+        rows = _rows(r.stdout) if r.returncode == 0 else []
+    at = 2 if side == "new" else 1
+    has = (lambda r: r[0] != "-") if side == "new" else (lambda r: r[0] != "+")
+    hit = next((r for r in rows if has(r) and r[at] == first), None)
+    if hit:
+        picked = [i for i, r in enumerate(rows)
+                  if r[4] == hit[4] and has(r) and lo <= r[at] <= hi]
+        return _hunk_of(rows[picked[0]:picked[-1] + 1])
+    lines = (source or "").splitlines()
+    if first > len(lines):
+        return None
+    hi = min(hi, len(lines))
+    return [f"@@ -{lo},{hi - lo + 1} +{lo},{hi - lo + 1} @@"] + [f" {x}" for x in lines[lo - 1:hi]]
+
+
+def card_md(exchange, hunk_lines, ref=None, topic=None, is_user=hunk.from_user):
+    """`exchange` (`hunk.exchanges`) as a note card's text: a header (the note's icon, `#ref`
+    where it can be answered by number, where it is, `topic`), the excerpt `hunk_lines`
+    (`note_hunk`, or None for none) as a ```diff fence that names the noted lines and their
+    side, then every note of the thread in order, each under the name of whoever wrote it.
+
+    Every line is critical (lib/critical_manifest.py): the model reads the card as the person
+    sees it, and an answer that leaves part of it out is no answer to it."""
+    head = exchange["root"]
+    path, side, line = head["file"], head["side"], head["line"]
+    where = f"`{path}:{line}`" if line else f"`{path}`"
+    removed = " (removed line)" if side == "old" else ""
+    out = [critical_manifest.mark(" · ".join(
+        [f"{ICON} #{ref}" if ref else ICON, where + removed, *([topic] if topic else [])]))]
+    if hunk_lines and line:
+        first, last = _span(line, head.get("end"))
+        out += ["", fence("\n".join(hunk_lines),
+                          f"diff path={path} mark={first}-{last} side={side}")]
+    for n in exchange["notes"]:
+        out += ["", critical_manifest.mark(f"**{YOU if is_user(n) else AGENT}:**")]
+        out += [critical_manifest.mark(row) if row.strip() else ""
+                for row in (n["text"] or "").splitlines() or [""]]
+    return "\n".join(out)
+
+
+def cards_md(cards, extra=None):
+    """Note cards (`card_md`'s text, each with the `key` of its thread's first note, its `ref`
+    and `topic`) as one view: one after another, then the manifest that names each card by its
+    header, so the mod draws each in a frame of its own and folds an older copy of the same
+    thread. `extra`: the review the view belongs to (the skill's `view_context`).
+
+    No `topic` or `focus` of its own: the mod would hide a view of another topic as
+    research, and a note waits for the person whatever topic is current."""
+    notes = [{"key": c["key"], "ref": c.get("ref"), "first": c["md"].splitlines()[0].strip(),
+              "topic": c.get("topic")} for c in cards]
+    return critical_manifest.with_manifest("\n\n".join(c["md"] for c in cards),
+                                           extra={**(extra or {}), "notes": notes})
+
+
+# The threads handed over from a Hunk window the person closed, kept where the mod draws so
+# an answer can go into the thread's card when no window can take it. One file per skill
+# session (`hunk.session_file`), cleared whenever the skill opens a window anew: a window's
+# numbers start over there, and a number kept from before would answer the wrong thread.
+
+def _handed(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    got = data.get("threads") if isinstance(data, dict) else None
+    return [t for t in got if isinstance(t, dict)] if isinstance(got, list) else []
+
+
+def _keep_handed(path, threads):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"threads": threads}, fh, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _ref_parts(ref):
+    m = re.match(r"^(\D*)(\d+)$", str(ref or ""))
+    return (m.group(1), int(m.group(2))) if m else ("", 0)
+
+
+def hand_over(path, entries, taken=()):
+    """Keep `entries` at `path`, each a thread handed over whole: `key` (its first note's
+    id), `ref` (its number in the window it was written in), `notes` (all of it, oldest
+    first), `topic`, `hunk` (`note_hunk`). The entries, each with the number it is answered
+    by now: its window's, unless another thread kept here or in `taken` (a window still open)
+    has it, else the next free one after them. A thread kept already keeps its number."""
+    kept = _handed(path)
+    by_key = {t["key"]: t for t in kept}
+    out = []
+    for e in entries:
+        old = by_key.get(e["key"])
+        if old:
+            old.update({**e, "ref": old["ref"]})
+            out.append(old)
+            continue
+        used = {str(t["ref"]) for t in kept} | {str(r) for r in taken}
+        ref = str(e.get("ref") or "")
+        if not ref or ref in used:
+            prefix = _ref_parts(ref)[0]
+            top = max([_ref_parts(r)[1] for r in used if _ref_parts(r)[0] == prefix] + [0])
+            ref = f"{prefix}{top + 1}"
+        t = {**e, "ref": ref}
+        kept.append(t)
+        by_key[t["key"]] = t
+        out.append(t)
+    _keep_handed(path, kept)
+    return out
+
+
+def handed(path, ref):
+    """The thread kept at `path` that `ref` answers (`hand_over`), or None."""
+    ref = str(ref or "").lstrip("#")
+    return next((t for t in _handed(path) if str(t["ref"]) == ref), None) if path else None
+
+
+def handed_exchange(thread):
+    """A kept thread (`hand_over`) in `hunk.exchanges`' shape, as `card_md` takes it."""
+    return hunk.exchanges(thread["notes"])[0]
+
+
+def answer_handed(path, ref, text, replace=False):
+    """Add the agent's answer `text` to the thread `ref` kept at `path`, under the note
+    `hunk.answering` names, as it would have gone into the window; `replace` takes the
+    agent's last answer there back first (`hunk.last_answer`). The thread as it is now, or
+    None where `ref` names none, or where there is nothing to replace."""
+    threads = _handed(path)
+    t = next((t for t in threads if str(t["ref"]) == str(ref).lstrip("#")), None)
+    if not t:
+        return None
+    e = handed_exchange(t)
+    if replace:
+        old = hunk.last_answer(e)
+        if not old:
+            return None
+        t["notes"] = [n for n in t["notes"] if n["id"] != old["id"]]
+        e = handed_exchange(t)
+    head = e["root"]
+    t["notes"].append({"id": f"{t['key']}:answer-{len(t['notes'])}",
+                       "parent": hunk.answering(e), "source": "agent", "author": "agent",
+                       "file": head["file"], "side": head["side"], "line": head["line"],
+                       "end": head.get("end"), "text": text, "at": ""})
+    _keep_handed(path, threads)
+    return t
+
+
+def clear_handed(path):
+    """The kept threads go: a window opens anew, and its numbers start over."""
+    hunk.forget_notes(path or "")

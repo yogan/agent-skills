@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tests for lib/note_view.py. Run: `python3 lib/test_note_view.py`."""
+import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -82,6 +85,161 @@ class TestExchangeMd(unittest.TestCase):
                                                   note("n1", "why here?", parent="a0")]))
         self.assertEqual(md.splitlines(), [f"{note_view.ICON} `a.py:1`", "",
                                            f"{note_view.AGENT} the loop is here", "", "> why here?"])
+
+
+class TestNoteHunk(unittest.TestCase):
+    """The change a card shows: a hunk of the diff the window held, cut around the note."""
+
+    def repo(self, before, after):
+        """A repository whose commit holds `before` as a.ts, `after` on disk; its HEAD sha."""
+        repo = tempfile.mkdtemp(prefix="test-note-view-")
+        self.addCleanup(subprocess.run, ["rm", "-rf", repo])
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        with open(os.path.join(repo, "a.ts"), "w") as f:
+            f.write("".join(f"{x}\n" for x in before))
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "x"], check=True)
+        with open(os.path.join(repo, "a.ts"), "w") as f:
+            f.write("".join(f"{x}\n" for x in after))
+        return repo
+
+    LINES = [f"l{i}" for i in range(1, 21)]
+
+    def test_a_note_on_an_added_line_shows_the_change_around_it_both_sides_numbered(self):
+        after = self.LINES[:9] + ["NEW"] + self.LINES[10:]
+        repo = self.repo(self.LINES, after)
+        self.assertEqual(note_view.note_hunk(repo, "HEAD", None, "new", "a.ts", 10), [
+            "@@ -8,5 +8,5 @@", " l8", " l9", "-l10", "+NEW", " l11", " l12"])
+
+    def test_a_note_on_a_removed_line_is_cut_around_it_on_the_old_side(self):
+        after = self.LINES[:4] + self.LINES[5:]
+        repo = self.repo(self.LINES, after)
+        self.assertEqual(note_view.note_hunk(repo, "HEAD", None, "old", "a.ts", 5), [
+            "@@ -3,5 +3,4 @@", " l3", " l4", "-l5", " l6", " l7"])
+
+    def test_a_note_far_from_any_change_is_the_file_s_lines_as_context(self):
+        after = ["CHANGED"] + self.LINES[1:]
+        repo = self.repo(self.LINES, after)
+        hunk = note_view.note_hunk(repo, "HEAD", None, "new", "a.ts", 15)
+        self.assertEqual(hunk, ["@@ -13,5 +13,5 @@", " l13", " l14", " l15", " l16", " l17"])
+
+    def test_without_a_diff_the_source_s_lines_are_the_context_and_a_line_past_it_none(self):
+        source = "".join(f"{x}\n" for x in self.LINES)
+        self.assertEqual(note_view.note_hunk(None, None, None, "new", "a.ts", 2, source=source),
+                         ["@@ -1,4 +1,4 @@", " l1", " l2", " l3", " l4"])
+        self.assertIsNone(note_view.note_hunk(None, None, None, "new", "a.ts", 30, source=source))
+
+    def test_a_commit_range_is_read_as_the_view_window_held_it(self):
+        repo = self.repo(self.LINES, self.LINES)
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"]
+        with open(os.path.join(repo, "a.ts"), "w") as f:
+            f.write("".join(f"{x}\n" for x in ["l1", "TWO"] + self.LINES[2:]))
+        subprocess.run(git + ["commit", "-qam", "y"], check=True)
+        before, after = note_view.range_of(["diff", "HEAD~1..HEAD", "--", "a.ts"])
+        self.assertEqual(note_view.note_hunk(repo, before, after, "new", "a.ts", 2),
+                         ["@@ -1,4 +1,4 @@", " l1", "-l2", "+TWO", " l3", " l4"])
+        self.assertIsNone(note_view.range_of(["patch", "x.diff"]))
+
+
+class TestCardMd(unittest.TestCase):
+    def setUp(self):
+        critical_manifest.reset()
+
+    THREAD = [note("n1", "why a list?"), note("a1", "order matters", "agent", "n1"),
+              note("n2", "so should we remove it?", parent="a1")]
+    HUNK = ["@@ -1,2 +1,2 @@", "-old", "+new", " same"]
+
+    def card(self, notes, **kw):
+        return note_view.card_md(note_view.hunk.exchanges(notes)[0], self.HUNK, **kw)
+
+    def test_a_card_heads_with_its_number_where_and_topic_then_the_marked_hunk(self):
+        md = self.card(self.THREAD[:1], ref="1", topic="t1")
+        self.assertEqual(md.splitlines(), [
+            f"{note_view.ICON} #1 · `a.py:1` · t1", "",
+            "```diff path=a.py mark=1-1 side=new", *self.HUNK, "```", "",
+            "**You:**", "why a list?"])
+
+    def test_every_part_of_the_exchange_comes_under_its_speaker_s_name(self):
+        md = self.card(self.THREAD)
+        self.assertEqual(md.split("```\n", 1)[1].splitlines(), [
+            "", "**You:**", "why a list?", "", "**Agent:**", "order matters", "",
+            "**You:**", "so should we remove it?"])
+        self.assertEqual(md.splitlines()[0], f"{note_view.ICON} · `a.py:1`")
+
+    def test_a_removed_line_says_so_and_every_line_of_the_card_is_critical(self):
+        n = {**note("n1", "gone?\n\nreally?"), "side": "old", "line": 4, "end": 5}
+        md = note_view.card_md(note_view.hunk.exchanges([n])[0], self.HUNK, ref="v2")
+        self.assertIn("`a.py:4` (removed line)", md.splitlines()[0])
+        self.assertIn("mark=4-5 side=old", md)
+        marked = critical_manifest.current()
+        self.assertEqual(marked[0], md.splitlines()[0])
+        for line in ["**You:**", "gone?", "really?", "+new"]:
+            self.assertIn(line, marked)
+
+    def test_cards_name_each_card_by_its_header_in_one_manifest(self):
+        os.environ["AGENT_SKILLS_PASTE_GATE"] = "1"
+        self.addCleanup(os.environ.pop, "AGENT_SKILLS_PASTE_GATE")
+        one, two = self.card(self.THREAD[:1], ref="1"), self.card(self.THREAD[:1], ref="2")
+        out = note_view.cards_md([{"key": "n1", "ref": "1", "topic": "t1", "md": one},
+                                  {"key": "n9", "ref": "2", "topic": None, "md": two}],
+                                 extra={"review": {"iid": 3}})
+        manifest = json.loads(out.split("<!-- paste-gate:critical\n", 1)[1].rsplit("\n-->", 1)[0])
+        self.assertEqual(manifest["notes"], [
+            {"key": "n1", "ref": "1", "first": one.splitlines()[0], "topic": "t1"},
+            {"key": "n9", "ref": "2", "first": two.splitlines()[0], "topic": None}])
+        self.assertEqual((manifest["first"], manifest["review"]), (one.splitlines()[0], {"iid": 3}))
+        self.assertNotIn("topic", manifest)
+
+
+class TestHanded(unittest.TestCase):
+    """Threads handed over from a closed window, kept for answers that go into their cards."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp(prefix="test-note-view-handed-")
+        self.addCleanup(subprocess.run, ["rm", "-rf", d])
+        self.path = os.path.join(d, "handed.json")
+
+    def entry(self, key, ref, notes=None):
+        return {"key": key, "ref": ref, "notes": notes or [note(key, f"note {key}")],
+                "topic": "t1", "hunk": None}
+
+    def test_a_thread_keeps_its_window_number_unless_taken_then_takes_the_next_free(self):
+        got = note_view.hand_over(self.path, [self.entry("n1", "1"), self.entry("n2", "2")])
+        self.assertEqual([t["ref"] for t in got], ["1", "2"])
+        later = note_view.hand_over(self.path, [self.entry("n3", "1"), self.entry("n4", "v1")],
+                                    taken=["v1"])
+        self.assertEqual([t["ref"] for t in later], ["3", "v2"])
+        again = note_view.hand_over(self.path, [self.entry("n1", "5")])
+        self.assertEqual(again[0]["ref"], "1")
+        self.assertEqual(note_view.handed(self.path, "#3")["key"], "n3")
+        self.assertIsNone(note_view.handed(self.path, "9"))
+
+    def test_an_answer_goes_under_the_person_s_last_note_and_replace_takes_the_last_back(self):
+        thread = [note("n1", "why?"), note("a1", "order", "agent", "n1"),
+                  note("n2", "and?", parent="a1")]
+        note_view.hand_over(self.path, [self.entry("n1", "1", thread)])
+        t = note_view.answer_handed(self.path, "1", "because")
+        self.assertEqual([(n["source"], n["text"]) for n in t["notes"]],
+                         [("user", "why?"), ("agent", "order"), ("user", "and?"),
+                          ("agent", "because")])
+        self.assertEqual(t["notes"][-1]["parent"], "n2")
+        t = note_view.answer_handed(self.path, "1", "because, better", replace=True)
+        self.assertEqual([n["text"] for n in note_view.handed(self.path, "1")["notes"]],
+                         ["why?", "order", "and?", "because, better"])
+        self.assertEqual(note_view.handed_exchange(t)["root"]["id"], "n1")
+
+    def test_nothing_to_replace_or_no_such_thread_answers_none(self):
+        note_view.hand_over(self.path, [self.entry("n1", "1")])
+        self.assertIsNone(note_view.answer_handed(self.path, "1", "x", replace=True))
+        self.assertIsNone(note_view.answer_handed(self.path, "2", "x"))
+        self.assertEqual(len(note_view.handed(self.path, "1")["notes"]), 1)
+
+    def test_a_window_opened_anew_clears_them(self):
+        note_view.hand_over(self.path, [self.entry("n1", "1")])
+        note_view.clear_handed(self.path)
+        self.assertIsNone(note_view.handed(self.path, "1"))
+        self.assertFalse(os.path.exists(self.path))
 
 
 if __name__ == "__main__":
