@@ -5394,7 +5394,7 @@ class TestNoteCards(unittest.TestCase):
         T.critical_manifest.reset()
         self.addCleanup(T.critical_manifest.reset)
         mock.patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1", "AGENT_SKILLS_PASTE_GATE": "1"}).start()
-        mock.patch.object(T, "view_context", return_value={"review": {"iid": 3}}).start()
+        mock.patch.object(T, "review_of", return_value={"iid": 3}).start()
 
     def test_an_open_window_s_threads_are_cards_answered_by_their_number(self):
         hunk = mock.patch.object(T.note_view, "note_hunk", return_value=["@@ -3 +3 @@", "+x"]).start()
@@ -5435,6 +5435,48 @@ class TestNoteCards(unittest.TestCase):
         T.remember_work("/repo", "t1")                         # a window opened anew
         self.assertIsNone(T.note_view.handed(T.handed_path("/repo"), "1"))
 
+    def test_an_answer_in_an_open_window_prints_its_thread_s_card_read_back_from_there(self):
+        out = self.reply("1", "Yes, it caps the retries.")
+        said, card = out.split("\n", 1)
+        self.assertEqual(said, "answered #1 under the note on a.py:3")
+        self.assertIn("**You:**\nis this the fix?\n\n**Agent:**\nYes, it caps the retries.", card)
+        m = manifest_of(out)
+        self.assertEqual((m["first"], [(n["key"], n["ref"]) for n in m["notes"]]),
+                         (f"{T.note_view.ICON} #1 · `a.py:3` · t1", [("w:1", "1")]))
+
+    def closed(self):
+        """t1's window closed with its thread handed over: kept as #1."""
+        T.hunk.find_session.return_value = None
+        mock.patch.object(T.hunk, "forget_viewer_files").start()
+        T.hunk.closed_viewer_threads.side_effect = lambda repo, tag: (
+            (["/k/1.json"], [hnote("w:1", "is this the fix?")]) if tag == "me" else ([], []))
+        self.notes("t1")
+        T.hunk.closed_viewer_threads.side_effect = lambda repo, tag: ([], [])
+
+    def test_an_answer_to_a_closed_window_s_thread_goes_into_its_card_and_can_be_taken_back(self):
+        self.closed()
+        out = self.reply("1", "Yes.")
+        self.assertTrue(out.startswith("answered #1 in its card"))
+        self.assertIn("**Agent:**\nYes.", out)
+        with mock.patch.object(sys, "argv", ["threads.py", "hunk-reply", "1", "Yes, it caps them.", "--replace"]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as again:
+            T.main()
+        self.assertIn("**Agent:**\nYes, it caps them.", again.getvalue())
+        self.assertNotIn("**Agent:**\nYes.\n", again.getvalue())
+        self.assertEqual([n["text"] for n in T.note_view.handed(T.handed_path("/repo"), "1")["notes"]],
+                         ["is this the fix?", "Yes, it caps them."])
+
+    def test_a_thread_kept_from_a_fix_the_window_moved_on_from_takes_a_free_number_and_its_answer(self):
+        T.hunk.keep_moved_notes(T.moved_view_path("/repo"), "t2", ["diff", "old..fix"],
+                                [hnote("m:1", "why here?", "q.ts", 7)])
+        out = self.notes("t2")
+        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]],
+                         [("v:1", "v1"), ("v:2", "v2"), ("m:1", "v3")])
+        out = self.reply("v3", "Because the cache is there.")
+        self.assertTrue(out.startswith("answered #v3 in its card"))
+        self.assertIn("**You:**\nwhy here?\n\n**Agent:**\nBecause the cache is there.", out)
+        self.assertEqual(len(self.windows["v1"]), 2)                   # nothing went into the window
+
     def test_without_the_mod_nothing_is_kept_and_the_blocks_are_as_before(self):
         os.environ["REVIEW_UI_DRAWN"] = "0"
         T.hunk.find_session.return_value = None
@@ -5445,6 +5487,8 @@ class TestNoteCards(unittest.TestCase):
         self.assertIn(f"{T.note_view.ICON} `a.py:3`\n\n> is this the fix?", out)
         self.assertNotIn("notes", manifest_of(out))
         self.assertFalse(os.path.exists(T.handed_path("/repo")))
+        T.hunk.find_session.return_value = "w1"               # and an answer is its line alone
+        self.assertEqual(self.reply("1", "Yes."), "answered #1 under the note on a.py:3\n")
 
 
 if __name__ == "__main__":

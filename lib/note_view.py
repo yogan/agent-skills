@@ -366,6 +366,18 @@ def answer_handed(path, ref, text, replace=False):
     return t
 
 
+def answer_in_card(path, ref, text, replace=False, extra=None):
+    """A skill's reply to the thread `ref` handed over from a closed window (`hand_over`): the
+    answer goes into its card alone (`answer_handed`). The line saying so, then the card
+    (`cards_view`); None where `replace` finds no answer to take back."""
+    t = answer_handed(path, ref, text, replace)
+    if not t:
+        return None
+    said = f"answered #{t['ref']} in its card: no Hunk window holds it any more" + (
+        ", in place of your last answer" if replace else "")
+    return f"{said}\n{cards_view(None, [t], [], extra)}"
+
+
 def clear_handed(path):
     """The kept threads go: a window opens anew, and its numbers start over."""
     hunk.forget_notes(path or "")

@@ -1883,13 +1883,18 @@ def current_topic(state):
     return CURRENT.get(state)
 
 
-def view_context(state):
+def review_of(state):
     """Which review a view belongs to, for the review-ui mod: the script and the folder to
-    run it in and the MR, plus the overview the model reads where the mod's panel took the
-    table out of the opener. Mirrors findings.py's `view_context`."""
+    run it in and the MR. Mirrors findings.py's `review_of`."""
+    return {"skill": "rework-mr", "script": os.path.abspath(__file__), "cwd": os.getcwd(),
+            "iid": state.get("iid")}
+
+
+def view_context(state):
+    """Which review a view belongs to (`review_of`), plus the overview the model reads where
+    the mod's panel took the table out of the opener. Mirrors findings.py's `view_context`."""
     return {
-        "review": {"skill": "rework-mr", "script": os.path.abspath(__file__),
-                   "cwd": os.getcwd(), "iid": state.get("iid")},
+        "review": review_of(state),
         "topics": [f"{x['id']} {ui_state(state, x)}: {x.get('summary') or ''}"
                    for x in state["topics"]],
     }
@@ -2027,11 +2032,15 @@ def close_work_window(root, sid):
     return True
 
 
-def reply_in_viewer(root, ref, text, replace=False):
+def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None):
     """`hunk-reply`: answer the thread `ref` (`hunk-notes`' number: `<n>` in the working-diff
     window, `v<n>` in the view window) under the note it answers (`hunk.answer`), in its
     window; the line saying so. `replace` takes the agent's last answer there back. Mirrors
-    findings.py's `reply_note`."""
+    findings.py's `reply_note`.
+
+    Where the mod draws, the thread's note card follows the line, the answer in it, read back
+    from the window; and a thread handed over from a window closed since (`handed_path`)
+    takes the answer into its card alone. `extra` names the review in the card's manifest."""
     ref = ref.lstrip("#")
     in_view = ref.startswith("v")
     num = ref[1:] if in_view else ref
@@ -2041,13 +2050,22 @@ def reply_in_viewer(root, ref, text, replace=False):
         sid = found[0] if found else None
     else:
         sid = (root and owner and hunk.installed() and hunk.find_session(root, owner)) or None
+    # A thread handed over from a closed window: kept, while the mod draws, under a number
+    # no open window holds (`note_view.hand_over`).
+    is_handed = ui.drawn() and note_view.handed(handed_path(root), ref)
+    if not sid and is_handed:
+        return note_view.answer_in_card(handed_path(root), ref, text, replace, extra) or die(
+            f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
     if not sid:
         die(f"no Hunk window holds #{ref}: it was closed, so answer it in the chat")
     got = hunk.notes(sid)
     if got is None:
         die("the Hunk window did not answer; nothing was posted")
-    e = next((e for e in hunk.exchanges(got) if num.isdigit() and e["number"] == int(num)),
-             None) or die(f"no note #{ref} in the Hunk window; `hunk-notes` numbers them")
+    e = next((e for e in hunk.exchanges(got) if num.isdigit() and e["number"] == int(num)), None)
+    if not e and is_handed:
+        return note_view.answer_in_card(handed_path(root), ref, text, replace, extra) or die(
+            f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
+    e = e or die(f"no note #{ref} in the Hunk window; `hunk-notes` numbers them")
     if replace and not hunk.last_answer(e):
         die(f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
     head = e["root"]
@@ -2059,8 +2077,14 @@ def reply_in_viewer(root, ref, text, replace=False):
     if not new:
         die(f"the reply to #{ref} was refused by Hunk")
     side = " (removed line)" if head["side"] == "old" else ""
-    return (f"answered #{ref} under the note on {head['file']}:{head['line']}{side}"
+    said = (f"answered #{ref} under the note on {head['file']}:{head['line']}{side}"
             + hunk.replaced(took_back))
+    now = next((x for x in hunk.exchanges(hunk.notes(sid) or []) if x["root"]["id"] == head["id"]),
+               None) if ui.drawn() else None
+    if not now:
+        return said
+    topic = shown_view(root).get("topic") if in_view else work_topic(root, state)
+    return f"{said}\n{note_view.cards_view(None, [note_card(root, now, load, ref, topic)], [], extra)}"
 
 
 def remember_view(root, topic, load):
@@ -4523,7 +4547,7 @@ def main():
             taken = ([str(e["number"]) for e in hunk.exchanges(work["live"])] if work["sid"] else []) + \
                 ([f"v{e['number']}" for e in hunk.exchanges(view["live"])] if view["sid"] else [])
             if live or handed:
-                extra = {"review": view_context(state)["review"]} if state else {}
+                extra = {"review": review_of(state)} if state else {}
                 print(note_view.cards_view(handed_path(root), live, handed, extra, taken))
                 print(note_view.names_line(note_names(state)))
         elif blocks:
@@ -4554,7 +4578,9 @@ def main():
         text = args.text if args.text != "-" else sys.stdin.read()
         if not text.strip():
             die("nothing to answer with")
-        print(reply_in_viewer(root, args.number, text.strip(), args.replace))
+        _path, state = local_state(args.iid) if ui.drawn() else (None, None)
+        print(reply_in_viewer(root, args.number, text.strip(), args.replace,
+                              {"review": review_of(state)} if state else {}, state))
         return
 
     if cmd == "hunk-window":

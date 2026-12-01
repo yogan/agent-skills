@@ -2580,12 +2580,18 @@ def draft_version(body):
     return hashlib.sha1((body or "").encode()).hexdigest()[:12]
 
 
+def review_of(state):
+    """Which review a view belongs to, for the mod: the script and the folder to run it in,
+    and the MR. Mirrors threads.py's `review_of`."""
+    return {"skill": "review-mr", "script": os.path.abspath(__file__), "cwd": os.getcwd(),
+            "iid": state.get("iid")}
+
+
 def view_context(state, topic=None):
     """Which review a view belongs to, for the review-ui mod: the script and the folder to
     run it in, the MR, and the version of the draft the view shows, if any. A button the
     person presses under the card acts through exactly these."""
-    extra = {"review": {"skill": "review-mr", "script": os.path.abspath(__file__),
-                        "cwd": os.getcwd(), "iid": state.get("iid")}}
+    extra = {"review": review_of(state)}
     t = topic_for(state, topic) if topic else None
     body = t and draft_text(t)
     if body:
@@ -4093,18 +4099,29 @@ def refuse_while_notes(state, tid):
             "go on with it.")
 
 
-def reply_note(number, text, replace=False):
+def reply_note(number, text, replace=False, ctx=None, iid=None, extra=None):
     """Answer the user's note `number` (as `notes` numbered it) under it in the window
     (`hunk.answer`); `replace` takes the agent's last answer there back. Mirrors threads.py's
-    `reply_in_viewer`."""
-    sid = viewer_window() or die(no_viewer("answer the note in the chat"))
+    `reply_in_viewer`.
+
+    Where the mod draws, the thread's note card follows the line, the answer in it, read back
+    from the window; and a thread handed over from a window closed since (`handed_path`)
+    takes the answer into its card alone. `extra` names the review in the card's manifest."""
+    sid, ref = viewer_window(), number.lstrip("#")
+    is_handed = ui.drawn() and note_view.handed(handed_path(iid), ref)
+    if not sid and is_handed:
+        return note_view.answer_in_card(handed_path(iid), ref, text, replace, extra) or die(
+            f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
+    sid = sid or die(no_viewer("answer the note in the chat"))
     shows = viewer_shows(sid)
     got = hunk.notes(sid)
     if got is None:
         die("the Hunk window did not answer; nothing was posted")
-    ref = number.lstrip("#")
-    e = next((e for e in hunk.exchanges(got) if ref.isdigit() and e["number"] == int(ref)),
-             None) or die(f"no note #{ref} in the Hunk window; `notes` numbers them")
+    e = next((e for e in hunk.exchanges(got) if ref.isdigit() and e["number"] == int(ref)), None)
+    if not e and is_handed:
+        return note_view.answer_in_card(handed_path(iid), ref, text, replace, extra) or die(
+            f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
+    e = e or die(f"no note #{ref} in the Hunk window; `notes` numbers them")
     if replace and not hunk.last_answer(e):
         die(f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
     head = e["root"]
@@ -4115,7 +4132,13 @@ def reply_note(number, text, replace=False):
     if not new:
         die(f"the reply to #{ref} was refused by Hunk")
     out = f"answered #{ref} under the note on {_where(head['file'], head['side'], head['line'])}"
-    return out + hunk.replaced(took_back)
+    said = out + hunk.replaced(took_back)
+    now = next((x for x in hunk.exchanges(hunk.notes(sid) or []) if x["root"]["id"] == head["id"]),
+               None) if ui.drawn() and ctx else None
+    if not now:
+        return said
+    card = note_card(ctx, iid, now, shows.get("load"), ref, shows.get("topic"))
+    return f"{said}\n{note_view.cards_view(None, [card], [], extra)}"
 
 
 def tidy_viewer(iid, tid):
@@ -5459,10 +5482,11 @@ def main():
         return
     if cmd == "notes":
         viewer_notes(ctx, iid, args.topic or current_topic(state), current_topic(state),
-                     note_names(state), {"review": view_context(state)["review"]})
+                     note_names(state), {"review": review_of(state)})
         return
     if cmd == "reply":
-        print(reply_note(args.number, args.text, args.replace))
+        print(reply_note(args.number, args.text, args.replace, ctx, iid,
+                         {"review": review_of(state)}))
         return
     if cmd == "code":                     # offline: the sidebar asks on every move
         # The file the sidebar shows: the topic's, or one of the user's own threads'.

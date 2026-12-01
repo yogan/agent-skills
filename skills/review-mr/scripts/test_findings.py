@@ -5629,6 +5629,31 @@ class TestNoteCards(ViewerCase):
         self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:1", "1"), ("user:0", "2")])
         self.assertEqual(F.note_view.handed(F.handed_path(1), "2")["key"], "user:0")
 
+    def test_an_answer_in_the_open_window_prints_its_thread_s_card_read_back_from_there(self):
+        w = FakeViewer(list(self.THREAD), shows=self.shows(load=["diff", "aaa..bbb"]))
+        with w.patches(), patch.object(F.note_view, "note_hunk", return_value=None):
+            out, _, code = self.run_cli("reply", "1", "No: the order is kept.")
+        self.assertIsNone(code)
+        said, card = out.split("\n", 1)
+        self.assertEqual(said, "answered #1 under the note on src/basket.py:4")
+        self.assertIn("**You:**\nso should we remove it?\n\n**Agent:**\nNo: the order is kept.", card)
+        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:1", "1")])
+
+    def test_an_answer_to_a_kept_thread_goes_into_its_card_the_window_open_or_not(self):
+        F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",
+                                                                    line=9, side="old"), "topic": "t2"}])
+        w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")], shows=self.shows())
+        with w.patches():
+            self.run_cli("notes")
+            out, _, _ = self.run_cli("reply", "2", "Yes, nothing used it.")
+        self.assertTrue(out.startswith("answered #2 in its card"))
+        self.assertIn("**You:**\nthis went?\n\n**Agent:**\nYes, nothing used it.", out)
+        self.assertEqual(len(w.notes), 1)                              # nothing went into the window
+        with patch.object(F, "viewer_window", lambda: None):
+            out, _, _ = self.run_cli("reply", "2", "Yes, dead code.", "--replace")
+        self.assertIn("**Agent:**\nYes, dead code.", out)
+        self.assertNotIn("Yes, nothing used it.", shown(out))
+
     def test_without_the_mod_the_blocks_are_as_before_and_nothing_is_kept(self):
         os.environ["REVIEW_UI_DRAWN"] = "0"
         with patch.object(F.hunk, "owner_id", lambda: "me"):
