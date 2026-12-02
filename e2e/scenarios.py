@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from drive import Check, Click, Expect, Handover, Panel, Prompt, Scenario, Type
+from drive import Check, Click, Expect, Handover, Panel, Prompt, Scenario, Type, tab
 
 # What the mod's cards look like on screen, against what a pasted view looks like: a card is
 # a rounded box at the screen's left edge; a table the model pasted is drawn in the reply,
@@ -847,14 +847,14 @@ SCENARIOS = [
     # gets more effort: it is the one segment that still reasons out and writes a fix.
     Scenario(
         "stage-review", "talk day: MR !1, first pass, typed and waiting", REVIEW1,
-        window="review", args=["--effort", "low"], needs_rig=True,
+        window=f"{tab.REVIEW_ICON} !1 Review", args=["--effort", "low"], needs_rig=True,
         steps=[Type("/review-mr !1"), Handover()]),
     Scenario(
         "stage-rereview", "talk day: MR !2, re-review, typed and waiting", REVIEW2,
-        window="rereview", args=["--effort", "low"], needs_rig=True,
+        window=f"{tab.REVIEW_ICON} !2 Re-Review", args=["--effort", "low"], needs_rig=True,
         steps=[Type("/review-mr !2"), Handover()]),
     Scenario(
         "stage-rework", "talk day: MR !3, rework, typed and waiting", WORK,
-        window="rework", args=["--effort", "medium"], needs_rig=True,
+        window=f"{tab.REWORK_ICON} !3 Rework", args=["--effort", "medium"], needs_rig=True,
         steps=[Type("/rework-mr !3"), Handover()]),
 ]

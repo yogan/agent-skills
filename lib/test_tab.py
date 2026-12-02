@@ -487,6 +487,23 @@ class TestViewer(Rig):
         self.assertEqual(self.t.name, "logs")
         self.later.assert_not_called()
 
+    def test_where_only_the_sessions_own_window_is_off_its_viewers_are_named_in_full(self):
+        """The e2e demo's windows keep their names, the viewers opened from them do not."""
+        with mock.patch.dict(os.environ, {tab.OFF_ENV: "1", tab.VIEWERS_ENV: "1"}):
+            self.open(self.T3, "t3")
+            tab.take(tab.REVIEW_ICON, "x", pane="%999999")
+        self.assertEqual(self.t.name, f"{self.V} t3")              # not the skill's hold
+        self.later.assert_called_once()
+        self.assertNotIn(tab.OFF_ENV, self.later.call_args.args[1])  # the shortener's hook acts
+        self.shorten(self.T3, "payment retry")
+        self.assertEqual(self.t.name, f"{self.V} payment retry")
+
+    def test_off_alone_asks_no_model_for_a_viewer(self):
+        with mock.patch.dict(os.environ, {tab.OFF_ENV: "1"}):
+            self.open(self.T3, "t3")
+        self.assertEqual(self.t.name, f"{self.V} t3")
+        self.later.assert_not_called()
+
     def test_a_window_opened_with_a_name_is_not_taken_without_adopting_it(self):
         """`new-window -n` turns tmux's own naming off, which reads as a user's name."""
         self.t.opts.update(window_name="srv", **{"automatic-rename": "0"})

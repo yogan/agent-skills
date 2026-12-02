@@ -63,6 +63,8 @@ import rig
 import transcript
 
 E2E = Path(__file__).resolve().parent
+sys.path.insert(0, str(E2E.parent))
+from lib import tab  # noqa: E402
 RUNS = E2E / ".runs"
 BUSY = "esc to interrupt"
 VERIFY_SIZE = (160, 50)
@@ -985,6 +987,7 @@ def verify(sc, model, out_root, keep, reset, record=False):
 
 
 SHOWCASE_PATH = "E2E_SHOWCASE_PATH"
+NOTIFY_OFF = "AGENT_NOTIFY_OFF"     # the owner's notification script sends nothing where set
 
 
 def showcase_launch(sc, model, mock):
@@ -993,16 +996,20 @@ def showcase_launch(sc, model, mock):
     The line is typed into the window's shell, and a terminal cuts a typed line at 1024 bytes,
     so nothing whose length the caller decides is spelled out in it: such a value goes to tmux,
     which hands it to the window's environment, and the line names it."""
-    # `env -u`: a caller may have switched the mod's rendering and the tab names off for its
-    # own checks (tmux-demo.sh does), and a tmux server it started hands that on to every window.
+    # `env -u`: a caller may have switched the mod's rendering off for its own checks
+    # (tmux-demo.sh does), and a tmux server it started hands that on to every window.
+    # The window keeps the name the scenario gives it, for a talk and for a test: the skills
+    # name no window from it (`tab.OFF_ENV`), while the diff viewers they open beside it are
+    # still named in full (`tab.VIEWERS_ENV`), and no banner or push says a turn ended.
     # `demo-bin` first on its PATH: the talk's own `open` (demo-bin/open), so an explainer opens
     # in a browser other than the slides'. Under a name of its own, as the window's shell sets
     # its own PATH as it starts and may put `/usr/bin/open` ahead again; quoted, as the shell
     # may be one whose `$PATH` is a list, which a quoted expansion joins with `:` again.
     path = f"{E2E / 'demo-bin'}:{os.environ.get('PATH', '')}"
-    line = (f'clear; env -u REVIEW_UI_DRAWN -u AGENT_TAB_OFF "PATH=${SHOWCASE_PATH}" '
+    env = {SHOWCASE_PATH: path, tab.OFF_ENV: "1", tab.VIEWERS_ENV: "1", NOTIFY_OFF: "1"}
+    line = (f'clear; env -u REVIEW_UI_DRAWN "PATH=${SHOWCASE_PATH}" '
             + claude_command(sc, model, verify=False, mock=mock.command if mock else None))
-    return ["-e", f"{SHOWCASE_PATH}={path}"], line
+    return [arg for k, v in env.items() for arg in ("-e", f"{k}={v}")], line
 
 
 def showcase(sc, model, session, pace):
@@ -1023,7 +1030,8 @@ def showcase(sc, model, session, pace):
     cwd, _ = workdir(sc)        # a showcase folder outlives the driver: claude stays in it
     # claude runs inside the window's shell, so the window survives claude exiting and the
     # person can start it again where it was.
-    # Addressed by its id, not its name: the skills rename the window they run in (lib/tab.py).
+    # Addressed by its id, not its name: a name carries an icon and spaces, and tmux takes a
+    # target name that only begins a window's name for that window.
     window_env, line = showcase_launch(sc, model, mock)
     if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode:
         wid = tmux("new-session", "-d", "-P", "-F", "#{window_id}", "-s", session, "-n", window,
@@ -1031,6 +1039,9 @@ def showcase(sc, model, session, pace):
     else:
         wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{session}:", "-n", window,
                    "-c", cwd, *window_env)
+    # Nor may tmux rename it after what runs there, nor a program in it by an escape sequence.
+    for opt in ("automatic-rename", "allow-rename"):
+        tmux("set-option", "-w", "-t", wid.strip(), opt, "off")
     pane = Pane(wid.strip(), cwd=cwd, env=rig_env())
     pane.type(line)
     pane.keys("Enter")

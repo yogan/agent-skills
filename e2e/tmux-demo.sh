@@ -15,7 +15,7 @@ set -u
 # `! ./tmux-demo.sh` in Claude Code), they would render the mod's words instead (lib/ui.py).
 export REVIEW_UI_DRAWN=0
 # Nor may the skills' scripts the checks and the fixture run name the window this runs in
-# after the demo MRs (lib/tab.py); the demo's own sessions drop it again (drive.py).
+# after the demo MRs (lib/tab.py); the demo's windows keep it too, so they keep their names (drive.py).
 export AGENT_TAB_OFF=1
 
 SESSION=agentic-review-skills-demo
@@ -210,7 +210,7 @@ MODEL=sonnet
 python3 "$E2E/drive.py" showcase stage-review stage-rereview stage-rework \
   --session "$SESSION" --model "$MODEL" --pace 0 || die "the driver could not build the windows"
 
-tmux select-window -t "$SESSION:review"
+tmux select-window -t "$SESSION:{start}"     # !1
 
 ok "three windows created, claude running on $MODEL, each prompt typed but NOT submitted"
 tmux list-windows -t "$SESSION" -F '         #{window_index} #{window_name}  #{pane_current_path}'

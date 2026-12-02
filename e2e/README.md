@@ -261,7 +261,9 @@ for `check_push.py` and the pre-push hook alike, so folding it into the commit c
 run; with any other file beside it, it does. `git log -p e2e/timing_baseline.json` is the
 history.
 
-**showcase** opens a window in the tmux session you are in (or `--session NAME`), with your
+**showcase** opens a window in the tmux session you are in (or `--session NAME`), named after
+the scenario's `window` and kept that way (no skill, tmux nor Claude Code renames it, while the
+diff viewers opened beside it are named as anywhere; no notification is sent from it), with your
 settings, on the recording, and waits for Enter before each step; the recording stops
 answering when the driver exits. A scenario that ends in a handover runs on your own model,
 since what is typed after it was never recorded, and leaves claude running with its line typed: `tmux-demo.sh` builds the talk-day windows

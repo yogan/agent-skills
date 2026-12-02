@@ -205,3 +205,6 @@ PROMPT_COMMAND="__claude_last_session${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 that would name a window from inside a test (the skills' `present`) does nothing where
 `AGENT_TAB_OFF` is set: `run_tests.py`, the skills' test files and the e2e rig's verify runs
 set it, so no test renames the window it runs in or calls the model.
+`AGENT_TAB_VIEWERS` beside it (the e2e demo's windows, `drive.py showcase`) keeps only the
+session's own window as it is: the diff viewers a skill opens from there are still named in
+full, the model included.

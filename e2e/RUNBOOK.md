@@ -31,7 +31,7 @@ GitLab boot is 3-5 min.
 | | Where | Do |
 |---|---|---|
 | 1 | slide 1 · title | show of hands; why MR review hurts |
-| 2 | slide 2 · `/review-mr` | press Enter in the `review` window; talk the five rows |
+| 2 | slide 2 · `/review-mr` | press Enter in the `!1 Review` window; talk the five rows |
 | 3 | terminal · **!1** | click the explainer link on the card → the agent's five findings stay hidden until your own review is in: post two comments of your own in GitLab, the sidebar lists them → open one (its card), **Next**, **Analyse** the port question → reply and resolve it in GitLab (✓ resolved, left out of the matching) → **My review is done** → Merge into t1 or Keep separate for the CORS comment → the topics one by one: **Drop** one, **Comment** on one → **Post** |
 | 4 | terminal · **!2** | the sidebar opens on **News** (Alice pushed twice, answered, Clara opened a thread) → **t1** the clean fix: its card shows Alice's push, **Show in hunk** → Accept + resolve → **t2** only partly fixed: Alice asked "404s or all errors?" and swallowed all of them anyway → draft the follow-up, Post → t3 Alice defers to a follow-up MR (always): agree and **Post + resolve**, or push back — never wait |
 | 5 | slide 3 · `/rework-mr` | hat switch; five rows |

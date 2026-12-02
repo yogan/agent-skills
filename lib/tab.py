@@ -55,6 +55,9 @@ SHORTENER_ENV = "AGENT_TAB_SHORTENER"
 # Set by the test runner (and the skills' test files): code under test that would name the
 # window it runs in (the developer's own) or ask the model does neither.
 OFF_ENV = "AGENT_TAB_OFF"
+# Set beside it where only the window a session runs in keeps its name (the e2e demo's): the
+# diff viewer windows a skill opens from there are still named in full, the model included.
+VIEWERS_ENV = "AGENT_TAB_VIEWERS"
 
 # What a title carries that a tab has no room for: a conventional-commit type and scope
 # (`feat(ui):`), a ticket id (`ABC-123`), brackets around either.
@@ -235,9 +238,9 @@ def ready(title):
 def _shorten_later(pane, icon, title, keep):
     """The model writes `title`'s short form in the background, and `finish` puts it in
     `pane`'s tab; with no pane, it is only kept for the next time."""
-    if os.environ.get(OFF_ENV):
+    if os.environ.get(OFF_ENV) and not (icon == VIEWER_ICON and os.environ.get(VIEWERS_ENV)):
         return
-    env = {k: v for k, v in os.environ.items() if k != "TMUX_PANE"}
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX_PANE", OFF_ENV)}
     if pane:
         env["TMUX_PANE"] = pane
     spawn([sys.executable, HOOK, "shorten", "--icon", icon] + (["--hold"] if keep else []) + [title], env)

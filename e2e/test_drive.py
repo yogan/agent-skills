@@ -435,6 +435,31 @@ class TestShowcaseLaunch(unittest.TestCase):
             self.assertIn(f'"PATH=${drive.SHOWCASE_PATH}" ', typed)
             self.assertLess(len(typed.encode()), 1024)
 
+    def test_the_window_keeps_its_name_and_sends_no_notification(self):
+        """For a talk and for a test: neither the skills, tmux nor a program in the window
+        renames it, while the viewers the skills open beside it are still named."""
+        sc = drive.Scenario("x", "x", cwd="/run/checkout", steps=[], window="!1 Review")
+        tmux, pane = mock.Mock(return_value="@7\n"), mock.Mock()
+        with mock.patch.object(drive, "tmux", tmux), mock.patch.object(drive, "Pane", return_value=pane), \
+                mock.patch.object(drive.subprocess, "run", return_value=mock.Mock(returncode=1)), \
+                mock.patch("builtins.print"):
+            drive.showcase(sc, "haiku", "s", pace=0)
+        made = tmux.call_args_list[0].args
+        self.assertEqual(made[made.index("-n") + 1], "!1 Review")
+        for env in (f"{drive.tab.OFF_ENV}=1", f"{drive.tab.VIEWERS_ENV}=1", "AGENT_NOTIFY_OFF=1"):
+            self.assertEqual(made[made.index(env) - 1], "-e")
+        typed = "".join(c.args[0] for c in pane.type.call_args_list)
+        self.assertNotIn(drive.tab.OFF_ENV, typed)                 # not unset again in the window
+        for opt in ("automatic-rename", "allow-rename"):
+            tmux.assert_any_call("set-option", "-w", "-t", "@7", opt, "off")
+
+    def test_the_talk_day_windows_are_named_for_the_audience(self):
+        import scenarios
+        names = {sc.name: sc.window for sc in scenarios.SCENARIOS if sc.name.startswith("stage-")}
+        self.assertEqual(names, {"stage-review": f"{drive.tab.REVIEW_ICON} !1 Review",
+                                 "stage-rereview": f"{drive.tab.REVIEW_ICON} !2 Re-Review",
+                                 "stage-rework": f"{drive.tab.REWORK_ICON} !3 Rework"})
+
 
 class TestCopy(unittest.TestCase):
     """A scenario on the rig runs in a copy of the rig that is its alone."""
