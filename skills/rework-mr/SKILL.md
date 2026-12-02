@@ -517,9 +517,9 @@ Per topic:
    answer each note, change what needs changing, and go back to step 2.
    - **Where cards are drawn**, each thread is a note card holding its whole exchange, every
      one numbered. Answer each with `threads.py hunk-reply <number> '<answer>'`: a few
-     sentences of plain text (`v2` is a pushed fix's window; `--replace` takes your last
-     answer back). The answer goes into its card, and under the note in the Hunk window
-     while that is open. The cards hold the answers: your message is at most one short
+     sentences, markdown welcome (identifiers in backticks; `v2` is a pushed fix's window;
+     `--replace` takes your last answer back). The answer goes into its card as written,
+     and under the note in the Hunk window, as a plain copy, while that is open. The cards hold the answers: your message is at most one short
      line of your own, such as what changes next, and never repeats or summarises them.
    - **Otherwise** each note prints as a block (where it is, the code it sits on, the note
      quoted): paste it verbatim, then your answer under it; the Stop hook holds a reply that

@@ -44,7 +44,9 @@ def setUpModule():
     folder = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(folder.cleanup)
     for owner, name, fake in ((F.hunk, "_run", lambda *a, **k: (1, "")),
-                              (F, "viewer_record_dir", lambda: folder.name)):
+                              (F, "viewer_record_dir", lambda: folder.name),
+                              # Nor keep an answer as written beside this machine's own.
+                              (F.hunk, "formatted_dir", lambda: os.path.join(folder.name, "fmt"))):
         unittest.addModuleCleanup(setattr, owner, name, getattr(owner, name))
         setattr(owner, name, fake)
 

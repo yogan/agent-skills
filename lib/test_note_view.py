@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -167,6 +168,20 @@ class TestCardMd(unittest.TestCase):
             "", "**You:**", "why a list?", "", "**Agent:**", "order matters", "",
             "**You:**", "so should we remove it?"])
         self.assertEqual(md.splitlines()[0], f"{note_view.ICON} · `a.py:1`")
+
+    def test_the_agent_s_answer_shows_as_it_wrote_it_though_the_window_holds_it_plain(self):
+        """Hunk shows markdown as typed, so the window has the answer plain; the card renders
+        markdown, and shows it as written. The person's own words are theirs, as typed."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with unittest.mock.patch.object(note_view.hunk, "formatted_dir", lambda: tmp.name), \
+                unittest.mock.patch.object(note_view.hunk, "owner_id", lambda: "me"):
+            note_view.hunk.keep_formatted("a1", "order `matters`")
+            note_view.hunk.keep_formatted("n2", "so **should** we remove it?")
+            md = self.card([*self.THREAD[:1], note("a1", "order matters", "agent", "n1"),
+                            note("n2", "so should we remove it?", parent="a1")])
+        self.assertIn("**Agent:**\norder `matters`\n", md)
+        self.assertIn("so should we remove it?", md)
 
     def test_a_removed_line_says_so_and_every_line_of_the_card_is_critical(self):
         n = {**note("n1", "gone?\n\nreally?"), "side": "old", "line": 4, "end": 5}

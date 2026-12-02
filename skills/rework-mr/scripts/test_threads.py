@@ -58,7 +58,9 @@ def setUpModule():
     for owner, name, fake in ((T.hunk, "keep_dir", lambda: None),
                               (T.hunk, "_run", lambda *a, **k: (1, "")),
                               (T, "WINDOW_DIR", folder.name),
-                              (T, "VIEW_DIR", os.path.join(folder.name, "view"))):
+                              (T, "VIEW_DIR", os.path.join(folder.name, "view")),
+                              # Nor keep an answer as written beside this machine's own.
+                              (T.hunk, "formatted_dir", lambda: os.path.join(folder.name, "fmt"))):
         unittest.addModuleCleanup(setattr, owner, name, getattr(owner, name))
         setattr(owner, name, fake)
 

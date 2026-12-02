@@ -40,6 +40,10 @@ def setUpModule():
     root = patch.object(S, "STATE_ROOT", state.name)
     root.start()
     unittest.addModuleCleanup(root.stop)
+    # Nor keep an answer as written beside this machine's own.
+    fmt = patch.object(S.hunk, "formatted_dir", lambda: os.path.join(state.name, "fmt"))
+    fmt.start()
+    unittest.addModuleCleanup(fmt.stop)
 
 
 def sh(*args, cwd):
@@ -574,6 +578,17 @@ class TestMoveNotes(unittest.TestCase):
         by = {n["id"]: n for n in w.notes}
         self.assertEqual([by[n["parent"]]["text"] if n["parent"] else None for n in w.notes],
                          [None, "why this block?", "it can be shorter"])
+
+    def test_a_moved_copy_of_an_answer_shows_in_its_card_as_written(self):
+        """The window holds an answer plain, the card as the agent wrote it; the copy is a
+        note of its own, so what was written goes with it."""
+        w = FakeWindow(self.THREAD)
+        with patch.object(S.hunk, "owner_id", lambda: "me"):
+            S.hunk.keep_formatted("mcp:2", "it can be `shorter`")
+            w.run(self.THREAD, [(356, 28, 356, 17)])
+            copy = next(n for n in w.notes if n["text"] == "it can be shorter")
+            self.assertNotEqual(copy["id"], "mcp:2")
+            self.assertEqual(S.hunk.formatted(copy), "it can be `shorter`")
 
     def test_deleted_code_says_so_in_the_label(self):
         w = FakeWindow(self.THREAD)

@@ -243,8 +243,10 @@ def card_md(exchange, hunk_lines, ref=None, topic=None, is_user=hunk.from_user, 
                           f"diff path={path} mark={first}-{last} side={side}")]
     for n in exchange["notes"]:
         out += ["", critical_manifest.mark(f"**{YOU if is_user(n) else AGENT}:**")]
+        # The agent's answer as it wrote it: the window holds it plain (`hunk.answer`).
+        text = n["text"] if is_user(n) else hunk.formatted(n)
         out += [critical_manifest.mark(row) if row.strip() else ""
-                for row in (n["text"] or "").splitlines() or [""]]
+                for row in (text or "").splitlines() or [""]]
     return "\n".join(out)
 
 

@@ -40,6 +40,8 @@ def setUpModule():
     for stub in (patch.object(hunk.tmux, "_records", lambda: []),
                  patch.object(hunk, "keep_dir", lambda: None),
                  patch.object(hunk, "mark_read_dir", lambda: os.devnull),
+                 # Nor keep an answer as written beside this machine's own.
+                 patch.object(hunk, "formatted_dir", lambda: None),
                  # No short title this machine's model wrote decides a window's name here.
                  patch.object(hunk.tab, "CACHE", os.devnull),
                  patch.object(hunk.tab, "spawn", lambda *a, **k: None)):
@@ -1634,6 +1636,44 @@ class TestSessionFiles(unittest.TestCase):
                            "hunk-extensions", "keep-notes", "src", "disk.ts")
         with open(src) as fh:
             self.assertIn(f"PRUNE_AFTER_MS = {hunk.KEEP_DAYS} * 24 * 60 * 60 * 1000", fh.read())
+
+class TestPlainInTheWindowFormattedInTheCard(unittest.TestCase):
+    """Hunk shows a note's text as typed: an answer with markdown in it read there as stray
+    backticks and asterisks. The window gets it plain, the note card as written."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for stub in (patch.object(hunk, "formatted_dir", lambda: tmp.name),
+                     patch.object(hunk, "owner_id", lambda: "me")):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def test_markdown_markers_are_taken_out(self):
+        self.assertEqual(hunk.plain("Use `retry_count`, **not** the *loop* or _this_."),
+                         "Use retry_count, not the loop or this.")
+        self.assertEqual(hunk.plain("See [the guide](https://example.com/g) first."),
+                         "See the guide first.")
+        self.assertEqual(hunk.plain("```py\nx = 1\n```"), "x = 1")
+        # What only looks like markdown stays.
+        self.assertEqual(hunk.plain("snake_case_name and 2 * 3 * 4"), "snake_case_name and 2 * 3 * 4")
+        self.assertEqual(hunk.plain("`a **b** c`"), "a **b** c")
+
+    def test_an_answer_goes_into_the_window_plain_and_into_the_card_as_written(self):
+        sent = []
+
+        def fake(argv, timeout=None, stdin=None):
+            sent.append(argv[argv.index("--summary") + 1])
+            return 0, json.dumps({"result": {"commentId": "mcp:4"}})
+        mine = {"id": "u1", "parent": None, "source": "user", "text": "why?"}
+        e = {"root": mine, "notes": [mine]}
+        with patch.object(hunk, "_run", fake):
+            self.assertEqual(hunk.answer("s1", e, "It keeps `retry_count` **as is**.")[0], "mcp:4")
+        self.assertEqual(sent, ["It keeps retry_count as is."])
+        back = {"id": "mcp:4", "source": "agent", "text": "It keeps retry_count as is."}
+        self.assertEqual(hunk.formatted(back), "It keeps `retry_count` **as is**.")
+        # The same id in another window, holding other text, is that window's own note.
+        self.assertEqual(hunk.formatted({**back, "text": "something else"}), "something else")
 
 
 if __name__ == "__main__":

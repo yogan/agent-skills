@@ -1236,15 +1236,95 @@ def answer(session_id, exchange, text, replace=False, is_user=from_user):
     """Answer `exchange` under the note `answering` names; (the new note's id or None, and
     with `replace` whether `last_answer` went, else None).
 
+    The window gets `text` plain (`plain`): Hunk shows a note's text as typed, so markdown
+    reads there as stray backticks and asterisks. The note card, which renders markdown,
+    shows it as written (`keep_formatted`).
+
     `replace` takes the agent's last answer back: one it got wrong would otherwise stay in
     the window above the corrected one, both read as said. The new answer goes in first and
     the old one only once it has landed, so a refused reply leaves the thread as it was,
     never unanswered. The caller has made sure `last_answer` is there."""
     old = last_answer(exchange, is_user) if replace else None
-    new = reply(session_id, answering(exchange, is_user), text)
+    new = reply(session_id, answering(exchange, is_user), plain(text))
+    if new:
+        keep_formatted(new, text)
     if not new or not replace:
         return new, None
     return new, bool(old and drop_note(session_id, old["id"]))
+
+
+# Markdown a note's text may carry, for `plain`. A code span is taken first, so what it holds
+# is kept as written.
+_FENCE = re.compile(r"^\s*(```|~~~)[^\n]*$", re.M)
+_CODE_SPAN = re.compile(r"(`+)(.+?)\1", re.S)
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)\s]*(?:\s+\"[^\"]*\")?\)")
+_STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", re.S)
+_EM = re.compile(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"
+                 r"|(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)", re.S)
+
+
+def plain(text):
+    """`text` with its markdown markers taken out, for a window that shows them as typed:
+    a code span's backticks, bold and italic marks, a fence's lines, and a link, which keeps
+    its text. A word with underscores in it (`snake_case`) is no italic, and stays."""
+    parts = _CODE_SPAN.split(_FENCE.sub("", text or ""))
+    out = []
+    # split() hands back [text, ticks, code, text, ticks, code, ..., text].
+    for i in range(0, len(parts), 3):
+        t = _LINK.sub(r"\1", parts[i])
+        t = _STRONG.sub(r"\2", t)
+        t = _EM.sub(lambda m: m.group(1) or m.group(2), t)
+        out.append(t)
+        if i + 2 < len(parts):
+            out.append(parts[i + 2])
+    return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+
+
+def formatted_dir():
+    """Where the agent's answers are kept as written (`keep_formatted`): beside the
+    keep-notes extension's files, in the user's state folder."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "agent-skills", "hunk-formatted")
+
+
+def _formatted_path():
+    folder = formatted_dir()
+    return session_file(folder, "formatted") if folder else None
+
+
+def _formatted():
+    path = _formatted_path()
+    got = _kept(path) if path else {}
+    return got if isinstance(got, dict) else {}
+
+
+def keep_formatted(note_id, text):
+    """Keep the answer `text` as written for the note `note_id`, which the window holds
+    plain (`answer`), so its note card can show it as written (`formatted`). Kept for this
+    agent session, not for the window: it outlives a reload, and a window closed and handed
+    over. Nothing is kept for a text with no markdown in it."""
+    path = _formatted_path()
+    if not (path and note_id) or plain(text) == (text or "").strip():
+        return
+    kept = _formatted()
+    kept[note_id] = text
+    prune_session_files(os.path.dirname(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(kept, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def formatted(n):
+    """The text of note `n` (`notes`' shape) as the agent wrote it: the copy `keep_formatted`
+    kept for its id, where the window still holds that copy's plain text (a note id is the
+    window's own, so another window's note of the same id holds other text); else the
+    window's."""
+    text = n.get("text") or ""
+    kept = _formatted().get(n.get("id") or "")
+    return kept if isinstance(kept, str) and plain(kept) == text.strip() else text
 
 
 def replaced(took_back):

@@ -62,8 +62,8 @@ State the plan in one line, then start.
    at a time where they need it.
    - **Where cards are drawn** (`sr notes` ends with `[review-ui] Shown to the user as a
      card.`), each diff note is a note card already in front of the author, holding the
-     whole exchange. Answer each with `sr reply <number> '<answer>'`: a few sentences of
-     plain text. It goes into its card, and under the note in the window while that is
+     whole exchange. Answer each with `sr reply <number> '<answer>'`: a few sentences,
+     markdown welcome (identifiers in backticks); the window gets a plain copy. It goes into its card, and under the note in the window while that is
      open; `--replace` takes your last answer back. Run `sr notes` and each `sr reply` as
      a call of its own, nothing chained before or after it, so the tool result ends on its
      card. The cards hold the answers: your message is at most one short line of your own,

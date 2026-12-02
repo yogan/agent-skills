@@ -711,8 +711,7 @@ python3 $SD/findings.py set <t> --state acked --iid <n>               # ● you'
 out…"), run `point <t> <file> <line> '<text>' --iid <n>` (`--old` for a removed line) first,
 before answering, whether or not you know of a Hunk window: the user often opens it with a
 card button whose output you never see. Your note goes on that line and the window jumps to it;
-write it, and every `reply`, as plain text, since Hunk shows backticks and asterisks as
-typed. Then answer in the chat in a sentence or two, saying where the note is. Only the places
+write it as plain text, since Hunk shows backticks and asterisks as typed. Then answer in the chat in a sentence or two, saying where the note is. Only the places
 they asked about, never a review of your own. Where `point` refuses (no window, it shows another
 topic, a line its diff does not show), name `file:line` in the chat instead. When they say done,
 or press Read hunk notes (the card offers it while notes wait), run `notes <t> --iid <n>`: `<t>`'s
@@ -720,8 +719,9 @@ notes alone (the current topic's where none is named), as notes belong to the to
 written on and another topic's wait for its own card. While a topic has notes not answered yet,
 every command that acts on it (post, resolve, ack, drop, a draft stored) refuses until they are.
 Where cards are drawn, each thread is a note card holding its whole exchange, every one
-numbered: answer each with `reply <number> '<answer>' --iid <n>`, a few sentences of plain text
-(`--replace` takes your last answer back). Your answer goes into its card, and under the note in
+numbered: answer each with `reply <number> '<answer>' --iid <n>`, a few sentences, markdown
+welcome (identifiers in backticks): the Hunk window gets a plain copy, the card shows it as
+written (`--replace` takes your last answer back). Your answer goes into its card, and under the note in
 the Hunk window while that shows it. The cards hold the answers: your message is at most one
 short line of your own, such as what changes next, and never repeats or summarises them.
 Otherwise each note prints as a block (where it is, the code it sits on, the note quoted):

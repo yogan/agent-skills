@@ -391,6 +391,9 @@ def recreate(sid, thread, line, label):
                              YOU if is_author(n) else "agent")
             if not rid:
                 break
+            if not is_author(n):
+                # The copy is a note of its own: the card shows it as written, as before.
+                hunk.keep_formatted(rid, hunk.formatted(n))
             copy_of[n["id"]] = rid
             made.append(rid)
     if len(made) == len(thread):
