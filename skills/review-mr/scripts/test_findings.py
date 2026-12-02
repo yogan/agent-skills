@@ -5210,6 +5210,30 @@ class TestViewerMovesOn(ViewerCase):
         self.assertEqual(code, 1)
         self.assertIn("did not answer", err)
 
+    def test_no_window_opens_while_a_closed_one_s_notes_wait(self):
+        """A live test: the user closed the window with a follow-up unanswered, and a
+        "Review in hunk" press drawn before that opened a fresh window without the note,
+        while nothing handed the note to the model — and the topic it showed would have
+        taken the note for its own."""
+        state = new_state(topics=[{"id": "t2", "thread_ids": []}, {"id": "t3", "thread_ids": []}])
+        closed = (["/k/7.json"], [FakeViewer.note("user:5", "user", "and then?", file="a.py", line=3)])
+        with patch.object(F, "viewer_window", lambda: None), \
+                patch.object(F.hunk, "owner_id", lambda: "me"), \
+                patch.object(F.hunk, "installed", lambda: True), \
+                patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: closed), \
+                patch.object(F, "picked_fix", return_value={"ends": ("a", "b")}), \
+                patch.object(F.fix_refs, "patch", return_value="diff --git a/x b/x\n"), \
+                patch.object(F.fix_refs, "show", side_effect=AssertionError("opened")), \
+                patch.object(F, "get_worktree", return_value="/wt"):
+            F.mark_shown("s1", 1, "t2", self.LOAD, "old patch")  # the window showed t2
+            _, err, code = self.run_cli("hunk-show", "t3", state=state)
+            with self.assertRaises(F.NotesNotCleared) as diff_show:   # `diff t3 --show`
+                F.clear_notes_before_load(self.CTX, 1, ["patch", "/d/diff-t3.patch"], "p")
+        self.assertEqual(code, 1)
+        self.assertIn("1 note of yours on ◈ t2 not answered yet", err)
+        self.assertIn("`findings.py notes t2`", err)
+        self.assertIn("findings.py notes t2", str(diff_show.exception))
+
 
 class TestPointingOut(ViewerCase):
     def test_a_point_goes_on_the_topic_shown_and_says_where(self):
@@ -5439,7 +5463,8 @@ class TestReadingNotes(ViewerCase):
                 patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: closed):
             got = F.viewer_window_state(self.CTX["slug"], 1)
             other = F.viewer_window_state(self.CTX["slug"], 2)
-        self.assertEqual(got, {"open": True, "topic": "t3", "notes": 3, "by_topic": {"t3": 1, "t2": 1, "": 1}})
+        self.assertEqual(got, {"open": True, "topic": "t3", "notes": 3, "by_topic": {"t3": 1, "t2": 1, "": 1},
+                               "closed_by_topic": {"": 1}})
         self.assertEqual(other["open"], False)                    # it shows another MR
         self.assertEqual(len(w.notes), 3)
         self.assertTrue(os.path.exists(F.kept_notes_path(self.CTX, 1)))

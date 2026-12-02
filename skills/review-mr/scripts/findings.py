@@ -3741,7 +3741,8 @@ VIEWER_MARK = "@review-mr-shown"
 
 class NotesNotCleared(Exception):
     """The diff viewer window could not be asked for the user's notes in it, or could not
-    clear them, so it was left holding what it had rather than loaded over them."""
+    clear them, so it was left holding what it had rather than loaded over them; or a
+    window the user closed left notes not answered yet (`closed_notes_wait`)."""
 
 
 def viewer_window():
@@ -3803,7 +3804,11 @@ def clear_notes_before_load(ctx, iid, args, text):
     notes are kept first whatever comes next.
 
     Raises `NotesNotCleared` where the viewer cannot say which notes it holds, or cannot clear
-    them: the window is then left as it is, and nothing is to be loaded into it."""
+    them: the window is then left as it is, and nothing is to be loaded into it. And where a
+    window the user closed left notes of theirs not answered yet (`closed_notes_wait`):
+    nothing then opens a window before they are read."""
+    if why := closed_notes_wait(ctx["slug"], iid):
+        raise NotesNotCleared(why)
     sid = viewer_window()
     if not sid:
         return
@@ -3820,6 +3825,26 @@ def clear_notes_before_load(ctx, iid, args, text):
     if not hunk.clear_all_notes(sid):
         raise NotesNotCleared("the notes in the Hunk window could not be cleared, so it was left "
                          "holding what it had")
+
+
+def closed_notes_wait(slug, iid):
+    """Why no Hunk window may open or reload for MR `iid` yet, or "": a window of this
+    session the user closed left notes of theirs not answered yet. Opened anyway, the new
+    window starts without them, nothing hands them to the model, and the topic it shows
+    takes them for its own (`last_shown`). A stale "Review in hunk" press is what opens
+    one: a card whose buttons were drawn before the window closed. Mirrors threads.py's
+    `refuse_while_closed_notes`."""
+    if not (viewer_ever_shown(iid) and hunk.installed()):
+        return ""
+    u = unread_notes(slug, iid)
+    n = len(hunk.waiting(u["closed"]))
+    if not n:
+        return ""
+    tid = u["closed_topic"]
+    on = f" on {tref(tid)}" if tid else ""
+    return (f"the Hunk window you closed left {n} note{'' if n == 1 else 's'} of yours{on} "
+            f"not answered yet: read them first (`findings.py notes{' ' + tid if tid else ''}`) "
+            "and answer each; a Hunk window opens again after that")
 
 
 def keep_viewer_notes(ctx, iid, topic, notes, load=None):
@@ -4048,11 +4073,16 @@ def viewer_window_state(slug, iid):
     whether it is open, the topic it shows, how many of the user's notes wait for the agent
     (None where the viewer could not be asked) — in it and not answered there, kept from a
     diff it moved on from, or left in a window the user closed — and how many of them are
-    each topic's (`notes_by_topic`). Only reads: `notes` is what hands them over."""
+    each topic's (`notes_by_topic`), and of those how many a window the user closed left.
+    Only reads: `notes` is what hands them over."""
     u = unread_notes(slug, iid)
     by = notes_by_topic(u)
+    # Of those, the ones a window the user closed left: answered in their card alone.
+    n = len(hunk.waiting(u["closed"])) if u["known"] else None
+    closed = None if n is None else ({u["closed_topic"]: n} if n else {})
     return {"open": bool(u["sid"]), "topic": u["shows"].get("topic"),
-            "notes": None if by is None else sum(by.values()), "by_topic": by}
+            "notes": None if by is None else sum(by.values()), "by_topic": by,
+            "closed_by_topic": closed}
 
 
 def notes_may_wait(state):

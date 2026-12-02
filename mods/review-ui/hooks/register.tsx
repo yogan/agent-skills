@@ -392,11 +392,15 @@ const setReview = async ($: EngineInterface, state: ReviewState, s?: ReviewSessi
 // Only while the window is open: a closed one takes no new note, and reading its notes reads
 // the state again anyway. A window left open with nothing happening is asked less often
 // (`HUNK_IDLE_EVERY` periods), as soon as nothing changed for `HUNK_IDLE_MS`; any change,
-// from this check or another state read, makes it frequent again.
+// from this check or another state read, makes it frequent again. In the periods between,
+// tmux alone is asked how many windows this session owns (`ownWindows`): one closed meanwhile
+// has the viewer asked at once, so a closed window is noticed within a period however long
+// it sat idle.
 let isProbing = false
 let probeSeen = ''
 let probeChangedAt = 0
 let probePeriods = 0
+let probeWindows: number | null = null
 const probeHunk = async ($: EngineInterface) => {
   if (isProbing || isMoving || isPressing) return
   const { s, r } = await known($)
@@ -407,29 +411,67 @@ const probeHunk = async ($: EngineInterface) => {
   const seen = JSON.stringify(h)
   if (seen !== probeSeen) { probeSeen = seen; probeChangedAt = now; probePeriods = 0 }
   probePeriods += 1
-  if (now - probeChangedAt > HUNK_IDLE_MS && probePeriods % HUNK_IDLE_EVERY !== 0) return
+  const isIdle = now - probeChangedAt > HUNK_IDLE_MS && probePeriods % HUNK_IDLE_EVERY !== 0
   isProbing = true
   try {
-    const out = await runScript($, s, ['hunk-window'], undefined, 8_000)
-    if (out.exitCode !== 0) return
-    const got = JSON.parse(out.stdout) as { open?: unknown; notes?: unknown; topic?: unknown; by_topic?: unknown }
-    const next = {
-      open: got.open === true,
-      notes: typeof got.notes === 'number' ? got.notes : null,
-      ...('topic' in got ? { topic: typeof got.topic === 'string' ? got.topic : null } : {}),
-      ...('by_topic' in got ? { by_topic: got.by_topic && typeof got.by_topic === 'object' ? got.by_topic as Record<string, number> : null } : {}),
+    if (isIdle) {
+      const n = await ownWindows($)
+      const isSame = n === null || probeWindows === null || n === probeWindows
+      if (n !== null) probeWindows = n
+      if (isSame) return
     }
-    const now = await read($, review)
-    if (!now?.hunk || (await read($, working)) || (await read($, busy))) return
-    const merged = { ...now.hunk, ...next }
-    if (merged.open === now.hunk.open && merged.notes === now.hunk.notes && merged.topic === now.hunk.topic
-      && JSON.stringify(merged.by_topic ?? null) === JSON.stringify(now.hunk.by_topic ?? null)) return
-    await update($, review, prev => (prev?.hunk ? { ...prev, hunk: { ...prev.hunk, ...next } } : prev))
+    // The count beside every full ask, so an idle period has one to compare with.
+    const [, n] = await Promise.all([askHunk($, s), isIdle ? Promise.resolve(probeWindows) : ownWindows($)])
+    probeWindows = n
   } catch {
     // the next period asks again
   } finally {
     isProbing = false
   }
+}
+
+// How many tmux windows this session's own (lib/hunk.py marks each Hunk window it opens with
+// the session's id), or null where tmux could not say. One tmux call, no Hunk and no script.
+const ownWindows = async ($: EngineInterface): Promise<number | null> => {
+  try {
+    const out = await $.process.run(['tmux', 'list-windows', '-a', '-F', '#{@agent-skills-owner}'], { timeoutMs: 3_000 })
+    if (out.exitCode !== 0) return null
+    const id = await $.session.id()
+    return out.stdout.split('\n').filter(l => l.trim() === id).length
+  } catch {
+    return null
+  }
+}
+
+// The viewer asked (`hunk-window`) and its answer put in the state where it changed, which
+// draws the buttons again. Whether it changed; false where it could not be asked, or a turn
+// or another press read the state meanwhile.
+// `isPress`: asked for a press, which holds the band busy meanwhile itself.
+const askHunk = async ($: EngineInterface, s: ReviewSession, isPress = false): Promise<boolean> => {
+  const out = await runScript($, s, ['hunk-window'], undefined, 8_000)
+  if (out.exitCode !== 0) return false
+  let got: { open?: unknown; notes?: unknown; topic?: unknown; by_topic?: unknown; closed_by_topic?: unknown }
+  try {
+    got = JSON.parse(out.stdout)
+  } catch {
+    return false
+  }
+  const counts = (v: unknown) => (v && typeof v === 'object' ? v as Record<string, number> : null)
+  const next = {
+    open: got.open === true,
+    notes: typeof got.notes === 'number' ? got.notes : null,
+    ...('topic' in got ? { topic: typeof got.topic === 'string' ? got.topic : null } : {}),
+    ...('by_topic' in got ? { by_topic: counts(got.by_topic) } : {}),
+    ...('closed_by_topic' in got ? { closed_by_topic: counts(got.closed_by_topic) } : {}),
+  }
+  const now = await read($, review)
+  if (!now?.hunk || (await read($, working)) || (!isPress && (await read($, busy)))) return false
+  const merged = { ...now.hunk, ...next }
+  if (merged.open === now.hunk.open && merged.notes === now.hunk.notes && merged.topic === now.hunk.topic
+    && JSON.stringify(merged.by_topic ?? null) === JSON.stringify(now.hunk.by_topic ?? null)
+    && JSON.stringify(merged.closed_by_topic ?? null) === JSON.stringify(now.hunk.closed_by_topic ?? null)) return false
+  await update($, review, prev => (prev?.hunk ? { ...prev, hunk: { ...prev.hunk, ...next } } : prev))
+  return true
 }
 
 // One update check at a time: one that outlasts its period would otherwise ask GitLab again
@@ -2215,6 +2257,9 @@ const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState
       const but = ran.exitCode === POSTED_BUT ? lastLine(ran.stderr) : ''
       if (ran.exitCode !== 0 && !but) {
         await update($, notice, () => ({ text: lastLine(ran.stderr) || `${label} failed`, isError: true }))
+        // What refused it may be something the buttons were drawn without (notes a closed
+        // Hunk window left): the state read again draws the ones that hold now.
+        await refresh($, s)
         return false
       }
       if (pressed) await finish(pressed, ran.stdout)
@@ -2250,6 +2295,20 @@ const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState
   const pressOn = async (b: BandButton, ev: { surface?: string }) => {
     if (!topic && !['sync', 'own-done', 'settle', 'ask', 'fill', 'own-step', 'explainer'].includes(b.press.kind)) return
     const t = topic?.id ?? ''
+    // A Hunk key was drawn from the viewer's last answer, which an idle window is asked for
+    // only now and then (`probeHunk`): the viewer is asked first, and a key the answer has
+    // changed is drawn anew instead of pressed. Pressed off an old answer, Review in hunk
+    // opened a fresh window while the one just closed had left a note waiting.
+    if (HUNK_KEYS.includes(b.key) && r.hunk) {
+      await update($, busy, () => b.label)
+      let isChanged = false
+      try {
+        isChanged = await askHunk($, s, true)
+      } finally {
+        await update($, busy, () => null)
+      }
+      if (isChanged) return
+    }
     switch (b.press.kind) {
       case 'own-step': {
         const to = b.press.to ?? stepOwn(r, own?.id, b.press.by)

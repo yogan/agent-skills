@@ -2269,16 +2269,32 @@ def notes_by_topic(u):
     return by
 
 
+def closed_by_topic(u):
+    """{topic: how many of its waiting threads a window the user closed left} of
+    `unread_notes`, as `notes_by_topic` counts them: those are answered in their note card
+    alone, as no window holds them any more. None where a window could not be asked."""
+    if not u["known"]:
+        return None
+    by = {}
+    for topic, n in [(u["work"]["topic"], len(u["work"]["left_waiting"])),
+                     (u["view"]["topic"], len(u["view"]["closed_waiting"]))]:
+        if n:
+            by[topic] = by.get(topic, 0) + n
+    return by
+
+
 def hunk_window(state=None):
     """The diff viewer's windows, where this session opened them: whether one is open, how
-    many notes of the user's wait for an answer (None where it could not be asked), and how
-    many of them are each topic's (`notes_by_topic`). The card of a topic with notes offers
-    nothing but to read them."""
+    many notes of the user's wait for an answer (None where it could not be asked), how
+    many of them are each topic's (`notes_by_topic`), and of those how many a window the
+    user closed left (`closed_by_topic`). The card of a topic with notes offers nothing but
+    to read them, and words its prompt by where they are."""
     root = (_git("rev-parse", "--show-toplevel") or "").strip()
     u = unread_notes(root, state)
     by = notes_by_topic(u)
     return {"open": bool(u["work"]["sid"] or u["view"]["sid"]),
-            "notes": None if by is None else sum(by.values()), "by_topic": by}
+            "notes": None if by is None else sum(by.values()), "by_topic": by,
+            "closed_by_topic": closed_by_topic(u)}
 
 
 def notes_may_wait(root, state):
@@ -2321,6 +2337,25 @@ def refuse_while_notes(state, tid):
         die(f"{tref(tid)} has {n} note{'' if n == 1 else 's'} of yours in the Hunk window not "
             f"answered yet: read them first (`threads.py hunk-notes {tid}`) and answer each, "
             "then go on with it.")
+
+
+def refuse_while_closed_notes(root, state):
+    """Dies where a Hunk window of this session the user closed left notes of theirs not
+    answered yet, before anything opens or reloads a Hunk window. Opened anyway, the new
+    window starts without them, nothing hands them to the model, and the window it opens
+    takes them for its own topic's. A stale "Review in hunk" press is what opens one: a
+    card whose buttons were drawn before the window closed. Mirrors findings.py's."""
+    if not root or not notes_may_wait(root, state):
+        return
+    u = unread_notes(root, state)
+    work, view = u["work"], u["view"]
+    for topic, n in ((work["topic"], len(work["left_waiting"])),
+                     (view["topic"], len(view["closed_waiting"]))):
+        if n:
+            tid = topic or current_topic(state)
+            die(f"the Hunk window you closed left {n} note{'' if n == 1 else 's'} of yours "
+                f"on {tref(tid)} not answered yet: read them first (`threads.py hunk-notes "
+                f"{tid}`) and answer each; a Hunk window opens again after that.")
 
 
 def you_last(state, t):
@@ -4832,6 +4867,7 @@ def main():
         # view window (never the working-diff window of the same checkout, `hunk.find_view`).
         t = topic_for(state, args.topic) or die(f"no topic {args.topic}")
         root = (_git("rev-parse", "--show-toplevel") or "").strip()
+        refuse_while_closed_notes(root, state)
         ends = kept_fix(state, t, args.push) or die(f"{tref(args.topic)} has no pushed fix kept "
                                                     "in git to show: its diff link is all there is")
         # Its notes on another fix kept and cleared first: loaded over, they would move onto
@@ -4849,6 +4885,7 @@ def main():
         diff = working_diff()
         if not diff.strip():
             die("nothing in the working tree to show")
+        refuse_while_closed_notes(root, state)
         shown = hunk.show_working_diff(root, viewer_name(state, args.topic), diff_stat(diff)) if root else None
         if not shown:
             die("the Hunk window did not open with this fix: it needs hunk inside tmux, and "

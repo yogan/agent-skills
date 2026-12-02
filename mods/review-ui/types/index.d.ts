@@ -154,8 +154,10 @@ export type ReviewState = {
   // pushed fix, review-mr's for `topic`): whether one is open, how many notes the user left
   // there that are not read yet (null where the viewer could not be asked), and how many of
   // them each topic has (`by_topic`; "" for notes whose topic could not be told, which are
-  // the current topic's). A topic with notes offers nothing but to read them.
-  hunk?: { open: boolean; notes: number | null; topic?: string | null; by_topic?: Record<string, number> | null } | null
+  // the current topic's). A topic with notes offers nothing but to read them. Of those, how
+  // many a window the person closed left (`closed_by_topic`, counted the same way): they are
+  // answered in their note card alone, and Read hunk notes says where they are.
+  hunk?: { open: boolean; notes: number | null; topic?: string | null; by_topic?: Record<string, number> | null; closed_by_topic?: Record<string, number> | null } | null
   // review-mr: the current topic's draft, while it is not posted yet: the sidebar shows it
   // under the lines it will be posted on.
   draft_text?: string | null

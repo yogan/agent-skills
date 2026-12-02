@@ -52,7 +52,11 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
   const answer = (o: Out) => ({
     value: { exitCode: o.exitCode ?? 0, stdout: o.stdout, stderr: o.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false },
   })
+  const tmuxRan: (readonly string[])[] = []
   on('process.run', ($, e) => {
+    // tmux, asked how many windows the session owns (register.tsx's `ownWindows`): kept apart
+    // from the script's runs, and with no tmux unless the test gives one.
+    if (e.argv[0] === 'tmux') { tmuxRan.push(e.argv); return answer(extra.tmux ?? { stdout: '', exitCode: 1 }) }
     ran.push({ argv: e.argv, env: e.init?.env, cwd: e.init?.cwd, stdin: e.init?.stdin })
     const cmd = e.argv[2] ?? ''
     if (cmd === 'state') {
@@ -66,7 +70,11 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
     if (cmd === 'quote' && extra['quote moves']) { at += 1; return answer(extra['quote moves']) }
     if (cmd === 'quote') return answer(extra.quote ?? { stdout: view(e.argv[3] ?? '') })
     // The viewer's own check (`probeHunk`) reads the viewer alone and never moves the state.
-    if (cmd === 'hunk-window') return answer(extra['hunk-window'] ?? { stdout: '{"open":false,"notes":0}' })
+    // Unless the test says otherwise, it answers what the state it is in says of the viewer.
+    if (cmd === 'hunk-window') {
+      const now = JSON.parse(states[Math.min(at, states.length - 1)] || '{}') as { hunk?: object | null }
+      return answer(extra['hunk-window'] ?? { stdout: JSON.stringify(now.hunk ?? { open: false, notes: 0 }) })
+    }
     // A file or a push picked in the sidebar is answered apart where the test gives it
     // (`code --file <f>`, `code --push <n>`).
     const picked = (flag: string) => {
@@ -115,12 +123,12 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
   on('ui.close', ($, e) => { panes.splice(panes.indexOf(e.id), 1); return undefined as never })
   on('ui.panes', () => ({ value: panes.map(id => ({ id, title: 'x', isShown: true, isFocused: false, isPlaced: true })) }))
   // `move`: the script's state moves on by something the mod did not run (the model's call).
-  const w = { ran, placed, prompts, filled, turns, tool, rows, written, files, panes, opened, clock, held, move: () => { at += 1 } }
+  const w = { ran, tmuxRan, placed, prompts, filled, turns, tool, rows, written, files, panes, opened, clock, held, move: () => { at += 1 } }
   lastWorld = w
   return w
 }
 
-type World = { move: () => void; held: Promise<void>[]; clock: { now: number }; ran: { argv: readonly string[]; env?: Record<string, string>; cwd?: string; stdin?: string }[]; placed: string[]; prompts: string[]; filled: string[]; turns: { n: number }; tool: { stdout: string }; rows: ReturnType<typeof mock.session>; written: string[]; files: Record<string, string>; panes: string[]; opened: string[] }
+type World = { tmuxRan: (readonly string[])[]; move: () => void; held: Promise<void>[]; clock: { now: number }; ran: { argv: readonly string[]; env?: Record<string, string>; cwd?: string; stdin?: string }[]; placed: string[]; prompts: string[]; filled: string[]; turns: { n: number }; tool: { stdout: string }; rows: ReturnType<typeof mock.session>; written: string[]; files: Record<string, string>; panes: string[]; opened: string[] }
 let lastWorld: World | undefined
 
 // Whether a run went with a press's proof (lib/press.py): a secret drawn for it, and a file
@@ -3778,6 +3786,65 @@ test('rework-mr: notes left in a diff viewer closed since are still read first',
   expect(w.prompts[0]).not.toMatch(/in the window|under the note/)
 })
 
+// Where the threads are words the prompt: left by a window the person closed while another
+// is open beside it, they are answered in their cards alone, and the open window is not
+// called theirs.
+test('rework-mr: notes a closed Hunk window left are read from the window closed, though another is open', async ($, on) => {
+  const hunk = { open: true, notes: 1, by_topic: { t1: 1 }, closed_by_topic: { t1: 1 } }
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk })])
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  await ui.press({ key: 'hunk-notes' })
+  await ui.unmount()
+  expect(w.prompts[0]).toMatch(/fix from the Hunk window I closed \(`hunk-notes t1`\).*it goes into its card\./)
+  expect(w.prompts[0]).not.toMatch(/in the Hunk window|under the note/)
+})
+
+test('rework-mr: notes both in the open Hunk window and from a closed one say so', async ($, on) => {
+  const hunk = { open: true, notes: 3, by_topic: { t1: 3 }, closed_by_topic: { t1: 1 } }
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk })])
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  await ui.press({ key: 'hunk-notes' })
+  await ui.unmount()
+  expect(w.prompts[0]).toMatch(/fix in the Hunk window and from the one I closed .*it goes into its card, and under the note in the Hunk window for those still in it\./)
+})
+
+// A live test: the window was closed with a follow-up unanswered while the viewer was asked
+// only now and then, so the card still offered Review in hunk; the press opened a fresh window
+// without the note, and nothing handed it to the model. The viewer is asked first now.
+test('rework-mr: a Hunk key pressed off an old answer of the viewer is drawn anew, not run', async ($, on) => {
+  const answer = { stdout: '{"open": false, "notes": 1, "by_topic": {"t1": 1}, "closed_by_topic": {"t1": 1}}' }
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 0 } })],
+    { get 'hunk-window'() { return answer } })
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Ack and push', 'Review in hunk', 'Show sidebar'])
+  await ui.press({ key: 'hunk' })
+  await ui.unmount()
+  const ran = w.ran.map(r => r.argv.slice(2).join(' '))
+  expect(ran).toContain('hunk-window --iid 42')
+  expect(ran).not.toContain('hunk-show t1 --iid 42')
+  const after = await mountStep($, 'terminal')
+  expect(await labels(after)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
+  await after.unmount()
+  expect(w.prompts).toEqual([])
+})
+
+// A press the script refused may have been drawn without what refused it: the state is read
+// again, so the buttons drawn are the ones that hold.
+test('rework-mr: a refused press reads the state again', async ($, on) => {
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 0 } })],
+    { 'hunk-show': { stdout: '', exitCode: 1, stderr: 'error: the Hunk window you closed left 1 note of yours on t1 not answered yet' } })
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  const before = w.ran.length
+  await ui.press({ key: 'hunk' })
+  await ui.unmount()
+  const ran = w.ran.slice(before).map(r => r.argv[2])
+  expect(ran.slice(ran.indexOf('hunk-show'), ran.indexOf('hunk-show') + 2)).toEqual(['hunk-show', 'state'])
+})
+
 // The viewer being open was learnt only from a state read, and the state was read again only
 // once it was known open: notes showed up after some other press, never by themselves.
 test('rework-mr: while a fix waits for its push, each update check reads the state again, so notes show up by themselves', async ($, on) => {
@@ -3858,6 +3925,37 @@ test('rework-mr: a diff viewer left open with nothing changing is asked less oft
   const after = asked()
   await period()
   expect(asked()).toBe(after + 1)                       // changed: every period again
+})
+
+// Asked only now and then while idle, a window closed meanwhile went unnoticed for up to 30
+// seconds: tmux is asked each period how many windows the session owns, and one fewer has the
+// viewer asked at once.
+test('rework-mr: a diff viewer closed while idle is noticed within a period', async ($, on) => {
+  const tick = heldClock(on)
+  on('tool.register' as never, (() => ({ value: undefined })) as never)
+  on('session.start' as never, ((_: unknown, e: object) => e) as never)
+  const answer = { stdout: '{"open": true, "notes": 0}' }
+  const windows = { stdout: 's-1\n\nother\n' }
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })], { hunk: { open: true, notes: 0 } })],
+    { get 'hunk-window'() { return answer }, get tmux() { return windows } })
+  await (($ as unknown as { session: { start: (e: object) => Promise<unknown> } }).session.start({ source: 'startup', cwd: '/wt' }))
+  await openRework($, w, reworkView('t1'))
+  const asked = () => w.ran.filter(r => r.argv[2] === 'hunk-window').length
+  const period = async () => { w.clock.now += HUNK_PROBE_MS; await tick.probe() }
+  await period()
+  w.clock.now += 61_000                                 // idle: past the sixth period's ask
+  for (let i = 0; i < 5; i += 1) await period()
+  const before = asked()
+  await period()
+  expect(asked()).toBe(before)                          // idle, the window still there: not asked
+  expect(w.tmuxRan.at(-1)).toEqual(['tmux', 'list-windows', '-a', '-F', '#{@agent-skills-owner}'])
+  windows.stdout = '\nother\n'                          // the person closed it
+  answer.stdout = '{"open": false, "notes": 1, "by_topic": {"t1": 1}, "closed_by_topic": {"t1": 1}}'
+  await period()
+  expect(asked()).toBe(before + 1)
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Read hunk notes (1)', 'Show sidebar'])
+  await ui.unmount()
 })
 
 // The push refuses while notes wait (threads.py's `push`): the card offers none until they are
