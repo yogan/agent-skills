@@ -80,11 +80,13 @@ MAX_NOTES = 3
 # and waiting longer just delays the inline fallback the caller will end up using.
 TIMEOUT = 10
 
-# How long to wait for a freshly spawned viewer to register with the daemon: 20 polls a
-# quarter-second apart, so 5 seconds in all. It is a TUI starting up, so this is startup
-# latency, not work — and the whole budget is only ever spent on a viewer that never
-# arrives, which ends in the inline fallback.
-SPAWN_TRIES, SPAWN_DELAY = 20, 0.25
+# How long to wait for a freshly spawned viewer to register with the daemon: up to 60 polls
+# a quarter-second apart, so 15 seconds in all. It is a TUI starting up, so this is startup
+# latency, not work — but the first viewer after a long idle also starts Hunk's daemon,
+# which has been seen to take well over 5 seconds. The budget is only ever spent in full on
+# a viewer whose window is still open and has not registered yet: one whose window has gone
+# (the viewer exited) is given up on at the next poll.
+SPAWN_TRIES, SPAWN_DELAY = 60, 0.25
 
 
 def _run(argv, timeout=TIMEOUT, stdin=None):
@@ -265,6 +267,8 @@ def spawn_session(repo, label, owner, sleep=None, cmd="hunk diff HEAD", view=Fal
         for s in sessions():
             if _pane_of(s) == pane:
                 return s.get("sessionId")
+        if not _pane_alive(pane):
+            break
         sleep(SPAWN_DELAY)
     # The viewer never registered, so this window holds no diff anyone was told to look
     # at — and because it has no session, the next topic would not find it either and
@@ -272,6 +276,14 @@ def spawn_session(repo, label, owner, sleep=None, cmd="hunk diff HEAD", view=Fal
     # of dead windows behind. Only ever this pane, which tmux just handed us.
     _run(["tmux", "kill-window", "-t", pane])
     return None
+
+
+def _pane_alive(pane):
+    """Whether a pane still runs its command. A window's command that exits takes the window
+    with it, so tmux then no longer knows the pane at all; one kept open after its command
+    exited (`remain-on-exit`) reports it dead."""
+    rc, out = _run(["tmux", "display-message", "-p", "-t", pane, "#{pane_dead}"])
+    return rc == 0 and out.strip() != "1"
 
 
 def close_session(session_id, owner):

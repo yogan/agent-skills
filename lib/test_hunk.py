@@ -301,6 +301,38 @@ class TestOwnership(HunkCase):
                                                  sleep=lambda _s: None))
         self.assertIn(["tmux", "kill-window", "-t", "%9"], fake.calls)
 
+    def test_a_viewer_slow_to_register_is_waited_for_while_its_window_is_open(self):
+        """The first viewer after a long idle starts Hunk's daemon too, which has taken
+        longer than 5 seconds: closing the window then flashes it and fails the show."""
+        fake = FakeRun(new_pane="%9", register=False)
+        polls = []
+
+        def slow(argv, timeout=None, stdin=None):
+            if argv[:3] == ["hunk", "session", "list"]:
+                polls.append(1)
+                if len(polls) == 30:      # 7.5 seconds in, at a quarter-second a poll
+                    fake.sessions.append(session("new", REPO, "%9"))
+            return fake(argv, timeout, stdin)
+        with patch.object(hunk, "_run", slow):
+            self.assertEqual(hunk.spawn_session(REPO, "!123", "me", sleep=lambda _s: None),
+                             "new")
+        self.assertNotIn(["tmux", "kill-window", "-t", "%9"], fake.calls)
+
+    def test_a_viewer_whose_window_went_away_is_not_waited_for(self):
+        """A viewer that exited took its window with it: no point in waiting the rest of
+        the budget for it."""
+        fake = FakeRun(new_pane="%9", register=False)
+        sleeps = []
+
+        def gone(argv, timeout=None, stdin=None):
+            if argv[:2] == ["tmux", "display-message"] and argv[-1] == "#{pane_dead}":
+                fake.calls.append(argv)
+                return 1, ""
+            return fake(argv, timeout, stdin)
+        with patch.object(hunk, "_run", gone):
+            self.assertIsNone(hunk.spawn_session(REPO, "!123", "me", sleep=sleeps.append))
+        self.assertEqual(sleeps, [])
+
     def test_a_window_that_cannot_be_marked_is_closed_again(self):
         """The mark is the window's whole identity. Left unmarked it still serves THIS
         pointer, then becomes invisible to `find_session` for ever — a new viewer every
