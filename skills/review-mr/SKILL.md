@@ -56,7 +56,7 @@ before the call that shows the card, and the turn ends on the card. Text after i
 the user's decision, and a retelling of the card there only makes them scroll. Where a rule
 below orders a pasted view first and your reasoning after it, a card turns that round: your
 reasoning, then the card. Answers to diff notes are the exception: each lives in its note card,
-so your message after them is empty (*The re-review loop*).
+so your message after them is `·` alone (*The re-review loop*).
 
 0. **Your first reply in a session is an opener, pasted whole.** Before anything else —
    no "picking up where we left off", no summary of what is left, no question:
@@ -729,9 +729,10 @@ Where cards are drawn, each thread is a note card holding its whole exchange, ev
 numbered: answer each with `reply <number> '<answer>' --iid <n>`, a few sentences, markdown
 welcome (identifiers in backticks): the Hunk window gets a plain copy, the card shows it as
 written (`--replace` takes your last answer back). Your answer goes into its card, and under the note in
-the Hunk window while that shows it. The cards hold the answers, so your message is empty: no
-retelling of an answer, no word on any button. Only what you must tell that no answer holds (a
-note asked for what you could not do) gets one short line.
+the Hunk window while that shows it. The cards hold the answers, so your message is exactly `·` (a
+middle dot; the chat hides it): no retelling of an answer, no word on any button. Only what you
+must tell that no answer holds (a note asked for what you could not do) gets one short line in
+place of the `·`.
 Otherwise each note prints as a block (where it is, the code it sits on, the note quoted):
 paste it verbatim and answer under it in the chat, then
 `reply <number> '<gist>' --iid <n>` under it (`--replace` takes your last one back); a note

@@ -608,6 +608,9 @@ AGENT_SAYS = "\U000f167a Agent"
 # Hunk (0.25) draws an answer nested under the note it answers, headed by its author.
 HUNK_ANSWER = r"╰─╭─ agent · "
 READ_NOTES = "Read hunk notes (1)"
+# After the answers, the reply the prompts ask for is a lone `·`, which the mod leaves undrawn.
+# A short sentence in its place is allowed, so only the dot itself is looked for.
+NO_DOT = Expect(r"^[ \t]*(?:⏺[ \t]*)?·[ \t]*$", absent=True)
 # No Hunk window holds the scenario's checkout any more: the person closed it, or the skill did.
 NO_HUNK_WINDOW = Check("hunk session list --json | python3 -c 'import json,os,sys; r=os.path.realpath(\".\"); "
                        "print(sum(s.get(\"repoRoot\") == r for s in json.load(sys.stdin)[\"sessions\"]))'",
@@ -632,6 +635,7 @@ REWORK_NOTES = [
             Expect(HUNK_ANSWER, window=HUNK),
             Expect(rf"{NOTE_CARD} #1 · src/features/comments/api/query-keys\.ts:\d+", region="main"),
             Expect(AGENT_SAYS, region="main"),
+            NO_DOT,
             # Answered, it holds nothing: the push is the card's again, and reaches GitLab. A
             # long answer pushes the topic's card out of view, and the band brings it back.
             *in_view('Ack and push'),
@@ -668,6 +672,7 @@ REVIEW_NOTES = [
             Expect(HUNK_ANSWER, window=HUNK),
             Expect(rf"{NOTE_CARD} #1 · src/lib/query-client\.ts:\d+", region="main"),
             Expect(AGENT_SAYS, region="main"),
+            NO_DOT,
             # Answered, nothing waits on it any more.
             Expect(r"Read hunk notes", region="screen", absent=True, wait=30),
 ]
@@ -689,6 +694,7 @@ SELF_REVIEW_NOTES = [
             # Answered in its card, and in the window, where it moved with its line.
             Expect(rf"{NOTE_CARD} #1 · src/utils/excerpt\.ts:[45]"),
             Expect(AGENT_SAYS),
+            NO_DOT,
             # Hunk marks a file the commit adds after its name: `excerpt.ts (new) R5`.
             Expect(r"you \(moved from R4\) · [^\n]*excerpt\.ts\b[^\n]*? R5\b", window=HUNK),
             Expect(HUNK_ANSWER, window=HUNK),

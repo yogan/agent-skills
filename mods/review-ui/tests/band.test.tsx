@@ -301,7 +301,7 @@ test('review-mr: notes waiting in the diff viewer are all its card offers, read 
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*`reply <number> '<answer>'`, in a few sentences: it goes into its card and under the note in the Hunk window\. The answers live in the note cards, so after them your reply in the chat is empty: never what an answer says, what comes next, or any button\. Only something I must know that no answer holds .* gets one short line\./)
+  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*`reply <number> '<answer>'`, in a few sentences: it goes into its card and under the note in the Hunk window\. The answers live in the note cards, so after them your reply in the chat is exactly `·` \(a middle dot, which the chat hides\): never what an answer says, what comes next, or any button\. Only something I must know that no answer holds .* gets one short line in its place\.$/)
   expect(w.prompts[0]).not.toMatch(/viewer/)
   expect(w.prompts[0]).not.toMatch(/answer first|last thing/)
 })
@@ -2582,6 +2582,19 @@ test('after a card, the text the model writes is drawn as it wrote it, after a p
   await ui.unmount()
 })
 
+// The reply the prompts ask for once note cards hold the answers: a lone `·`, since an empty
+// one is not to be had. It is not drawn; a sentence beside it is.
+test('a reply of a lone middle dot is not drawn; one with words is', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'draft')])])
+  await openReview($, w, view('t1'))
+  const reply = (text: string) => ({ plugin: 'review-ui', component: 'AssistantMessage', surface: 'terminal', props: { text, isFirstOfReply: true } }) as never
+  for (const [text, drawn] of [['·', false], [' ·\n', false], ['· The checks could not run.', true]] as const) {
+    const ui = await $.ui.mount(reply(text))
+    expect([text, !!(await ui.find({ type: 'Text', text: 'engine' }))]).toEqual([text, drawn])
+    await ui.unmount()
+  }
+})
+
 test("beside the sidebar, the current topic's card leaves its code to the sidebar, however narrow the chat", async ($, on) => {
   const excerpt = '\u{f0182} **t1** **summary of t1** · `src/cache.ts:17`\n\n_Code currently in MR — `src/cache.ts:17`:_\n\n```ts\nconst x = 1\n```\n\nthe analysis'
   const out = excerpt + '\n\n<!-- paste-gate:critical\n' + JSON.stringify({ first: excerpt.split('\n')[0], critical: [], topic: 't1', focus: 't1', review: REVIEW }) + '\n-->'
@@ -3982,11 +3995,11 @@ test('rework-mr: no push is offered while notes wait, and it comes back once the
   await before.press({ key: 'hunk-notes' })
   await before.unmount()
   // The window closed: each answer goes into its card alone, and the Hunk window is not named.
-  expect(w.prompts[0]).toMatch(/hunk-notes t1.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card\. The answers live in the note cards, so after them your reply in the chat is empty: never what an answer says.*gets one short line\./)
+  expect(w.prompts[0]).toMatch(/hunk-notes t1.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card\. Only where/)
   expect(w.prompts[0]).not.toContain('under the note in the Hunk window')
-  // A fix waiting for its push: its card comes last only where the fix is shown again, and
-  // the push goes unmentioned; the answers never come first in the chat.
-  expect(w.prompts[0]).toMatch(/show the fix again as the last thing in your reply; otherwise leave the fix as it is shown\. Say nothing about pushing\./)
+  // A fix waiting for its push: shown again, last, only where a note changed it, and the
+  // push goes unmentioned; the rule that keeps the chat to `·` comes last of all.
+  expect(w.prompts[0]).toMatch(/change the fix and run its checks again; otherwise leave the fix as it is shown\. Say nothing about pushing\. Where you changed the fix, show it again as the last thing in your reply\. Where you did not, the answers live in the note cards, so after them your reply in the chat is exactly `·`.*gets one short line in its place\.$/)
   expect(w.prompts[0]).not.toContain('Say your answer first')
   states[0] = fixed({ open: false, notes: 0 })        // read: the model's call reads the state again
   await openRework($, w, reworkView('t1'))

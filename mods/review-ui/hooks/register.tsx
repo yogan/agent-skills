@@ -2752,13 +2752,19 @@ export const register: Register = on => {
     return <Box />
   })
 
-  // A reply's text, without what it pasted of a card above it.
+  // A reply's text, without what it pasted of a card above it. A lone `·` is the reply the
+  // prompts ask for once note cards hold the answers (review.ts's `NO_CHAT`): an empty one is
+  // not to be had, since the harness asks the model again for something visible.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     if (e.props.isSummary || !((await read($, inUse)) || (await read($, notesOnly)))) return next(e)
+    if (e.props.text.trim() === '·') {
+      const { Box } = $.ui.resolve(e)
+      return <Box />
+    }
     if (drawnViews.size === 0) return next(e)
     const text = withoutPasted(e.props.text, drawnViews)
     if (text === e.props.text.trim()) return next(e)
-    if (!text) {
+    if (!text || text === '·') {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }

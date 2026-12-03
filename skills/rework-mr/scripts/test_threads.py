@@ -5821,7 +5821,7 @@ class TestNoteCards(unittest.TestCase):
     def test_an_answer_in_an_open_window_prints_its_thread_s_card_read_back_from_there(self):
         out = self.reply("1", "Yes, it caps the retries.")
         said, card = out.split("\n", 1)
-        self.assertEqual(said, "answered #1 under the note on a.py:3")
+        self.assertEqual(said, T.note_view.answered("1"))
         self.assertIn("**You:**\nis this the fix?\n\n**Agent:**\nYes, it caps the retries.", card)
         m = manifest_of(out)
         self.assertEqual((m["first"], [(n["key"], n["ref"]) for n in m["notes"]]),
@@ -5856,7 +5856,7 @@ class TestNoteCards(unittest.TestCase):
         T.hunk.find_session.return_value = "w2"
         self.windows["w2"] = [hnote("w:9", "and this?")]
         self.assertIn(f"{T.note_view.ICON} #2 · `a.py:3` · t1", self.notes("t1"))
-        self.assertTrue(self.reply("2", "Yes.").startswith("answered #2 under the note on a.py:3"))
+        self.assertTrue(self.reply("2", "Yes.").startswith(T.note_view.answered("2") + "\n"))
         self.assertEqual(self.windows["w2"][-1]["text"], "Yes.")
 
     def test_a_new_session_on_the_mr_goes_on_from_the_last_number(self):
@@ -5867,7 +5867,7 @@ class TestNoteCards(unittest.TestCase):
         T.remember_work("/repo", "t1")
         self.windows["w2"] = [hnote("w:9", "and this?")]
         self.assertIn(f"{T.note_view.ICON} #4 · `a.py:3` · t1", self.notes("t1"))
-        self.assertTrue(self.reply("4", "Yes.").startswith("answered #4 under the note on a.py:3"))
+        self.assertTrue(self.reply("4", "Yes.").startswith(T.note_view.answered("4") + "\n"))
 
     def test_a_thread_kept_from_a_fix_the_window_moved_on_from_takes_the_next_number_and_its_answer(self):
         T.hunk.keep_moved_notes(T.moved_view_path("/repo"), "t2", ["diff", "old..fix"],

@@ -66,9 +66,10 @@ State the plan in one line, then start.
      markdown welcome (identifiers in backticks); the window gets a plain copy. It goes into its card, and under the note in the window while that is
      open; `--replace` takes your last answer back. Run `sr notes` and each `sr reply` as
      a call of its own, nothing chained before or after it, so the tool result ends on its
-     card. The cards hold the answers, so your message is empty: no retelling of an answer,
-     no word on what comes next. Only what you must tell that no answer holds (a note asked
-     for what you could not do) gets one short line.
+     card. The cards hold the answers, so your message is exactly `·` (a middle dot; the
+     chat hides it): no retelling of an answer, no word on what comes next. Only what you
+     must tell that no answer holds (a note asked for what you could not do) gets one short
+     line in place of the `·`.
    - **Otherwise** `sr notes` prints each as a block (where it is, the code it sits on, the
      author's words quoted): paste it verbatim, then your answer under it. Then put the gist
      in the window under the note, so it reads as answered where they wrote it:
@@ -90,12 +91,12 @@ State the plan in one line, then start.
    line for each one it moved: below the code that replaced the noted lines, shifted with
    lines added or removed above them, or where deleted code used to be. A moved diff note
    says so itself, in the window and on its card (`you (moved from …)`). Where cards are
-   drawn, your message after the fix is empty: no word on what changed, on the moves, or
-   that the author should look again and say done. Only a check that failed, or a diff note
-   that could not be moved, gets one short line. Otherwise say in one line what changed,
-   and pass on every move and anything left behind, so the author finds their diff notes,
-   and ask them to look again and say done. Back to 2 — reading the numbers afresh from
-   `sr notes`, since a moved diff note gets a new one.
+   drawn, your message after the fix is exactly `·`: no word on what changed, on the moves,
+   or that the author should look again and say done. Only a check that failed, or a diff
+   note that could not be moved, gets one short line in place of the `·`. Where cards are
+   not drawn, say in one line what changed, and pass on every move and anything left
+   behind, so the author finds their diff notes, and ask them to look again and say done.
+   Back to 2: a moved diff note keeps its number.
 5. **ACK.** `sr ack` clears the window's diff notes — it refuses while any awaits an
    answer. Then the next piece, from 1: a new piece opens the window again.
 

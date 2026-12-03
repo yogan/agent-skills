@@ -4269,12 +4269,12 @@ def reply_note(number, text, replace=False, ctx=None, iid=None, extra=None):
     if not new:
         die(f"the reply to #{ref} was refused by Hunk")
     out = f"answered #{ref} under the note on {_where(head['file'], head['side'], head['line'])}"
-    said = out + hunk.replaced(took_back)
     now = next((x for x in hunk.exchanges(hunk.notes(sid) or []) if x["root"]["id"] == head["id"]),
                None) if ui.drawn() and ctx else None
     if not now:
-        return said
+        return out + hunk.replaced(took_back)
     card = note_card(ctx, iid, now, shows.get("load"), ref, shows.get("topic"))
+    said = note_view.answered(ref, hunk.replaced(took_back))
     return f"{said}\n{note_view.cards_view(None, [card], [], extra)}"
 
 

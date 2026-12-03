@@ -2155,13 +2155,13 @@ def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None, numb
     if not new:
         die(f"the reply to #{ref} was refused by Hunk")
     side = " (removed line)" if head["side"] == "old" else ""
-    said = (f"answered #{ref} under the note on {head['file']}:{head['line']}{side}"
-            + hunk.replaced(took_back))
     now = next((x for x in hunk.exchanges(hunk.notes(sid) or []) if x["root"]["id"] == head["id"]),
                None) if ui.drawn() else None
     if not now:
-        return said
+        return (f"answered #{ref} under the note on {head['file']}:{head['line']}{side}"
+                + hunk.replaced(took_back))
     topic = shown_view(root).get("topic") if in_view else work_topic(root, state)
+    said = note_view.answered(ref, hunk.replaced(took_back))
     return f"{said}\n{note_view.cards_view(None, [note_card(root, now, load, ref, topic)], [], extra)}"
 
 

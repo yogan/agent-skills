@@ -5791,7 +5791,7 @@ class TestNoteCards(ViewerCase):
                 out, _, _ = self.run_cli("notes", "t2")
                 self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:9", "2")])
                 out, _, _ = self.run_cli("reply", "2", "Yes.")
-            self.assertTrue(out.startswith("answered #2 under the note on src/basket.py:4"))
+            self.assertTrue(out.startswith(F.note_view.answered("2") + "\n"))
             self.assertEqual(w.notes[-1]["text"], "Yes.")
 
     def test_a_new_session_on_the_mr_goes_on_from_the_last_number(self):
@@ -5803,7 +5803,7 @@ class TestNoteCards(ViewerCase):
             out, _, _ = self.run_cli("notes")
             self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:9", "2")])
             out, _, _ = self.run_cli("reply", "2", "Yes.")
-        self.assertTrue(out.startswith("answered #2 under the note on src/basket.py:4"))
+        self.assertTrue(out.startswith(F.note_view.answered("2") + "\n"))
 
     def test_a_kept_thread_takes_the_next_number(self):
         F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",
@@ -5820,7 +5820,7 @@ class TestNoteCards(ViewerCase):
             out, _, code = self.run_cli("reply", "1", "No: the order is kept.")
         self.assertIsNone(code)
         said, card = out.split("\n", 1)
-        self.assertEqual(said, "answered #1 under the note on src/basket.py:4")
+        self.assertEqual(said, F.note_view.answered("1"))
         self.assertIn("**You:**\nso should we remove it?\n\n**Agent:**\nNo: the order is kept.", card)
         self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:1", "1")])
 

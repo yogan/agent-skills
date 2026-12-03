@@ -781,12 +781,14 @@ def reply(ref, text, cwd=None, replace=False):
     if after is None or not any(n["parent"] == target and n["id"] not in before
                                 for n in after):
         die(f"the reply to {ref} cannot be found in the window after posting it")
-    print(f"answered {ref}{hunk.replaced(took_back)}")
-    if repo:
-        now = note_view.numbered(nums, [exchange_of(tid, after)])[0]
-        card = note_card(repo, now, hunk.mark(sid, SHOWN),
-                         hunk.loaded_input(sid) == ("vcs", None), cwd)
-        print(note_view.cards_view(None, [card], [], is_user=is_author))
+    if not repo:
+        print(f"answered {ref}{hunk.replaced(took_back)}")
+        return
+    now = note_view.numbered(nums, [exchange_of(tid, after)])[0]
+    card = note_card(repo, now, hunk.mark(sid, SHOWN),
+                     hunk.loaded_input(sid) == ("vcs", None), cwd)
+    print(note_view.answered(ref, hunk.replaced(took_back)))
+    print(note_view.cards_view(None, [card], [], is_user=is_author))
 
 
 def point(path, line, text, side="new", cwd=None):

@@ -936,7 +936,7 @@ class TestNoteCards(ClosedWindowRig):
         self.open_window(self.THREAD)
         said, refused = self.run_cmd(S.reply, "1", "Renamed it.")
         self.assertFalse(refused, said)
-        self.assertTrue(said.startswith("answered 1\n"), said)
+        self.assertTrue(said.startswith(S.note_view.answered("1") + "\n"), said)
         self.assertIn("**You:**\nrename it\n\n**Agent:**\nRenamed it.", said)
         self.assertEqual(manifest_of(said)["notes"][0]["key"], "user:1")
 

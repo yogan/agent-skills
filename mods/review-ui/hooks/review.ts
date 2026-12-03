@@ -162,16 +162,21 @@ export const isHeldTopic = (t: ReviewTopic | undefined): boolean => t?.step === 
 // Said with every prompt that reads the person's diff notes. Each thread comes up as its note
 // card, and its answer goes into it (lib/note_view.py's `card_md`): under the note in the Hunk
 // window too while that is open, which a closed one is never asked of. One text for both, so
-// a few sentences. The cards hold the answers, so the chat after them stays empty: a model
+// a few sentences. The cards hold the answers, so the chat after them stays clear: a model
 // allowed "one short line" retold the answers there, or described the buttons on the card.
-// The prompt names both and forbids them; only news no answer holds gets a line.
+// The prompt names both and forbids them; only news no answer holds gets a line. An empty
+// reply is not to be had (the harness asks again for a visible one), so the reply is a lone
+// `·`, which the AssistantMessage hook leaves undrawn. That rule is said last, after whatever
+// else the prompt asks, so nothing asked after it reads as a reason to write more.
 //
 // Where the threads are decides the words (`notesWhere`): in the open window, from one the
 // person closed, or some of each. Worded by `hunk.open` alone, the prompt for threads a closed
 // window left named the window still open beside it as theirs.
 type NotesWhere = 'open' | 'closed' | 'both' | 'none'
 const ANSWER_NOTES = (where: NotesWhere, cmd: string): string =>
-  `Answer each thread with \`${cmd} <number> '<answer>'\`, in a few sentences: it goes into its card${where === 'open' ? ' and under the note in the Hunk window' : where === 'both' ? ', and under the note in the Hunk window for those still in it' : ''}. The answers live in the note cards, so after them your reply in the chat is empty: never what an answer says, what comes next, or any button. Only something I must know that no answer holds (a check failed, a note asked for what you could not do) gets one short line.`
+  `Answer each thread with \`${cmd} <number> '<answer>'\`, in a few sentences: it goes into its card${where === 'open' ? ' and under the note in the Hunk window' : where === 'both' ? ', and under the note in the Hunk window for those still in it' : ''}.`
+const NO_CHAT = (lead = 'The'): string =>
+  `${lead} answers live in the note cards, so after them your reply in the chat is exactly \`·\` (a middle dot, which the chat hides): never what an answer says, what comes next, or any button. Only something I must know that no answer holds (a check failed, a note asked for what you could not do) gets one short line in its place.`
 
 // Said with every prompt whose answer comes with a card: the person decides on the card, so
 // the answer comes first and the card last.
@@ -347,10 +352,10 @@ const readNotes = (review: ReviewState, topic: ReviewTopic, n: number): BandButt
   const where = at === 'open' ? 'in the Hunk window' : at === 'closed' ? 'from the Hunk window I closed'
     : at === 'both' ? 'in the Hunk window and from the one I closed' : 'from the Hunk window'
   const prompt = review.skill !== 'rework-mr'
-    ? `Read my notes on ${t} ${where} (\`notes ${t} --iid ${review.iid}\`). ${ANSWER_NOTES(at, 'reply')}`
+    ? `Read my notes on ${t} ${where} (\`notes ${t} --iid ${review.iid}\`). ${ANSWER_NOTES(at, 'reply')} ${NO_CHAT()}`
     : topic.step === 'fixed'
-      ? `Read my notes on ${t}'s fix ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} Only where they ask for a change: change the fix, run its checks again and show the fix again as the last thing in your reply; otherwise leave the fix as it is shown. Say nothing about pushing.`
-      : `Read my notes on ${t} ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} I decide on ${t}'s card.`
+      ? `Read my notes on ${t}'s fix ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} Only where they ask for a change: change the fix and run its checks again; otherwise leave the fix as it is shown. Say nothing about pushing. Where you changed the fix, show it again as the last thing in your reply. ${NO_CHAT('Where you did not, the')}`
+      : `Read my notes on ${t} ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} I decide on ${t}'s card. ${NO_CHAT()}`
   return { key: 'hunk-notes', label: notesLabel(n), isPrimary: true, press: ask(prompt) }
 }
 

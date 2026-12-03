@@ -435,9 +435,16 @@ def answer_in_card(path, ref, text, replace=False, extra=None, is_user=hunk.from
     t = answer_handed(path, ref, text, replace, is_user)
     if not t:
         return None
-    said = f"answered #{t['ref']} in its card: no Hunk window holds it any more" + (
-        ", in place of your last answer" if replace else "")
+    said = answered(t["ref"], " in its card alone" + (", in place of your last answer" if replace else ""))
     return f"{said}\n{cards_view(None, [t], [], extra, is_user=is_user)}"
+
+
+def answered(ref, how=""):
+    """The line a skill's reply command prints above the card that shows the answer. It names
+    nothing the card shows: where an answer went read to the model as news to retell, and
+    the chat after the cards is `·` unless something no answer holds must be said."""
+    return (f"answered #{str(ref).lstrip('#')}{how}: its card shows it, so retell none of it; "
+            "with nothing else to say, your reply is `·`")
 
 
 def clear_handed(path):
