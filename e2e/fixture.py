@@ -6,6 +6,7 @@ than assuming a clean slate. Target: well under a minute, fully offline.
 
     python3 fixture.py                 # everything
     python3 fixture.py --mr 3          # MR !3 alone, made again under its number (repeatable)
+    python3 fixture.py --self-review   # the self-review checkout alone (no MR; see build_self_review)
     python3 fixture.py --only mr1      # one stage (during development)
     python3 fixture.py --keep-project  # skip the delete/recreate (faster iteration)
 
@@ -1113,9 +1114,10 @@ and tests read the real date instead of "3 days ago".""",
 ]
 
 
-def replace_once(path, old, new):
-    """`old` replaced by `new` in the build tree's `path`, where it occurs exactly once."""
-    full = os.path.join(BUILD, path)
+def replace_once(path, old, new, tree=None):
+    """`old` replaced by `new` in `path` of `tree` (the build tree's by default), where it
+    occurs exactly once."""
+    full = os.path.join(tree or BUILD, path)
     with open(full) as f:
         text = f.read()
     if text.count(old) != 1:
@@ -1171,6 +1173,83 @@ def seed_mr5(iid):
         findings(wt, "peer", tid, "fyi", "--summary", p["summary"], "--why", p["why"],
                  "--iid", str(iid), drawn=True)
     info(f"titled the other reviewers' threads {', '.join(tids)}, each for your information")
+
+
+# ---------------------------------------------------------------- self-review
+
+# No merge request: a checkout of its own with one commit of yours that was never pushed, on a
+# branch made from main, for /self-review to walk through before an MR exists. The commit is
+# small enough for one note, and its flaw sits on the last line of a function whose fix goes
+# above that line: amended in, the fix shifts the noted line down by one, so the note on it
+# is moved (self-review re-creates it on the line its code went to).
+SELF_REVIEW_DIR = f"{WORKDIR}-self-review"
+SELF_REVIEW_BRANCH = "feat/discussion-excerpts"
+SELF_REVIEW_SUBJECT = "show the start of each discussion's body in the list"
+SELF_REVIEW_DATE = "2024-05-10T16:05:00+02:00"
+SELF_REVIEW_EXCERPT = "src/utils/excerpt.ts"
+SELF_REVIEW_DISCUSSIONS = "src/features/discussions/components/DiscussionsList.tsx"
+# The flaw: the ellipsis goes on every body, also on one shorter than `max`.
+SELF_REVIEW_FLAW = "  return `${line.slice(0, max)}…`;\n"
+SELF_REVIEW_KEEPS = "  const line = body.replace(/\\s+/g, ' ').trim();\n"
+SELF_REVIEW_NEW = {
+    SELF_REVIEW_EXCERPT: ("// The start of a discussion's or a comment's body, on one line: "
+                          "short enough for a list row.\n"
+                          "export const excerpt = (body: string, max = 60) => {\n"
+                          f"{SELF_REVIEW_KEEPS}{SELF_REVIEW_FLAW}"
+                          "};\n"),
+}
+SELF_REVIEW_EDITS = {
+    SELF_REVIEW_DISCUSSIONS: [
+        ("import { formatDate } from '@/utils/format';\n",
+         "import { excerpt } from '@/utils/excerpt';\nimport { formatDate } from '@/utils/format';\n"),
+        ("""          title: 'Title',
+          field: 'title',
+        },
+""", """          title: 'Title',
+          field: 'title',
+        },
+        {
+          title: 'Body',
+          field: 'body',
+          Cell({ entry: { body } }) {
+            return <span className="text-gray-500">{excerpt(body)}</span>;
+          },
+        },
+"""),
+    ],
+}
+# The fix a review of it agrees on, as (old, new) in the excerpt file: short bodies come back
+# whole. One line above the flawed one, which it leaves as it was.
+SELF_REVIEW_FIX = (SELF_REVIEW_KEEPS, SELF_REVIEW_KEEPS + "  if (line.length <= max) return line;\n")
+
+
+def commit_self_review(where):
+    """The self-review commit in the checkout `where`, on a branch of its own made from
+    `origin/main` and following it, so the commit is the one thing the branch has that its
+    upstream has not. As frank, at a fixed date: the same hash on every reset."""
+    git("checkout", "--quiet", "-B", SELF_REVIEW_BRANCH, "origin/main", cwd=where)
+    git("branch", "--set-upstream-to=origin/main", SELF_REVIEW_BRANCH, cwd=where)
+    for path, text in SELF_REVIEW_NEW.items():
+        full = os.path.join(where, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+    for path, edits in SELF_REVIEW_EDITS.items():
+        for old, new in edits:
+            replace_once(path, old, new, tree=where)
+    git("add", *SELF_REVIEW_NEW, *SELF_REVIEW_EDITS, cwd=where)
+    git("commit", "--quiet", "-m", SELF_REVIEW_SUBJECT, cwd=where, user="frank",
+        date=SELF_REVIEW_DATE)
+
+
+def build_self_review():
+    """The self-review checkout, made again from main: nothing of it is on GitLab."""
+    step(f"self-review — a checkout with one unpushed commit at {SELF_REVIEW_DIR}")
+    if os.path.isdir(SELF_REVIEW_DIR):
+        shutil.rmtree(SELF_REVIEW_DIR)
+    clone_as_frank(SELF_REVIEW_DIR)
+    commit_self_review(SELF_REVIEW_DIR)
+    info(f"on {SELF_REVIEW_BRANCH}, one commit ahead of origin/main")
 
 
 # ---------------------------------------------------------------- local clone
@@ -1411,7 +1490,8 @@ def remake(iids):
 # ---------------------------------------------------------------- driver
 
 
-STAGES = ("project", "main", "mr1", "mr2", "mr3", "mr4", "mr5", "clone", "state", "prepared")
+STAGES = ("project", "main", "mr1", "mr2", "mr3", "mr4", "mr5", "clone", "selfreview", "state",
+          "prepared")
 
 
 def main():
@@ -1425,9 +1505,12 @@ def main():
     ap.add_argument("--mr", type=int, choices=sorted(REMAKE), action="append",
                     help="make only this merge request again (repeatable); everything, "
                          "where the rest of the rig is not as a full reset left it")
+    ap.add_argument("--self-review", action="store_true",
+                    help="make only the self-review checkout again; everything, where the "
+                         "rest of the rig is not as a full reset left it")
     args = ap.parse_args()
-    if args.mr and (args.only or args.keep_project):
-        ap.error("--mr goes with neither --only nor --keep-project")
+    if (args.mr or args.self_review) and (args.only or args.keep_project):
+        ap.error("--mr and --self-review go with neither --only nor --keep-project")
     E = env()
     want = set(args.only or STAGES)
 
@@ -1443,6 +1526,16 @@ def main():
             return
         except NotIntact as why:
             step(f"not one merge request alone, everything: {why}")
+    elif args.self_review:
+        # As `--mr`: the checkout alone on a rig that is otherwise whole, else everything.
+        try:
+            fresh_build()
+            intact()
+            build_self_review()
+            step(f"self-review checkout ready in {time.time() - started:.0f} s")
+            return
+        except NotIntact as why:
+            step(f"not the self-review checkout alone, everything: {why}")
     silence_mail()
     if "project" in want and not args.keep_project:
         reset_project()
@@ -1472,6 +1565,8 @@ def main():
     if "clone" in want:
         reclone_workdir()
         clone_mr4()
+    if "selfreview" in want:
+        build_self_review()
     if "state" in want:
         wipe_skill_state()
     if "mr2" in want:

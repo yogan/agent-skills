@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for what fixture.py removes on this machine when it makes one merge request again.
+"""Tests for what fixture.py does on this machine: what it removes when it makes one merge
+request again, and the self-review checkout it builds.
 
 Run: `python3 e2e/test_fixture.py` (no GitLab, no docker: nothing is called).
 """
@@ -109,6 +110,82 @@ class TestUntitled(unittest.TestCase):
     def test_no_refusal_stops_the_reset(self):
         with self.assertRaises(SystemExit):
             self.untitled("")
+
+
+class TestSelfReview(unittest.TestCase):
+    """The self-review checkout: one unpushed commit on a branch from main, whose agreed fix
+    moves the note on its flaw. Built against a local stand-in for the project, offline."""
+
+    # Just the lines of the upstream list the commit's edits are anchored on.
+    LIST = """import { Table, Spinner, Link } from '@/components/Elements';
+import { formatDate } from '@/utils/format';
+
+export const DiscussionsList = () => (
+  <Table<Discussion>
+    columns={[
+        {
+          title: 'Title',
+          field: 'title',
+        },
+    ]}
+  />
+);
+"""
+
+    def git(self, *args, cwd):
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                              text=True).stdout
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        seed, origin, self.work = (os.path.join(tmp.name, d) for d in ("seed", "origin.git", "work"))
+        path = os.path.join(seed, fixture.SELF_REVIEW_DISCUSSIONS)
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write(self.LIST)
+        self.git("init", "--quiet", "-b", "main", seed, cwd=tmp.name)
+        self.git("add", ".", cwd=seed)
+        self.git("-c", "user.name=t", "-c", "user.email=t@e2e.test", "commit", "--quiet",
+                 "-m", "the list", cwd=seed)
+        self.git("clone", "--quiet", "--bare", seed, origin, cwd=tmp.name)
+        self.git("clone", "--quiet", origin, self.work, cwd=tmp.name)
+        fixture.commit_self_review(self.work)
+
+    def test_one_commit_of_two_files_waits_unpushed_on_main(self):
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD@{upstream}", cwd=self.work).strip(),
+                         "origin/main")
+        log = self.git("log", "--format=%an %s", "origin/main..HEAD", cwd=self.work).splitlines()
+        self.assertEqual(log, [f"Frank Blendinger {fixture.SELF_REVIEW_SUBJECT}"])
+        files = self.git("show", "--name-only", "--format=", "HEAD", cwd=self.work).split()
+        self.assertEqual(sorted(files), sorted([fixture.SELF_REVIEW_DISCUSSIONS,
+                                                fixture.SELF_REVIEW_EXCERPT]))
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.work), "")
+
+    def test_the_same_commit_on_every_reset(self):
+        first = self.git("rev-parse", "HEAD", cwd=self.work)
+        self.git("reset", "--quiet", "--hard", "origin/main", cwd=self.work)
+        fixture.commit_self_review(self.work)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.work), first)
+
+    def test_the_agreed_fix_moves_the_note_on_the_flaw_down_a_line(self):
+        sys.path.insert(0, os.path.join(fixture._REPO_ROOT, "skills", "self-review", "scripts"))
+        import selfreview
+        with open(os.path.join(self.work, fixture.SELF_REVIEW_EXCERPT)) as f:
+            flaw = f.read().split("\n").index(fixture.SELF_REVIEW_FLAW.rstrip("\n")) + 1
+        fixture.replace_once(fixture.SELF_REVIEW_EXCERPT, *fixture.SELF_REVIEW_FIX, tree=self.work)
+        self.git("-c", "user.name=t", "-c", "user.email=t@e2e.test", "commit", "--quiet",
+                 "--amend", "-a", "--no-edit", cwd=self.work)
+        hunks = selfreview.changes("HEAD@{1}", "HEAD", fixture.SELF_REVIEW_EXCERPT, cwd=self.work)
+        self.assertEqual(selfreview.remap(hunks, flaw, flaw), (flaw + 1, "shifted"))
+
+    def test_nothing_the_demos_source_check_refuses(self):
+        # scripts/check-source.mjs on main, the one check that runs in the rig without an install.
+        for text in [*fixture.SELF_REVIEW_NEW.values(),
+                     *(new for edits in fixture.SELF_REVIEW_EDITS.values() for _, new in edits),
+                     fixture.SELF_REVIEW_FIX[1]]:
+            for banned in ("console.log(", "debugger", ".only("):
+                self.assertNotIn(banned, text)
 
 
 class TestCounter(unittest.TestCase):

@@ -128,6 +128,16 @@ It does this only on a rig that is otherwise whole: the project, `main` and
 copy a checkout. Anything else (a merged MR !3 or `news.py main` has moved `main`; a rig never reset) and it
 says why and runs everything. `drive.py verify` asks for it before every rig scenario.
 
+### The self-review checkout
+
+`/self-review` works before any merge request exists, so its state is a checkout and nothing on
+GitLab: `agent-skills-demo-self-review`, on `feat/discussion-excerpts`, made from `main` and
+following it, with one commit of yours never pushed (`build_self_review`). It adds an
+`excerpt()` helper and a column in the discussions list, and the helper puts an ellipsis on
+every body, short ones too. The agreed fix is one line above the flawed one, so amended in,
+it moves a note on the flaw down a line. A full reset builds it; `--self-review` makes it alone
+again, under the same terms as `--mr`.
+
 ### A copy of the rig for every test scenario
 
 `drive.py verify` never runs on the demo's project. Each scenario on the rig has a copy of
