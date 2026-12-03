@@ -352,7 +352,8 @@ propose a plan…`): research it with the code at hand, store the proposal and s
   window are answered, show the fix again and leave the push to its card. A push that stops
   on commits the remote holds and the branch lacks (a suggestion applied on GitLab) is the
   card's too: Take in and push puts them on top of the fix's and pushes. Say in a line whose
-  they are and what they change; never rebase onto them or push yourself.
+  they are and what they change; never rebase onto them or push yourself. A push the user
+  made by hand is recorded by the card on its own: nothing to run for it.
 - **After the push** the card offers a short `Fixed: <link>` or a longer reply. Asked for the
   longer one, draft what the reviewer needs to know (how the fix differs from what they
   asked, the answer to their question). Never write the `Fixed:` line yourself: the card and

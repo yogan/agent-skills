@@ -90,7 +90,10 @@ push's `Fixed:` link.
    topic's push between them starts a second link). Exit 3 means it stopped and printed what to do instead: verify again
    after a change, answer notes in the Hunk window, or, for a fix that goes into several commits
    or makes a new one, the commits it lists (or another layout of fixups and new commits, said
-   in a line) and then `push <t> --committed --token <token>`.
+   in a line) and then `push <t> --committed --token <token>`. The token stands until a push
+   goes out: where that push stops before anything left the machine, fix what it names and run
+   the same command again. A branch the user pushed by hand is recorded as the push on the next
+   update check or press, once GitLab's head is HEAD and HEAD holds the files checked.
 7. Reply — thread + draft + URL are shown via **one** command so none can be dropped:
    a. Store the reply **body only** (raw, no `>` prefixes) in the state file with a **quoted
       heredoc** — `<<'REPLY_EOF'`, so backticks and `$` in the body are not expanded by the

@@ -2839,6 +2839,20 @@ def working_diff():
     return _WORKING["diff"]
 
 
+def committed_from(t):
+    """Where `t`'s fix starts, where it is committed and not pushed: the commit a push in
+    progress started from (the agent's commits start where the press handed them over),
+    else None. Such a fix is not in the working tree, or not all of it, so whatever shows
+    the fix shows it from there to the working tree. Asks git only where a push of the
+    fix is in progress."""
+    start = t.get("handed_from") or t.get("push_from")
+    if not start or not t.get("fix"):
+        return None
+    if "head" not in _WORKING:
+        _WORKING["head"] = (_git("rev-parse", "HEAD") or "").strip()
+    return start if _WORKING["head"] and _WORKING["head"] != start else None
+
+
 def is_fix(t):
     """Whether `t`'s plan changes code. Any plan that does is a fix, a push-back included,
     so its card offers Fix it, the push and a reply after it; the others are replies."""
@@ -2927,8 +2941,9 @@ def step_of(state, t, status=None):
         return "plan"
     if not is_fix(t) or t.get("diff_url"):
         return "reply"
-    # Made: in the working tree, or committed by a push that stopped before it went up.
-    return "fixed" if t.get("fix") and (working_diff().strip() or t.get("push_stopped")) else "fix"
+    # Made: in the working tree, or committed by a push that has not gone up yet.
+    return "fixed" if t.get("fix") and (working_diff().strip() or t.get("push_stopped")
+                                        or committed_from(t)) else "fix"
 
 
 STEP_WORDS = {
@@ -3814,7 +3829,9 @@ def pushed_base(vs, head):
 
 def took(t):
     """Drop what a push in progress kept on `t`: it is pushed."""
-    for k in ("push_from", "push_start", "push_committed", "handed_from", "start_sha", "push_stopped"):
+    # The press's token too: it stood for this one push, which went out.
+    for k in ("push_from", "push_start", "push_committed", "handed_from", "start_sha", "push_stopped",
+              "push_token"):
         t.pop(k, None)
 
 
@@ -3978,6 +3995,10 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
         raise Handoff(f"{tid}'s push did not stop on commits the remote holds: nothing to take "
                       "in, and Ack and push on its card pushes it.")
     root = repo_root()
+    # Pushed by hand since the push stopped or was handed over: the remote holds this very
+    # HEAD, so the press records that push instead of making another.
+    if in_flight(t) and (done := pushed_by_hand(ctx, iid, path, root, tid)):
+        return done
     c = t.get("checked") or {}
     if not c.get("ok"):
         raise Handoff(f"The checks have not passed on the fix for {tid}: run `threads.py "
@@ -4091,11 +4112,14 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
         # stopped, until a push goes through or the fix goes. Commits on the remote the
         # branch lacks are the card's to take in, on the person's press.
         behind = isinstance(e, checks.Behind)
+        _WORKING.clear()                   # the branch may be rewritten, the tree committed
         with holding(path):
             state = load(path)
-            topic_for(state, tid)["push_stopped"] = {
+            topic = topic_for(state, tid)
+            topic["push_stopped"] = {
                 "why": str(e), "behind": behind,
                 "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+            token = topic.get("push_token")
             save(path, state)
         if behind:
             raise Handoff(f"Pushing {tid}'s fix stopped: {e}\n\nThe fix's commits are made. Its "
@@ -4103,19 +4127,38 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
                           "the fix's, as they are, and pushes: tell the user in a line whose "
                           "commits they are and what they change, and leave taking them in to "
                           "that press; never rebase or push yourself.") from e
-        raise Handoff(f"Pushing {tid}'s fix stopped: {e}") from e
+        # Nothing left the machine, so the press that handed the commits over is not spent:
+        # its token stands until a push of them goes out.
+        again = (f"\n\nNothing was pushed, so the press still stands: fix what stopped it, then "
+                 f"run `threads.py push {tid} --committed --token {token}` again, in this turn. "
+                 "Or leave it to the user's next Ack and push.") if token else ""
+        raise Handoff(f"Pushing {tid}'s fix stopped: {e}{again}") from e
     if not handed and (t.get("push_committed") or topic_for(state, tid).get("push_committed")):
         # Only a push whose commit ran the real hooks here tells whether the record's early
         # runs stand for them: the agent's commits may have skipped them, and so may a commit
         # the person made before pressing (`--no-verify`), which this push found made.
         checks.trust(root)
+    # This push's change alone: from the branch before its fix was committed (the agent's
+    # commits start from where the press handed them over) to the head it made.
+    state, url = record_push(ctx, iid, path, tid, root, taken or handed or before, start, handed)
+    if sid:
+        say, close = hunk_close_decision(hunk.notes(sid))
+        if close:
+            close_work_window(root, sid)
+    return state, url
+
+
+def record_push(ctx, iid, path, tid, root, frm, start, handed):
+    """`tid`'s fix is on GitLab, HEAD as the MR's head: record the push on the topic and on
+    every topic whose fix it carries, store its diff link, keep its change in git for the
+    viewer, and drop what the push in progress kept. `frm`: the branch before the fix was
+    committed; `start`: GitLab's head before the push; `handed`: where a press handed the
+    commits to the agent, if it did. Returns (state, url). Where the branch held more than
+    GitLab's head (a rebase, commits not pushed yet), the link from that head shows those
+    too: the push is not clean, and joins no other into one fix."""
     head = checks._out(root, "rev-parse", "HEAD")
     url = diff_url_for(ctx, iid, start, head) if start else None
-    # This push's change alone: from the branch before its fix was committed (the agent's
-    # commits start from where the press handed them over) to the head it made. Where the
-    # branch held more than GitLab's head (a rebase, commits not pushed yet), the link from
-    # that head shows those too: the push is not clean, and joins no other into one fix.
-    frm = taken or handed or before
+    _WORKING.clear()                       # the branch this run read is rewritten now
 
     def tree(sha):
         return checks._out(root, "rev-parse", f"{sha}^{{tree}}") if sha else None
@@ -4156,11 +4199,39 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
     onto = base if frm == start and not fix_refs.is_ancestor(root, start, head) else None
     for key in keys:
         fix_refs.keep(root, SKILL, iid, key, frm, head, onto=onto)
-    if sid:
-        say, close = hunk_close_decision(hunk.notes(sid))
-        if close:
-            close_work_window(root, sid)
     return state, url
+
+
+def in_flight(t):
+    """Whether a push of `t`'s fix is under way: started, handed to the agent, or stopped,
+    and not recorded as gone out."""
+    return bool(t.get("fix") and (t.get("push_stopped") or t.get("handed_from") or t.get("push_from")))
+
+
+def pushed_by_hand(ctx, iid, path, root, tid, vs=None):
+    """Record `tid`'s push in progress as gone out where the user pushed the branch
+    themselves: GitLab's head for the MR (`vs`, its versions, newest first; read where not
+    given) is the local HEAD, a new one, and HEAD holds exactly the files checked (with what
+    a Take in and push took in, which the checked tree holds then). Recorded as the push
+    would have (`record_push`), so the card moves on to the reply. (state, url), or None
+    where it was not pushed that way. Recorded once: recording it ends the push in
+    progress (`took`), so nothing asks again."""
+    t = topic_for(load(path), tid)
+    if not (t and in_flight(t)):
+        return None
+    head = checks._out(root, "rev-parse", "HEAD")
+    c = t.get("checked") or {}
+    if not head or not c.get("ok") or checks._out(root, "rev-parse", "HEAD^{tree}") != c.get("tree"):
+        return None
+    vs = versions(ctx, iid, fresh=True) if vs is None else vs
+    if not vs or vs[0].get("head_commit_sha") != head:
+        return None
+    # GitLab's head before it: kept by a push that got that far, else the version before.
+    start = t.get("push_start") or (vs[1].get("head_commit_sha") if len(vs) > 1 else None)
+    if not start or start == head:
+        return None
+    handed = t.get("handed_from")
+    return record_push(ctx, iid, path, tid, root, handed or t.get("push_from") or start, start, handed)
 
 
 CURRENT = focus.Current(focus_status, NEEDS_YOU + ("need",), next_up,
@@ -4799,6 +4870,13 @@ def main():
         watch_merge(state, mr)
         keep_pushed_fixes(state, ctx, iid)
         save(path, state)
+        # A push in progress the user made by hand is recorded as one the press made: the
+        # card moves on to the reply without a command.
+        flying = [t["id"] for t in state["topics"] if in_flight(t)]
+        root = flying and (_git("rev-parse", "--show-toplevel") or "").strip()
+        for tid in flying if root else ():
+            if pushed_by_hand(ctx, iid, path, root, tid, versions(ctx, iid)):
+                state = load(path)
         print(json.dumps(state_json(state)))
     elif cmd == "open":
         refuse_leaving_fix(state, args.topic)
@@ -4947,16 +5025,13 @@ def main():
         by_press = pressed = press.claimed()
         if ui.drawn() and not pressed:
             # The one push that is not a press itself: the agent's commits, going on from a
-            # press that handed them over, by the token that press stored.
-            # Spent under the lock, on the state as it is now: `push` runs unheld, and a
-            # write made since this run read it would otherwise be lost.
-            with holding(path):
-                state = load(path)
-                t = topic_for(state, args.topic) or die(f"no topic {args.topic}")
-                if not (args.committed and args.token and args.token == t.get("push_token")):
-                    die("pushing is the user's press, on the fix's card; nothing else pushes.")
-                t.pop("push_token")
-                save(path, state)
+            # press that handed them over, by the token that press stored. Read on the state
+            # as it is now (`push` runs unheld). Spent by the push going out (`took`), not
+            # by trying: a push that stops before anything left the machine leaves the
+            # press standing, for the agent to finish once it fixed what stopped it.
+            t = topic_for(load(path), args.topic) or die(f"no topic {args.topic}")
+            if not (args.committed and args.token and args.token == t.get("push_token")):
+                die("pushing is the user's press, on the fix's card; nothing else pushes.")
             pressed = True
         try:
             state, url = push_fix(ctx, iid, path, args.topic, args.committed, args.take_in)
@@ -4987,6 +5062,33 @@ def main():
         remember_view(root, args.topic, fix_refs.view_args(ends))
         hunk.focus_window(shown[0])
         print(f"the pushed fix for {tref(args.topic)} is in the Hunk window {shown[1]}")
+    elif cmd == "hunk-show" and committed_from(topic_for(state, args.topic) or {}):
+        # A fix a push committed and has not pushed yet is a range of commits, as a pushed
+        # one is: shown in the view window the same way, from where the push started to
+        # HEAD, what is still in the working tree on top (a commit of it, made for the view
+        # alone). Notes written there are the topic's, and hold its push as any do.
+        t = topic_for(state, args.topic)
+        root = (_git("rev-parse", "--show-toplevel") or "").strip()
+        refuse_while_closed_notes(root, state)
+        tip = (_git("rev-parse", "HEAD") or "").strip()
+        if working_diff().strip():
+            tree = checks.snapshot(root, (t.get("checked") or {}).get("new") or [])
+            tip = tree and (_git("commit-tree", tree, "-p", tip, "-m",
+                                 f"rework-mr: {args.topic}'s fix, not pushed") or "").strip()
+        ends = (committed_from(t), tip or die("could not read the fix's files from the working tree"))
+        clear_view_before_load(root, fix_refs.view_args(ends))
+        shown = fix_refs.show(root, ends, viewer_name(state, args.topic))
+        if not shown:
+            die(hunk.not_shown())
+        remember_view(root, args.topic, fix_refs.view_args(ends))
+        notes = [n for n in (t.get("fix") or {}).get("notes") or [] if isinstance(n, dict)]
+        if notes:
+            try:
+                hunk.add_notes(shown[0], notes, fix_refs.view_args(ends))
+            except ValueError:
+                pass
+        hunk.focus_window(shown[0])
+        print(f"the fix for {tref(args.topic)}, committed and not pushed, is in the Hunk window {shown[1]}")
     elif cmd == "hunk-show":
         t = topic_for(state, args.topic) or die(f"no topic {args.topic}")
         root = (_git("rev-parse", "--show-toplevel") or "").strip()
@@ -5018,8 +5120,11 @@ def main():
         x = (state["threads"].get(t["thread_ids"][0]) if t["thread_ids"] else None) or {}
         root = (_git("rev-parse", "--show-toplevel") or "").strip()
         if args.fix:
-            files = [[f, a, r] for f, a, r in diff_stat(working_diff())]
-            v = code_view.fix_view(root, x, files, args.file, "HEAD")
+            # A fix a push committed and has not pushed yet: from where that push started.
+            start = committed_from(t)
+            diff = (_git("diff", "--no-color", start) or "") if start else working_diff()
+            files = [[f, a, r] for f, a, r in diff_stat(diff)]
+            v = code_view.fix_view(root, x, files, args.file, start or "HEAD")
             if v:
                 v["mode"] = "fix"
         else:

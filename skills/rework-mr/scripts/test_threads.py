@@ -2522,16 +2522,16 @@ class TestHandedOverPush(unittest.TestCase):
         self.assertIn("end the turn here", self.out.getvalue())
         self.assertIn("never post or resolve", self.out.getvalue())
 
-    def test_the_token_is_spent_on_the_state_as_it_is_now(self):
-        """`push` runs unheld: the token was popped from the state this run read at its
-        start and that state saved whole, losing a write made in between."""
+    def test_the_token_is_read_on_the_state_as_it_is_now_and_not_spent_by_trying(self):
+        """`push` runs unheld: the token is read from the state as it is now. Trying is not
+        spending it: the push spends it once it goes out (`took`), so a push that stops
+        before anything left the machine leaves the press standing."""
         fresh = {"topics": [{"id": "t1", "push_token": "abcd1234", "reply": "written meanwhile"}],
                  "threads": {}}
-        self.run_push({"id": "t1", "push_token": "abcd1234"}, "--committed", "--token", "abcd1234",
-                      fresh=fresh)
-        T.holding.assert_called_with("/s")
-        saved = T.save.call_args.args[1]
-        self.assertEqual(saved["topics"][0], {"id": "t1", "reply": "written meanwhile"})
+        self.run_push({"id": "t1"}, "--committed", "--token", "abcd1234", fresh=fresh)
+        T.push_fix.assert_called_once()
+        T.save.assert_not_called()
+        self.assertEqual(fresh["topics"][0]["push_token"], "abcd1234")
 
     def test_push_takes_no_resolve(self):
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
@@ -5046,6 +5046,141 @@ class TestPushFixGit(unittest.TestCase):
             self.push(committed=True)
         self.assertEqual(self.log(), ["feat: c", "feat: a and b"])
         self.assertFalse(T.checks.load(self.r.root).get("trusted"))
+
+    def handed_and_stopped(self):
+        """A fix of one new commit, handed to the agent by the press, committed, and its push
+        stopped by the pre-push hook before anything left the machine: (handed, token)."""
+        self.fix(new=["fix: the old helper"])
+        with self.assertRaises(T.Handoff):
+            self.push()
+        handed, token = self.t1["handed_from"], self.t1["push_token"]
+        self.git("commit", "-q", "-m", "fix: the old helper")
+        with mock.patch.object(T.checks, "push", side_effect=T.checks.Stop("the pre-push hook failed")), \
+                self.assertRaises(T.Handoff) as e:
+            self.push(committed=True)
+        self.stopped = str(e.exception)
+        return handed, token
+
+    def in_root(self):
+        cwd = os.getcwd()
+        os.chdir(self.r.root)
+        self.addCleanup(os.chdir, cwd)
+        T._WORKING.clear()
+        self.addCleanup(T._WORKING.clear)
+
+    def command(self, *argv):
+        with mock.patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}), \
+                mock.patch.object(T.press, "claimed", return_value=False), \
+                mock.patch.object(T, "resolve_state", return_value=({"web": "https://gitlab.example/g/p"}, 1,
+                                                                    "/state", self.state)), \
+                mock.patch.object(sys, "argv", ["threads.py", *argv]), redirect_stdout(io.StringIO()) as out:
+            self.out = out                 # read after a command that exits too
+            T.main()
+        return out.getvalue()
+
+    def test_a_push_that_stops_leaves_the_press_standing_for_the_agent_s_retry(self):
+        """The agent fixed what stopped the push and ran it again with the press's token:
+        refused as not a press, the token spent by a push that never went out."""
+        self.fix(new=["fix: the old helper"])
+        with self.assertRaises(T.Handoff):
+            self.push()
+        token = self.t1["push_token"]
+        self.git("commit", "-q", "-m", "fix: the old helper")
+        self.in_root()
+        with mock.patch.object(T.checks, "push", side_effect=T.checks.Stop("the pre-push hook failed")), \
+                self.assertRaises(SystemExit) as e:
+            self.command("push", "t1", "--committed", "--token", token)
+        self.assertEqual(e.exception.code, 3)
+        self.assertIn(f"threads.py push t1 --committed --token {token}` again", self.out.getvalue())
+        self.assertEqual(self.t1["push_token"], token)
+        self.assertEqual(self.log(), ["feat: c", "feat: a and b"])
+        out = self.command("push", "t1", "--committed", "--token", token)
+        self.assertIn("pushed the fix for", out)
+        self.assertEqual(self.log(), ["fix: the old helper", "feat: c", "feat: a and b"])
+        # Gone out, the press is spent.
+        self.assertNotIn("push_token", self.t1)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.command("push", "t1", "--committed", "--token", token)
+
+    def test_a_fix_committed_and_not_pushed_is_shown_from_where_its_push_started(self):
+        """Committed, the fix was no longer in the working tree: the sidebar's diff was
+        empty and Review in hunk died with nothing to show."""
+        handed, _token = self.handed_and_stopped()
+        self.in_root()
+        self.assertEqual(T.step_of(self.state, self.t1), "fixed")
+        self.state["threads"]["d1"].update(file="a.txt", line=1)
+        v = json.loads(self.command("code", "t1", "--fix"))
+        self.assertEqual(v["mode"], "fix")
+        self.assertEqual(sorted(f for f, _a, _r in v["fix_files"]), ["a.txt", "c.txt"])
+        # Committed by the agent, the push not run yet: the same.
+        self.t1.pop("push_stopped")
+        self.assertEqual(T.step_of(self.state, self.t1), "fixed")
+        # Review in hunk: the range from where it started to HEAD, the working tree on top.
+        self.r.write("b.txt", "still being changed\n")
+        T._WORKING.clear()
+        shown = {}
+        with mock.patch.object(T.fix_refs, "show", side_effect=lambda root, ends, name:
+                               shown.update(ends=ends) or ("sid", "2")), \
+                mock.patch.object(T, "clear_view_before_load"), \
+                mock.patch.object(T, "remember_view") as remember, \
+                mock.patch.object(T.hunk, "focus_window"):
+            out = self.command("hunk-show", "t1")
+        self.assertIn("committed and not pushed", out)
+        self.assertEqual(shown["ends"][0], handed)
+        self.assertEqual(self.git("rev-parse", f"{shown['ends'][1]}^"), self.git("rev-parse", "HEAD"))
+        self.assertEqual([f for f, _a, _r in T.fix_refs.stat(self.r.root, shown["ends"])],
+                         ["a.txt", "b.txt", "c.txt"])
+        # Its notes are the topic's, on the range the window holds.
+        self.assertEqual(remember.call_args.args[1:], ("t1", T.fix_refs.view_args(shown["ends"])))
+
+    def pushed_by_hand(self):
+        """The user's own `git push` after the stop, and GitLab's version for it."""
+        self.git("push", "-q", "--no-verify")
+        head = self.git("rev-parse", "HEAD")
+        T.versions.return_value = [{"id": 8, "head_commit_sha": head}, {"id": 7, "head_commit_sha": "S"}]
+        return head
+
+    def test_a_push_made_by_hand_is_recorded_by_the_update_check_once(self):
+        handed, _token = self.handed_and_stopped()
+        head = self.pushed_by_hand()
+        self.in_root()
+        refresh = [mock.patch.object(T, n, **kw) for n, kw in (
+            ("resync", {"return_value": "me"}), ("mr_base", {"return_value": None}),
+            ("mr_object", {"return_value": {"source_branch": "main"}}),
+            ("mr_status", {"return_value": {"state": "opened"}}), ("watch_merge", {}),
+            ("keep_pushed_fixes", {}))]
+        for p in refresh:
+            p.start()
+        state = json.loads(self.command("refresh"))
+        self.assertEqual([(p["before"], p["after"]) for p in self.t1["pushes"]], [(handed, head)])
+        self.assertEqual(self.t1["diff_url"], "URL")
+        self.assertEqual(T.fix_refs.kept(self.r.root, "rework-mr", 1), {"t1/push1": (handed, head)})
+        for k in ("push_token", "push_stopped", "handed_from", "push_from"):
+            self.assertNotIn(k, self.t1)
+        self.assertEqual(next(t for t in state["topics"] if t["id"] == "t1")["step"], "reply")
+        self.command("refresh")
+        self.assertEqual(len(self.t1["pushes"]), 1)
+
+    def test_a_push_made_by_hand_is_recorded_by_the_press_instead_of_pushing_again(self):
+        handed, _token = self.handed_and_stopped()
+        head = self.pushed_by_hand()
+        with mock.patch.object(T.checks, "push") as push:
+            _state, url = self.push()
+        push.assert_not_called()
+        self.assertEqual(url, "URL")
+        self.assertEqual([(p["before"], p["after"]) for p in self.t1["pushes"]], [(handed, head)])
+        self.assertNotIn("push_stopped", self.t1)
+        # Pressed again, nothing is in flight: nothing is recorded twice.
+        self.assertIsNone(T.pushed_by_hand({}, 1, "/state", self.r.root, "t1"))
+        self.assertEqual(len(self.t1["pushes"]), 1)
+
+    def test_a_branch_pushed_by_hand_with_other_files_records_nothing(self):
+        self.handed_and_stopped()
+        self.r.write("b.txt", "not checked\n")
+        self.git("commit", "-q", "--no-verify", "-am", "fix: more")
+        self.pushed_by_hand()
+        self.assertIsNone(T.pushed_by_hand({}, 1, "/state", self.r.root, "t1"))
+        self.assertNotIn("pushes", self.t1)
 
 
 class TestFixStoredWithoutTheMod(unittest.TestCase):
