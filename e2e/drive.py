@@ -324,13 +324,26 @@ class Scenario:
         """The number of the merge request its steps work on, from the command they type
         (`/rework-mr !3`); None where they type none. A rig scenario changes that merge
         request, its checkout and the skills' state for it, and nothing else on the rig:
-        that is all the reset before the next one puts back (`reset_rig`)."""
+        that is all the reset before the next one puts back (`reset`, `reset_rig`)."""
         for step in self.steps:
             m = re.match(r"/[\w-]+ !(\d+)\b", getattr(step, "text", "")) \
                 if isinstance(step, (Prompt, Type)) else None
             if m:
                 return int(m.group(1))
         return None
+
+    def reset(self):
+        """`fixture.py`'s options that make again what its steps change on the rig, and
+        nothing else: its merge request (`--mr N`), or for `/self-review`, which works before
+        any merge request exists, the self-review checkout (`--self-review`); [] for
+        everything, where it types neither."""
+        mr = self.mr()
+        if mr:
+            return ["--mr", str(mr)]
+        if any(isinstance(step, (Prompt, Type)) and re.match(r"/self-review\b", step.text)
+               for step in self.steps):
+            return ["--self-review"]
+        return []
 
 
 class StepFailed(Exception):
@@ -471,8 +484,17 @@ def region_of(screen, region):
 
 # ── tmux ─────────────────────────────────────────────────────────────────────
 
-def tmux(*args, check=True):
-    r = subprocess.run(["tmux", *args], capture_output=True, text=True)
+# The tmux server a verify run's sessions live on, apart from the default one the person's own
+# sessions are on (rig.py's TMUX_SERVER): nothing a run does there, nor a skill inside it, can
+# reach a terminal of theirs. Whatever runs in its panes reaches it as a bare `tmux`, since tmux
+# sets `$TMUX` there to its own socket. A showcase is for the person to watch, in a session of
+# theirs, so it passes `server=None`: the default server.
+SERVER = rig.TMUX_SERVER
+
+
+def tmux(*args, check=True, server=SERVER):
+    argv = ["tmux", *(["-L", server] if server else []), *args]
+    r = subprocess.run(argv, capture_output=True, text=True)
     if check and r.returncode:
         raise RuntimeError(f"tmux {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout
@@ -509,18 +531,22 @@ HUNK_DRAFT = "Ctrl+S save"            # a note being written
 class Pane:
     """One claude, in a tmux pane addressed by `target`; or a window beside it (`beside`)."""
 
-    def __init__(self, target, log=print, cwd=None, env=None):
+    def __init__(self, target, log=print, cwd=None, env=None, server=SERVER):
         self.target = target
+        self.server = server        # the tmux server the pane is on (`tmux`)
         self.log = log
         self.cwd = cwd
         self.env = env or {}        # the rig a step's shell command reaches (`rig_env`)
         self.drawn_beside = None    # the Hunk pane last seen drawn, which is not waited for again
 
+    def tmux(self, *args, check=True):
+        return tmux(*args, check=check, server=self.server)
+
     def screen(self, ansi=False):
         """The visible screen only: what the person sees, and what a step judges. One of the
         engine's own questions on it is answered first, as a person would."""
         for _ in range(3):
-            now = tmux("capture-pane", "-p", "-t", self.target, *(["-e"] if ansi else []))
+            now = self.tmux("capture-pane", "-p", "-t", self.target, *(["-e"] if ansi else []))
             asked = next((q for q in ENGINE_PROMPTS if q in now), None)
             if not asked:
                 return now
@@ -530,7 +556,7 @@ class Pane:
         return now
 
     def history(self, ansi=False):
-        return tmux("capture-pane", "-p", "-J", "-S", "-2000", "-t", self.target,
+        return self.tmux("capture-pane", "-p", "-J", "-S", "-2000", "-t", self.target,
                     *(["-e"] if ansi else []))
 
     def transcript(self, pages=80):
@@ -553,10 +579,10 @@ class Pane:
         return "\n".join(reversed(seen))
 
     def keys(self, *names):
-        tmux("send-keys", "-t", self.target, *names)
+        self.tmux("send-keys", "-t", self.target, *names)
 
     def type(self, text):
-        tmux("send-keys", "-t", self.target, "-l", text)
+        self.tmux("send-keys", "-t", self.target, "-l", text)
 
     def click(self, row, col):
         """A left press and release at (row, col), 0-based, as an SGR mouse report.
@@ -565,7 +591,7 @@ class Pane:
         for a real click, whatever tmux's own mouse setting.
         """
         seq = f"\x1b[<0;{col + 1};{row + 1}M\x1b[<0;{col + 1};{row + 1}m"
-        tmux("send-keys", "-t", self.target, "-H", *(f"{b:02x}" for b in seq.encode()))
+        self.tmux("send-keys", "-t", self.target, "-H", *(f"{b:02x}" for b in seq.encode()))
 
     def wait_ready(self, timeout=90):
         """Wait for the prompt box, answering the trust-this-folder question on the way.
@@ -669,9 +695,9 @@ class Pane:
 
     def hunks(self):
         """The panes of the Hunk windows beside this claude, newest first (`hunk_windows`)."""
-        own = tmux("display-message", "-p", "-t", self.target, "#{session_id}\t#{window_id}")
+        own = self.tmux("display-message", "-p", "-t", self.target, "#{session_id}\t#{window_id}")
         session, wid = own.strip().split("\t")
-        return hunk_windows(tmux("list-windows", "-t", session, "-F", WINDOWS), int(wid[1:]))
+        return hunk_windows(self.tmux("list-windows", "-t", session, "-F", WINDOWS), int(wid[1:]))
 
     def beside(self, timeout=GRACE):
         """The Hunk window a skill opened beside this claude, as a Pane of its own, once it is
@@ -683,7 +709,7 @@ class Pane:
             if time.time() >= end:
                 raise StepFailed(f"no Hunk window is open beside claude's (looked for {timeout}s)")
             time.sleep(0.3)
-        other = Pane(found[0], log=self.log, cwd=self.cwd, env=self.env)
+        other = Pane(found[0], log=self.log, cwd=self.cwd, env=self.env, server=self.server)
         if found[0] != self.drawn_beside:
             other.drawn()
             self.drawn_beside = found[0]
@@ -1057,10 +1083,8 @@ def run_step(pane, step, verify, nxt=None):
     elif isinstance(step, Check):
         end = time.time() + step.wait
         while True:
-            # A check that runs a skill's script must not name the window the driver runs in.
             r = subprocess.run(step.command, shell=True, capture_output=True, text=True,
-                               cwd=pane.cwd, timeout=step.timeout,
-                               env={**os.environ, **pane.env, "AGENT_TAB_OFF": "1"})
+                               cwd=pane.cwd, timeout=step.timeout, env=shell_env(pane))
             if re.search(step.pattern, r.stdout + r.stderr, re.M):
                 break
             if time.time() >= end:
@@ -1081,6 +1105,19 @@ def run_step(pane, step, verify, nxt=None):
         pane.log(f"   ·  {step.text}")
     else:
         raise StepFailed(f"not a step this driver knows: {step!r}")
+
+
+def shell_env(pane):
+    """The environment a `Check`'s command runs in: the rig's (`rig_env`), and the tmux
+    server `pane` is on as its `$TMUX`, so a bare `tmux` in it reaches that server and never
+    the person's, which the driver's own `$TMUX` may name. No `$TMUX_PANE`: a check that runs
+    a skill's script must not name the window the driver runs in, nor rename one."""
+    env = {**os.environ, **pane.env, "AGENT_TAB_OFF": "1"}
+    if pane.server:
+        env.pop("TMUX_PANE", None)
+        env["TMUX"] = pane.tmux("display-message", "-p", "-t", pane.target,
+                                "#{socket_path},#{pid},0").strip()
+    return env
 
 
 def write_note(hunk, step):
@@ -1143,7 +1180,7 @@ def save(pane, out, n, step):
     try:
         hunks = pane.hunks()
         if hunks:
-            on = Pane(hunks[0], log=pane.log)
+            on = Pane(hunks[0], log=pane.log, server=pane.server)
             Path(f"{stem}{HUNK_CAPTURE}.txt").write_text(on.screen())
             Path(f"{stem}{HUNK_CAPTURE}.ansi").write_text(on.screen(ansi=True))
     except RuntimeError:
@@ -1164,15 +1201,26 @@ def ready_in_fullscreen(pane, launch_again):
         raise StepFailed("claude runs without its fullscreen interface, twice in a row")
 
 
-def reset_rig(out, mr=None, env=None):
+def start_claude(session, size, cwd, env, command):
+    """Start claude in a new detached tmux session; the id of its pane, which every step that
+    acts in claude's window targets. Never the session's name: a skill brings the Hunk window
+    it opens to the front (lib/hunk.py `focus_window`), and the session then means that
+    window, so claude's screen would be read off Hunk's, its keys sent there, and the Hunk
+    windows looked for beside the Hunk window itself."""
+    w, h = size
+    return tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session, "-x", str(w),
+                "-y", str(h), "-c", cwd, *viewer_env(env), command).strip()
+
+
+def reset_rig(out, only=(), env=None):
     """Put the scenario's copy of the rig (`env`, from `rig_env`) back in its known state.
 
     Every rig scenario starts from here: a review run writes the skill's state and posts to
-    the merge request, so the next run would otherwise start somewhere else. `mr`: the one
-    merge request the scenario works on, which is then all that is made again (~6 s, against
-    ~30 s for everything): what the scenarios before it did to theirs does not reach it.
-    `fixture.py` still makes everything where the rig is not whole."""
-    only = ["--mr", str(mr)] if mr else []
+    the merge request, so the next run would otherwise start somewhere else. `only`: the
+    scenario's part of the rig (`Scenario.reset`), the one merge request or checkout it works
+    on, which is then all that is made again (~6 s, against ~30 s for everything): what the
+    scenarios before it did to theirs does not reach it. `fixture.py` still makes everything
+    where the rig is not whole."""
     r = subprocess.run([sys.executable, str(E2E / "fixture.py"), *only], capture_output=True, text=True,
                        env={**os.environ, **(env or {})})
     (out / "reset.log").write_text(r.stdout + r.stderr)
@@ -1205,7 +1253,7 @@ def verify(sc, model, out_root, keep, reset, record=False):
     if sc.needs_rig and reset:
         t = time.time()
         try:
-            reset_rig(out, sc.mr(), env)
+            reset_rig(out, sc.reset(), env)
         except StepFailed as err:
             print(f"── {sc.name}\n   FAIL reset: {err}")
             return False
@@ -1218,16 +1266,14 @@ def verify(sc, model, out_root, keep, reset, record=False):
                              mock=mock.command if mock else None,
                              calls=None if mock else str(out / "calls.json"), state=env[STATE_ENV],
                              notes=env[hunk_lib.KEEP_DIR_ENV])
-    tmux("new-session", "-d", "-s", session, "-x", str(w), "-y", str(h), "-c", cwd, *viewer_env(env), command)
-    pane = Pane(session, cwd=cwd, env=env)
+    pane = Pane(start_claude(session, (w, h), cwd, env, command), cwd=cwd, env=env)
     print(f"── {sc.name}: {sc.about}" + ("" if mock else f"  (real model: {model})"))
     n, step, t0 = 0, None, time.time()
     ran = None
     try:
         def again():
             tmux("kill-session", "-t", session, check=False)
-            tmux("new-session", "-d", "-s", session, "-x", str(w), "-y", str(h), "-c", cwd,
-                 *viewer_env(env), command)
+            pane.target = start_claude(session, (w, h), cwd, env, command)
         ready_in_fullscreen(pane, again)
         took["start"] = round(time.time() - t0, 1)
         for n, step in enumerate(sc.steps, 1):
@@ -1268,7 +1314,7 @@ def verify(sc, model, out_root, keep, reset, record=False):
         if not (out / "history.txt").exists():
             (out / "history.txt").write_text(pane.history())
         if keep:
-            print(f"   kept: tmux attach -t {session}")
+            print(f"   kept: tmux -L {SERVER} attach -t {session}")
         else:
             tmux("kill-session", "-t", session, check=False)
             cleanup()
@@ -1332,14 +1378,14 @@ def showcase(sc, model, session, pace):
     window_env, line = showcase_launch(sc, model, mock)
     if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode:
         wid = tmux("new-session", "-d", "-P", "-F", "#{window_id}", "-s", session, "-n", window,
-                   "-c", cwd, *window_env)
+                   "-c", cwd, *window_env, server=None)
     else:
         wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", f"{session}:", "-n", window,
-                   "-c", cwd, *window_env)
+                   "-c", cwd, *window_env, server=None)
     # Nor may tmux rename it after what runs there, nor a program in it by an escape sequence.
     for opt in ("automatic-rename", "allow-rename"):
-        tmux("set-option", "-w", "-t", wid.strip(), opt, "off")
-    pane = Pane(wid.strip(), cwd=cwd, env=rig_env())
+        tmux("set-option", "-w", "-t", wid.strip(), opt, "off", server=None)
+    pane = Pane(wid.strip(), cwd=cwd, env=rig_env(), server=None)
     pane.type(line)
     pane.keys("Enter")
     print(f"── {sc.name}: {sc.about}  (window {session}:{window})")
@@ -1427,7 +1473,8 @@ def main(argv=None):
         ok = all([verify(sc, a.model, a.out, a.keep, a.reset, a.record) for sc in picked])
         return 0 if ok else 1
 
-    session = a.session or (tmux("display-message", "-p", "#S").strip() if os.environ.get("TMUX") else None)
+    session = a.session or (tmux("display-message", "-p", "#S", server=None).strip()
+                            if os.environ.get("TMUX") else None)
     if not session:
         raise SystemExit("showcase needs --session NAME when not run inside tmux")
     for sc in picked:

@@ -56,6 +56,18 @@ class TestWipe(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(own, "review-mr")), [])
         self.assertIn(f"review-mr/{SLUG}--mr1", self.left())     # the person's own is untouched
 
+    def test_self_reviews_state_goes_in_a_runs_own_place_and_stays_in_the_persons(self):
+        mine = os.path.join(self.home, ".claude", "self-review", "hunk-window")
+        os.makedirs(mine)
+        fixture.wipe_self_review_state()
+        self.assertTrue(os.path.isdir(mine))
+        own = os.path.join(self.home, "copy", "state")
+        os.makedirs(os.path.join(own, "self-review", "handed"))
+        with mock.patch.dict(os.environ, {"MR_SKILLS_STATE": own}):
+            fixture.wipe_self_review_state()
+        self.assertEqual(os.listdir(own), [])
+        self.assertTrue(os.path.isdir(mine))
+
 
 class TestCopy(unittest.TestCase):
     """E2E_PROJECT and E2E_SRC build a copy of the rig, beside the demo's and apart from it."""

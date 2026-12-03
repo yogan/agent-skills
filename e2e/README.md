@@ -227,11 +227,14 @@ hand as long as the tool calls stay. The mod's own model call, which judges the 
 request, has no transcript: a real-model run has the mod keep each call and its reply in the
 run's folder (`calls.json`), and the recording takes them from there.
 
-**verify** runs at a fixed 160×50 and leaves your
+**verify** runs on a tmux server of its own (`tmux -L agent-skills-e2e`), never the one your
+sessions are on, so nothing a run or a skill in it does reaches your terminal; look at a running
+or `--keep`-kept one with `tmux -L agent-skills-e2e attach -t drive-<scenario>`. It runs at a fixed 160×50 and leaves your
 own settings out, so your Stop hooks, skills, CLAUDE.md and permission rules play no part: the
 repo's skills come back in as a plugin, and the scenario carries its own allow list. A
 scenario marked `rig` runs in its own copy of the rig (above) and first makes its merge
-request again there (`fixture.py --mr N`, ~6 s; the whole fixture, ~28 s, where the copy
+request again there (`fixture.py --mr N`, ~6 s; a `/self-review` its checkout,
+`--self-review`, which also clears self-review's state in the copy; the whole fixture, ~28 s, where the copy
 is not whole or not there yet), because the run before it wrote skill
 state and posted to the merge request; `--no-reset` skips that. After every step the screen is
 saved as text and with colours under `.runs/<time>-<scenario>/`, and a failed run adds what

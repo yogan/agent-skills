@@ -63,6 +63,9 @@ PLIST = launchd.plist_path(LABEL)
 
 # tmux-demo.sh's session, and drive.py's `drive-<scenario>` sessions.
 DEMO_SESSION = "agentic-review-skills-demo"
+# The tmux server of drive.py's verify runs (`tmux -L` takes it), apart from the default one
+# the person's own sessions and the demo's are on.
+TMUX_SERVER = "agent-skills-e2e"
 
 
 def docker(*args):
@@ -103,12 +106,16 @@ def unused_for():
 
 
 def sessions_open():
-    """A demo or a kept driver session in tmux: someone may be using the rig right now."""
-    try:
-        r = subprocess.run(["tmux", "ls", "-F", "#{session_name}"], capture_output=True, text=True)
-    except FileNotFoundError:
-        return False
-    names = r.stdout.split() if r.returncode == 0 else []
+    """A demo or a kept driver session in tmux: someone may be using the rig right now. A
+    verify run's are on a server of their own (TMUX_SERVER), a showcase's on the default."""
+    names = []
+    for server in ([], ["-L", TMUX_SERVER]):
+        try:
+            r = subprocess.run(["tmux", *server, "ls", "-F", "#{session_name}"],
+                               capture_output=True, text=True)
+        except FileNotFoundError:
+            return False
+        names += r.stdout.split() if r.returncode == 0 else []
     return any(n == DEMO_SESSION or n.startswith("drive-") for n in names)
 
 

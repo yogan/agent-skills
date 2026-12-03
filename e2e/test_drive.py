@@ -174,7 +174,7 @@ class TestEnginePrompt(unittest.TestCase):
                    "cards\n  ❯ "]
         sent, logged = [], []
 
-        def fake(*args, check=True):
+        def fake(*args, check=True, server=None):
             if args[0] == "capture-pane":
                 return screens.pop(0) if len(screens) > 1 else screens[0]
             sent.append(args)
@@ -274,7 +274,7 @@ class Clock:
     def sleep(self, seconds):
         self.now += seconds
 
-    def tmux(self, *args, check=True):
+    def tmux(self, *args, check=True, server=None):
         if args[0] == "capture-pane":
             return [s for t, s in self.screens if t <= self.now][-1]
         self.clicks.append(self.now)
@@ -440,7 +440,8 @@ class TestShowcaseLaunch(unittest.TestCase):
         renames it, while the viewers the skills open beside it are still named."""
         sc = drive.Scenario("x", "x", cwd="/run/checkout", steps=[], window="!1 Review")
         tmux, pane = mock.Mock(return_value="@7\n"), mock.Mock()
-        with mock.patch.object(drive, "tmux", tmux), mock.patch.object(drive, "Pane", return_value=pane), \
+        with mock.patch.object(drive, "tmux", tmux), \
+                mock.patch.object(drive, "Pane", return_value=pane) as made_pane, \
                 mock.patch.object(drive.subprocess, "run", return_value=mock.Mock(returncode=1)), \
                 mock.patch("builtins.print"):
             drive.showcase(sc, "haiku", "s", pace=0)
@@ -451,7 +452,27 @@ class TestShowcaseLaunch(unittest.TestCase):
         typed = "".join(c.args[0] for c in pane.type.call_args_list)
         self.assertNotIn(drive.tab.OFF_ENV, typed)                 # not unset again in the window
         for opt in ("automatic-rename", "allow-rename"):
-            tmux.assert_any_call("set-option", "-w", "-t", "@7", opt, "off")
+            tmux.assert_any_call("set-option", "-w", "-t", "@7", opt, "off", server=None)
+        # A showcase is watched in the person's own session: the default server, never the runs'.
+        self.assertTrue(all(c.kwargs.get("server", "unset") is None for c in tmux.call_args_list))
+        self.assertIsNone(made_pane.call_args.kwargs["server"])
+
+    def test_a_verify_runs_on_a_tmux_server_of_its_own(self):
+        """Never the default one the person's sessions are on: a press there once moved the
+        person's own terminal into a test's session, which then ended under it."""
+        ran = mock.Mock(return_value=mock.Mock(returncode=0, stdout="%3\n", stderr=""))
+        with mock.patch.object(drive.subprocess, "run", ran):
+            self.assertEqual(drive.start_claude("drive-x", (160, 50), "/w", {}, "claude"), "%3")
+            pane = drive.Pane("%3")
+            pane.keys("Enter")
+            pane.screen()
+            drive.tmux("kill-session", "-t", "drive-x", check=False)
+            env = drive.shell_env(pane)
+        argvs = [c.args[0] for c in ran.call_args_list]
+        self.assertTrue(argvs and all(a[:3] == ["tmux", "-L", "agent-skills-e2e"] for a in argvs), argvs)
+        self.assertEqual(drive.SERVER, "agent-skills-e2e")
+        self.assertNotIn("TMUX_PANE", env)                     # a check names no pane of the driver's
+        self.assertEqual(env["TMUX"], "%3")                     # the server's socket, as tmux answered
 
     def test_the_talk_day_windows_are_named_for_the_audience(self):
         import scenarios
@@ -485,7 +506,7 @@ class TestCopy(unittest.TestCase):
         env = drive.rig_env(*drive.copy_of(self.scenario("rework-fix")))
         self.assertEqual((env["E2E_PROJECT"], env["P"], env["SLUG"]),
                          ("demo/e2e-rework-fix", "demo%2Fe2e-rework-fix", "demo-e2e-rework-fix"))
-        ran = mock.Mock(return_value=mock.Mock(stdout="ok", stderr=""))
+        ran = mock.Mock(return_value=mock.Mock(returncode=0, stdout="ok", stderr=""))
         with mock.patch.object(drive.subprocess, "run", ran):
             drive.run_step(drive.Pane("t", env=env), drive.Check("glab api projects/$P", "ok"), verify=True)
         self.assertEqual(ran.call_args.kwargs["env"]["P"], "demo%2Fe2e-rework-fix")
@@ -516,28 +537,38 @@ class TestCopy(unittest.TestCase):
         ran = mock.Mock(return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         env = drive.rig_env(*drive.copy_of(self.scenario("rework-fix")))
         with mock.patch.object(drive.subprocess, "run", ran), mock.patch.object(drive.Path, "write_text"):
-            drive.reset_rig(drive.Path("/nowhere"), 3, env)
+            drive.reset_rig(drive.Path("/nowhere"), ["--mr", "3"], env)
         self.assertEqual(ran.call_args.kwargs["env"]["E2E_PROJECT"], "demo/e2e-rework-fix")
         self.assertEqual(ran.call_args.kwargs["env"]["E2E_SRC"], "~/src/agent-skills-e2e/rework-fix")
 
 
 class TestReset(unittest.TestCase):
-    def test_every_rig_scenario_names_the_merge_request_it_works_on(self):
+    def test_every_rig_scenario_names_the_part_of_the_rig_it_works_on(self):
         # One that named none would get the whole reset: slower, and nothing says so.
         import scenarios
-        got = {sc.name: sc.mr() for sc in scenarios.SCENARIOS if sc.needs_rig}
-        self.assertEqual({n for n, mr in got.items() if mr is None}, set())
+        got = {sc.name: sc.reset() for sc in scenarios.SCENARIOS if sc.needs_rig}
+        self.assertEqual({n for n, only in got.items() if not only}, set())
         self.assertEqual((got["review-1"], got["rereview-2"], got["rework-fix"], got["try-scrolling"]),
-                         (1, 2, 3, 4))
+                         (["--mr", "1"], ["--mr", "2"], ["--mr", "3"], ["--mr", "4"]))
         self.assertIsNone(next(sc for sc in scenarios.SCENARIOS if sc.name == "smoke").mr())
 
-    def test_the_reset_makes_only_the_scenarios_merge_request_again(self):
+    def test_a_self_review_is_reset_by_its_checkout_alone(self):
+        # It names no merge request: without this it got the whole reset, ~30 s more.
+        sc = drive.Scenario("x", "x", cwd="~/src/agent-skills-demo-self-review", needs_rig=True,
+                            steps=[drive.Prompt("/self-review")])
+        self.assertIsNone(sc.mr())
+        self.assertEqual(sc.reset(), ["--self-review"])
+        self.assertEqual(drive.Scenario("x", "x", cwd=None, steps=[drive.Prompt("hi")]).reset(), [])
+
+    def test_the_reset_makes_only_the_scenarios_part_again(self):
         ran = mock.Mock(return_value=mock.Mock(returncode=0, stdout="", stderr=""))
         with mock.patch.object(drive.subprocess, "run", ran), \
                 mock.patch.object(drive.Path, "write_text"):
-            drive.reset_rig(drive.Path("/nowhere"), 3)
+            drive.reset_rig(drive.Path("/nowhere"), ["--mr", "3"])
+            drive.reset_rig(drive.Path("/nowhere"), ["--self-review"])
             drive.reset_rig(drive.Path("/nowhere"))
-        self.assertEqual([c.args[0][2:] for c in ran.call_args_list], [["--mr", "3"], []])
+        self.assertEqual([c.args[0][2:] for c in ran.call_args_list],
+                         [["--mr", "3"], ["--self-review"], []])
 
 
 class FakeHunk:
@@ -582,13 +613,15 @@ class FakeHunk:
 
 
 class Session:
-    """claude's tmux session, its window `@5` with claude in pane `%1`, and windows beside it
-    that open at given seconds. Time only passes when the driver sleeps."""
+    """claude's tmux session `drive-x`, its window `@5` with claude in pane `%1`, and windows
+    beside it that open at given seconds. Time only passes when the driver sleeps. The session
+    as a target means its selected window (`selected`), as in tmux."""
     CLAUDE = "⏺ claude's screen"
 
     def __init__(self, test, windows=()):
         """`windows`: (opens at this second, window id, pane, owner mark, FakeHunk or None)."""
-        self.now, self.windows, self.sent = 0.0, list(windows), []
+        self.now, self.windows, self.sent, self.selected = 0.0, list(windows), [], "@5"
+        self.servers = set()
         for name, fake in (("time", lambda: self.now), ("sleep", self.sleep)):
             test.addCleanup(setattr, drive.time, name, getattr(drive.time, name))
             setattr(drive.time, name, fake)
@@ -601,10 +634,16 @@ class Session:
     def open(self):
         return [w for w in self.windows if w[0] <= self.now and not (w[4] and w[4].quit)]
 
-    def tmux(self, *args, check=True):
+    def tmux(self, *args, check=True, server=drive.SERVER):     # drive.tmux's own default
+        self.servers.add(server)
         target = args[args.index("-t") + 1] if "-t" in args else None
+        if args[0] == "new-session":
+            return "%1\n"
+        panes = {"@5": "%1", **{w: p for _, w, p, _, _ in self.windows}}
+        if target == "drive-x":
+            target = panes[self.selected]
         if args[0] == "display-message":
-            return "$1\t@5\n"
+            return "$1\t" + next(w for w, p in panes.items() if p == target) + "\n"
         if args[0] == "list-windows":
             return "\n".join(["@5\t%1\t0\t"] + [f"{w}\t{p}\t0\t{o}" for _, w, p, o, _ in self.open()])
         hunk = next((w[4] for w in self.open() if w[2] == target), None)
@@ -633,6 +672,19 @@ class TestHunkWindow(unittest.TestCase):
             "@9\t%9\t0\towner-a",      # the skill's second, newest
             "@8\t%8\t0\towner-a"])
         self.assertEqual(drive.hunk_windows(listing.replace("@6\t%6\t0", "@6\t%6\t1"), 5), ["%9", "%8"])
+
+    def test_claude_stays_the_target_when_a_skill_brings_its_hunk_window_to_the_front(self):
+        """A press that opens the viewer selects its window: by the session's name, claude's
+        screen was read off Hunk's and no Hunk window was found beside claude's."""
+        s = Session(self, [(0, "@6", "%6", "owner", FakeHunk())])
+        s.selected = "@6"
+        self.assertEqual(drive.Pane("drive-x").hunks(), [])            # what the name gave
+        pane = drive.Pane(drive.start_claude("drive-x", (160, 50), "/tmp", {}, "claude"))
+        self.assertEqual(pane.target, "%1")
+        self.assertEqual(pane.screen(), Session.CLAUDE)
+        self.assertEqual(pane.hunks(), ["%6"])
+        drive.run_step(pane, drive.Expect("TWO", window=drive.HUNK), verify=True)
+        self.assertEqual(s.servers, {drive.SERVER})        # the Hunk window's pane on it too
 
     def test_a_step_waits_for_the_window_the_skill_is_still_opening(self):
         Session(self, [(3, "@6", "%6", "owner", FakeHunk())])

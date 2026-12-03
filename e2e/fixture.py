@@ -53,7 +53,7 @@ if _REPO_ROOT not in sys.path:
 
 from lib import checks  # noqa: E402
 from lib.cli import die  # noqa: E402
-from lib.mr_common import state_root  # noqa: E402
+from lib.mr_common import STATE_ENV, state_root  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rig  # noqa: E402
@@ -1250,6 +1250,22 @@ def build_self_review():
     clone_as_frank(SELF_REVIEW_DIR)
     commit_self_review(SELF_REVIEW_DIR)
     info(f"on {SELF_REVIEW_BRANCH}, one commit ahead of origin/main")
+    wipe_self_review_state()
+
+
+def wipe_self_review_state():
+    """self-review's state, where a run of the rig keeps it apart ($MR_SKILLS_STATE): which
+    piece its window showed and the diff notes a closed window handed over. A copy of the rig
+    has the one self-review checkout, so all of it is that checkout's, and the next run
+    starts with none. In ~/.claude it is the person's, for every repository, filed under a
+    hash of the checkout and the claude session that nothing here can tell apart, so it stays;
+    nor can a later session take it up, as each files under a key of its own."""
+    if not os.environ.get(STATE_ENV):
+        return
+    base = state_root("self-review")
+    if os.path.isdir(base):
+        shutil.rmtree(base)
+        info(f"removed {base}")
 
 
 # ---------------------------------------------------------------- local clone
