@@ -487,6 +487,40 @@ class TestSucceeds(HunkCase):
         self.assertNotIn("--repo", reloads[0])
 
 
+class TestFocus(unittest.TestCase):
+    """`focus_window` moves only the terminals that show this agent's own session."""
+
+    def run_focus(self, clients):
+        """The viewer in pane %4; this agent in pane %1 of session $1; `clients` the
+        (client, session) pairs tmux lists. The tmux calls made, in order."""
+        calls = []
+
+        def fake(argv, timeout=None, stdin=None):
+            calls.append(argv)
+            if argv[:3] == ["hunk", "session", "list"]:
+                return 0, json.dumps({"sessions": [session("s1", REPO, "%4")]})
+            if argv[:2] == ["tmux", "display-message"] and argv[argv.index("-t") + 1] == "%1":
+                return 0, "$1\n"
+            if argv[:2] == ["tmux", "list-clients"]:
+                return 0, "".join(f"{c}\t{s}\n" for c, s in clients)
+            return 0, ""
+        with patch.dict(os.environ, {"TMUX_PANE": "%1"}), patch.object(hunk, "_run", fake):
+            self.assertTrue(hunk.focus_window("s1"))
+        return [c for c in calls if c[0] == "tmux"]
+
+    def test_no_client_of_its_own_switches_nobody(self):
+        """A test session nobody watches: tmux would have picked the person's own terminal,
+        in another session, and moved it here."""
+        calls = self.run_focus([("/dev/ttys001", "$0")])
+        self.assertNotIn("switch-client", [c[1] for c in calls])
+        self.assertIn(["tmux", "select-window", "-t", "%4"], calls)
+
+    def test_a_client_showing_its_session_is_switched_by_name(self):
+        calls = self.run_focus([("/dev/ttys001", "$0"), ("/dev/ttys007", "$1")])
+        self.assertEqual([c for c in calls if c[1] == "switch-client"],
+                         [["tmux", "switch-client", "-c", "/dev/ttys007", "-t", "%4"]])
+
+
 class TestWindowName(HunkCase):
     """The window is named after what each load put in it (lib/tab.py `viewer`): the short
     title where known, the topic's id until then, never the name of what it held before;

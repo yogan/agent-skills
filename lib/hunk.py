@@ -342,19 +342,39 @@ def rename(session_id, name):
     return False
 
 
+def _own_clients():
+    """The tmux clients showing the session this agent's own pane is in: the terminals of
+    whoever watches this agent, and nobody else's."""
+    pane = _own_pane()
+    if not pane:
+        return []
+    rc, out = _run(["tmux", "display-message", "-p", "-t", pane, "#{session_id}"])
+    own = out.strip() if rc == 0 else ""
+    if not own:
+        return []
+    rc, out = _run(["tmux", "list-clients", "-F", "#{client_name}\t#{session_id}"])
+    rows = (line.split("\t") for line in out.splitlines()) if rc == 0 else ()
+    return [r[0] for r in rows if len(r) == 2 and r[0] and r[1] == own]
+
+
 def focus_window(session_id):
-    """Switch tmux to the window a session's viewer runs in, for a person who asked to see
-    it: the window, then its client's session where that is another one. False where there
-    is no window to switch to."""
+    """Bring the window a session's viewer runs in to the front, for a person who asked to
+    see it: the window in its session, and every client showing this agent's session
+    switched to it. False where there is no window.
+
+    Never a bare `switch-client`: without `-c` tmux picks the most recently active client,
+    which from a session nobody watches is someone else's terminal, moved into a session
+    that is not theirs (and detached when that session ends). With no client of this
+    agent's, the window is only put in front for whoever attaches next."""
     for s in sessions():
         if s.get("sessionId") != session_id:
             continue
         pane = _pane_of(s)
         if not pane:
             return False
-        rc, _ = _run(["tmux", "switch-client", "-t", pane])
-        if rc != 0:
-            rc, _ = _run(["tmux", "select-window", "-t", pane])
+        rc, _ = _run(["tmux", "select-window", "-t", pane])
+        for client in _own_clients():
+            _run(["tmux", "switch-client", "-c", client, "-t", pane])
         return rc == 0
     return False
 
