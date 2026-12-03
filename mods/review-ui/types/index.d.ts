@@ -278,6 +278,8 @@ export type ReviewCode = {
   whole?: 'added' | 'removed' | null
   // The file was removed since the comment: the rows are the file as the comment saw it.
   gone?: boolean | null
+  // The comment's line is past the file's end: that line, and how many lines the file has.
+  past_end?: { line: number; lines: number } | null
 }
 
 declare module 'claude-code' {

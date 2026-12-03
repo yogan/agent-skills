@@ -1167,6 +1167,17 @@ test('a file removed since the comment is shown as it was reviewed, and said to 
   await panel.unmount()
 })
 
+// With nothing marked, the file alone reads as one cut short: the line above it says why.
+test('a line past the end of its file is said to be, over the file shown unmarked', async ($, on) => {
+  const code = codeOf(20, null, { past_end: { line: 90, lines: 20 } })
+  const w = world(on, [stateOf('t1', [topic('t1', 'draft')])], { code: { stdout: JSON.stringify(code) } })
+  await openReview($, w, view('t1'))
+  const panel = await $.ui.mount({ ...PANEL, surface: 'terminal' })
+  const said = await panel.find({ type: 'Text', text: 'line 90 is past the end (20 lines)' })
+  expect(said?.props.color).toBe('red')
+  await panel.unmount()
+})
+
 test("the sidebar shows the current topic's file, the discussed lines on a background, and moves it on a key", async ($, on) => {
   const code = codeOf(200, [98, 100], { changed: [101] })
   const w = world(on, [stateOf('t1', [topic('t1', 'draft')])], { code: { stdout: JSON.stringify(code) } })

@@ -3567,6 +3567,8 @@ export const register: Register = on => {
       if (v.whole === 'removed') said.push({ text: 'deleted file', color: 'red' })
       // Removed since the comment: the rows are the code as it was reviewed.
       if (v.gone) said.push({ text: 'this code is gone now', color: 'red' })
+      // Nothing is marked then, which alone reads as a file cut short.
+      if (v.past_end) said.push({ text: `line ${v.past_end.line} is past the end (${v.past_end.lines} lines)`, color: 'red' })
       if (v.side === 'old' && v.at && !v.whole) said.push({ text: 'removed', isDim: true })
       // Where the comment's lines moved to is the highlighted lines' to say, not a word.
       if (v.renamed_from) said.push({ text: 'renamed', isDim: true })

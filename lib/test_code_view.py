@@ -181,6 +181,12 @@ class TestView(unittest.TestCase):
         self.assertEqual(code_view.new_lines(v)[5], "line5")
         self.assertIsNone(code_view.view(repo, "missing.ts", 1))
 
+    def test_a_line_past_the_file_s_end_is_said_to_be_with_the_file_s_length(self):
+        repo, base = self.repo(list("abc"), list("abcd"))
+        v = code_view.view(repo, "t.md", 40, base=base)
+        self.assertEqual((v["at"], v["line"], v["past_end"]), (None, None, {"line": 40, "lines": 4}))
+        self.assertIsNone(code_view.view(repo, "t.md", 4, base=base)["past_end"])
+
     def test_the_mr_s_removed_lines_stand_where_they_were_with_both_numbers(self):
         repo, base = self.repo(list("abcdef"), list("aBcefg"))
         rows = code_view.view(repo, "t.md", None, base=base)["rows"]

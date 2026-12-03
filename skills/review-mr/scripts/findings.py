@@ -1029,6 +1029,100 @@ def anchor_notes(state, topics):
             print("note: " + warn.replace("⚠️ ", "").replace("**", ""), file=sys.stderr)
 
 
+LINE_MEANS = ("`line` is the line in the file at the MR's head, as `grep -n` in the review "
+              "worktree gives it, not a position in the diff")
+
+
+def _line_count(text):
+    """Lines in `text` as `grep -n` numbers them: a last line without a newline counts."""
+    return text.count("\n") + (not text.endswith("\n")) if text else 0
+
+
+def bad_anchors(items, changed, read):
+    """Where each of `items` (`file`, `line`) names no line a comment can sit on, as
+    `file:line — why` strings; [] where every one can. `changed`: the paths the MR changes,
+    by their names at its head; `read(path)`: the file's text at the MR's head, or None.
+
+    A finding with neither is about the MR as a whole, and one with a file but no line
+    about the file: both are fine. A line inside the file but outside the MR's hunks is
+    accepted too: posting anchors it as an unchanged line (`diff_position`), the way
+    GitLab's own page does once the lines around it are expanded. What is refused is a
+    place posting cannot anchor, or anchors on nothing: a file the MR leaves alone, a
+    file its head no longer has, and a number outside the file, which is what a position
+    in the diff output read as a line number usually turns out to be."""
+    out = []
+    for it in items:
+        file, line = it.get("file"), it.get("line")
+        if line is None or line == "":
+            continue
+        where = f"{file}:{line}" if file else f"line {line}"
+        if not file:
+            out.append(f"{where} — a line needs its `file`")
+            continue
+        if file not in changed:
+            out.append(f"{where} — the MR does not change this file, so no comment can be "
+                       "anchored in it")
+            continue
+        text = read(file)
+        if text is None:
+            out.append(f"{where} — the file is not there at the MR's head")
+            continue
+        try:
+            n = int(line)
+        except (TypeError, ValueError):
+            out.append(f"{where} — not a line number")
+            continue
+        total = _line_count(text)
+        if not 1 <= n <= total:
+            out.append(f"{where} — the file has {total} lines at the MR's head")
+    return out
+
+
+def head_source(state, ctx, iid):
+    """`(changed, read)` for `bad_anchors`, from the review worktree at the MR's head: the
+    files GitLab's diff holds (merge base to head, renames by their new names) and a file's
+    text there. None where that cannot be read: no worktree, or the head not fetched."""
+    wt = get_worktree(ctx.get("slug") or "", iid)
+    if not (wt and os.path.isdir(wt)):
+        return None
+    base, head = state.get("diff_base") or mr_base(ctx, iid), mr_head(ctx, iid)
+    if not (base and head):
+        return None
+    r = subprocess.run(["git", "-C", wt, "diff", "--name-only", "-z", "-M", base, head],
+                       capture_output=True, text=True)
+    if r.returncode:
+        return None
+    changed = {p for p in r.stdout.split("\0") if p}
+
+    def read(path):
+        got = subprocess.run(["git", "-C", wt, "show", f"{head}:{path}"],
+                             capture_output=True, text=True, errors="replace")
+        return got.stdout if got.returncode == 0 else None
+    return changed, read
+
+
+def refuse_bad_anchors(state, ctx, iid, items, nothing):
+    """Die naming every finding of `items` whose place no comment can sit on
+    (`bad_anchors`), with `nothing` saying what was left undone; all or nothing, so the
+    agent corrects the lines and runs the same call again. Where the MR's head cannot be
+    read the places stay unchecked, and a note says so: a check that did not run is not
+    one that passed."""
+    if not any(it.get("line") not in (None, "") for it in items):
+        return
+    src = head_source(state, ctx, iid)
+    if src is None:
+        print("note: the lines were not checked: the MR's head cannot be read in the review "
+              f"worktree. {LINE_MEANS}.", file=sys.stderr)
+        return
+    bad = bad_anchors(items, *src)
+    if bad:
+        which = ("this place is" if len(items) == 1
+                 else f"{len(bad)} of the {len(items)} places given are")
+        die(f"{which} not a line a comment can sit on; {nothing}:\n"
+            + "\n".join(f"  {b}" for b in bad)
+            + f"\n{LINE_MEANS}. Correct them and run it again.")
+
+
 def needs_title(state, t):
     """Whether this topic still has to be given an English one-liner.
 
@@ -5755,6 +5849,8 @@ def main():
             die(f"no findings file to import at {args.file!r} (did `seed` print nothing?)")
         text = sys.stdin.read() if args.file == "-" else open(args.file).read()
         items = json.loads(text)
+        # Before anything is kept, the seed included: a re-run would import it again.
+        refuse_bad_anchors(state, ctx, iid, items, "nothing was imported")
         if args.seed:
             seed = state_file(STATE_ROOT, ctx["slug"], iid, "seed-findings.json")
             with open(seed, "w") as f:
@@ -5797,6 +5893,10 @@ def main():
     elif cmd == "add":
         if args.by_user and args.kind is None and args.severity is None:
             die("--by-user goes with --kind or --severity")
+        if not args.thread:
+            # An adopted thread's own position is where its comment is; it needs no check.
+            refuse_bad_anchors(state, ctx, iid, [{"file": args.file, "line": args.line}],
+                               "nothing was added")
         t = add_topic(state, kind=args.kind, severity=args.severity,
                       source=args.source, summary=args.summary, file=args.file,
                       line=args.line, draft=args.draft, note=args.note, why=args.why,
@@ -5833,6 +5933,10 @@ def main():
         # Counted from the anchor the draft is stored with: a `--line` or `--file` in the
         # same call moves it.
         moved = {k: getattr(args, k) for k in ("file", "line") if getattr(args, k) is not None}
+        if moved and not t["thread_ids"]:
+            # A posted topic's place is its thread's; a draft's is where it will be posted.
+            refuse_bad_anchors(state, ctx, iid, [{"file": t.get("file"), "line": t.get("line"),
+                                                  **moved}], "nothing was set")
         refused = (suggestion_repeat_refusal(state, {**t, **moved}, args.draft)
                    if args.draft is not None else None)
         if refused:

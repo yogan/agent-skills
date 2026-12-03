@@ -304,6 +304,8 @@ def view(repo, path, line, since=None, start=None, side="new", base=None, commit
     - `gone`: the file was removed since the comment (no rename carries it on): the rows are
       the file as the comment saw it, the lines it is on marked, as GitLab shows an outdated
       thread. A comment on code is never shown without code.
+    - `past_end`: `{line, lines}` where the comment's line is past the file's last, its
+      side's line count beside it; None otherwise.
 
     `commit`: the commit the file is read at, against `base`, instead of the files on disk (a
     pushed fix, from the commit before it to the one it made).
@@ -359,6 +361,10 @@ def view(repo, path, line, since=None, start=None, side="new", base=None, commit
     if not (n and first and 1 <= first < n):
         first = n
     at = rows_at(rows, "old" if is_old else "new", first, n)
+    # A line past the file's end is said, not dropped in silence: the file alone, nothing
+    # marked, reads as one cut short rather than as a place that does not exist.
+    last = max((r[1] if is_old else r[2]) or 0 for r in rows)
+    past_end = {"line": n, "lines": last} if not at and n and n > last else None
     if not at:
         n = first = None
     gone = set(changed)
@@ -369,7 +375,7 @@ def view(repo, path, line, since=None, start=None, side="new", base=None, commit
             "moved": moved, "rows": rows, "at": at,
             "renamed_from": posted if posted != path else None,
             "changed": [i for i, r in enumerate(rows, 1) if r[2] in gone],
-            "whole": kind if kind in ("added", "removed") else None}
+            "whole": kind if kind in ("added", "removed") else None, "past_end": past_end}
 
 
 def rows_at(rows, side, first, last):

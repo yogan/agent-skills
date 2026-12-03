@@ -1756,6 +1756,93 @@ DIFF = """@@ -10,4 +10,5 @@ app.use(
 """
 
 
+class TestAnchorsAtTheHead(unittest.TestCase):
+    """A topic's `line` is the line in the file at the MR's head; a place no comment can sit
+    on is refused where the agent gives it."""
+
+    FILES = {"src/pay.py": "a\nb\nc\nd", "src/old.py": None}
+
+    def bad(self, *items):
+        return F.bad_anchors(items, {"src/pay.py", "src/old.py"}, self.FILES.get)
+
+    def test_lines_in_a_changed_file_and_places_without_a_line_pass(self):
+        self.assertEqual(self.bad({"file": "src/pay.py", "line": 1}, {"file": "src/pay.py", "line": "4"},
+                                  {"file": "src/pay.py"}, {"summary": "on the MR"}), [])
+
+    def test_each_place_no_comment_can_sit_on_is_named_with_why(self):
+        self.assertEqual(self.bad(
+            {"file": "src/pay.py", "line": 5}, {"file": "src/pay.py", "line": 0},
+            {"file": "src/pay.py", "line": "x"}, {"file": "src/other.py", "line": 2},
+            {"file": "src/old.py", "line": 2}, {"line": 3}), [
+            "src/pay.py:5 — the file has 4 lines at the MR's head",
+            "src/pay.py:0 — the file has 4 lines at the MR's head",
+            "src/pay.py:x — not a line number",
+            "src/other.py:2 — the MR does not change this file, so no comment can be anchored in it",
+            "src/old.py:2 — the file is not there at the MR's head",
+            "line 3 — a line needs its `file`"])
+
+    def test_the_head_s_files_and_text_come_from_git_not_the_files_on_disk(self):
+        with tempfile.TemporaryDirectory() as wt:
+            git = lambda *a: subprocess.run(["git", "-C", wt, *a], check=True,  # noqa: E731
+                                            capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+                git("config", k, v)
+            for name in ("kept.py", "edited.py"):
+                with open(os.path.join(wt, name), "w") as fh:
+                    fh.write("one\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            with open(os.path.join(wt, "edited.py"), "w") as fh:
+                fh.write("one\ntwo\n")
+            git("commit", "-qam", "head")
+            head = git("rev-parse", "HEAD")
+            for name in ("kept.py", "edited.py"):
+                with open(os.path.join(wt, name), "w") as fh:
+                    fh.write("not the head\n")
+            with patch.object(F, "get_worktree", return_value=wt), \
+                    patch.object(F, "mr_head", return_value=head):
+                changed, read = F.head_source({"diff_base": base}, {"slug": "x"}, 1)
+            self.assertEqual(changed, {"edited.py"})
+            self.assertEqual(read("edited.py"), "one\ntwo\n")
+            self.assertIsNone(read("gone.py"))
+
+    def run_cmd(self, state, *argv):
+        src = ({"src/pay.py"}, lambda p: "a\nb\nc\n")
+        with patch.object(F, "resolve_state", return_value=({"slug": "x"}, 1, "/s", state)), \
+                patch.object(F, "save") as save, patch.object(F, "current_user", return_value="ana"), \
+                patch.object(F, "head_source", return_value=src), \
+                patch.object(sys, "argv", ["findings.py", *argv, "--iid", "1"]), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            try:
+                F.main()
+            except SystemExit:
+                pass
+        return save.called, err.getvalue()
+
+    def test_add_and_set_refuse_a_line_past_the_end_and_store_nothing(self):
+        state = new_state()
+        saved, err = self.run_cmd(state, "add", "--summary", "s", "--file", "src/pay.py", "--line", "9")
+        self.assertFalse(saved)
+        self.assertEqual(state["topics"], [])
+        self.assertIn("src/pay.py:9 — the file has 3 lines", err)
+        t = F.add_topic(state, summary="s", file="src/pay.py", line=2)
+        saved, err = self.run_cmd(state, "set", t["id"], "--line", "9")
+        self.assertFalse(saved)
+        self.assertEqual(t["line"], 2)
+        self.assertIn("nothing was set", err)
+        saved, _ = self.run_cmd(state, "set", t["id"], "--line", "3")
+        self.assertTrue(saved)
+
+    def test_a_posted_topic_s_place_is_its_thread_s_and_is_not_checked(self):
+        state = new_state()
+        t = F.add_topic(state, summary="s", file="src/pay.py", line=2)
+        t["thread_ids"] = ["d1"]
+        saved, _ = self.run_cmd(state, "set", t["id"], "--line", "9")
+        self.assertTrue(saved)
+
+
 class TestReviewBegun(unittest.TestCase):
     """Fresh or resumed: by whether the first pass got as far as the findings."""
 
@@ -1810,6 +1897,30 @@ class TestReviewBegun(unittest.TestCase):
             self.assertEqual((slug, iid, what, head), ("x", 1, "seed", "abc"))
             with open(path) as fh:
                 self.assertEqual(fh.read(), seed)
+
+    def test_a_finding_past_the_end_of_its_file_refuses_the_whole_import(self):
+        """All or nothing, the seed too: the agent corrects the lines and imports again."""
+        state = new_state()
+        seed = ('[{"summary": "fine", "file": "src/pay.py", "line": 3},'
+                ' {"summary": "diff position", "file": "src/pay.py", "line": 57}]')
+        src = ({"src/pay.py"}, lambda p: "a\nb\nc\nd\n")
+        with tempfile.TemporaryDirectory() as d, \
+                patch.object(F, "resolve_state", return_value=({"slug": "x"}, 1, "/s", state)), \
+                patch.object(F, "save") as save, patch.object(F, "current_user", return_value="ana"), \
+                patch.object(F, "head_source", return_value=src), patch.object(F, "STATE_ROOT", d), \
+                patch.object(F, "set_prepared") as prepared, \
+                patch.object(sys, "argv", ["findings.py", "import", "-", "--seed", "--iid", "1"]), \
+                patch.object(sys, "stdin", io.StringIO(seed)), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            F.main()
+        self.assertEqual(state["topics"], [])
+        save.assert_not_called()
+        prepared.assert_not_called()
+        said = err.getvalue()
+        self.assertIn("src/pay.py:57 — the file has 4 lines at the MR's head", said)
+        self.assertNotIn("src/pay.py:3 ", said)
+        self.assertIn("as `grep -n`", said)
+        self.assertIn("nothing was imported", said)
 
     def test_importing_closes_an_explainer_question_answered_in_words(self):
         """Typed, not pressed, the answer was never recorded, and the question's buttons

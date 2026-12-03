@@ -298,6 +298,13 @@ writes, and the findings stay out of sight until the user's own review is in):
   "why":"2–4 English sentences: what goes wrong, when, and why it matters.\n\n**Recommendation:** raise it / drop it, and the fix in a few words"}]
 ```
 
+**`line` is the line in the file at the MR's head, as `grep -n` in the review worktree gives
+it** — never a position in review-branch's diff output, which counts the diff's own lines and
+lands far past the file's end. Take each from `grep -n '<the code>' <wt>/<file>`. The import
+refuses the whole batch, storing nothing, where a `line` is past its file's end, below 1, or in
+a file the MR does not change, naming each; fix those and import again. A line the MR did
+not change, inside the file, is accepted. The same holds for `add`/`set` with `--file`/`--line`.
+
 `why` is the **analysis** the topic's card shows: a card a button brings up has no turn of
 yours beside it, so what the user decides Comment or Drop on is what you stored here. Write it
 from the code review-branch read, concrete (`file:line`, the input that breaks it; card text
