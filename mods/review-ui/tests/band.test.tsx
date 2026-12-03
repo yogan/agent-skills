@@ -5767,3 +5767,47 @@ test('self-review back after a restart draws its note cards again, the older cop
   expect(await noteTexts(old)).not.toContain('why upper case?')
   await old.unmount()
 })
+
+// A notes command whose output the model threw away (`>/dev/null`): the script left its cards
+// beside the mark (lib/ui.py's `record_card`), and the person gets them all the same.
+const CARD_FILE = '/home/me/.claude/review-ui/sessions/s-1.card'
+const runHidden = async ($: Engine, w: World, id: string, cards: string, command: string) => {
+  w.files[CARD_FILE] = 'a card left by an earlier command'
+  let ranAfterDrop = false
+  // The script runs after the mod dropped the last card: it prints nothing and leaves its own.
+  Object.defineProperty(w.tool, 'stdout', {
+    configurable: true,
+    get: () => { ranAfterDrop = !(CARD_FILE in w.files); w.files[CARD_FILE] = cards; return '' },
+  })
+  const ran = await $.tool.call({ tool: 'Bash', command, tool_use_id: id } as never) as { result?: { stdout?: string } }
+  Object.defineProperty(w.tool, 'stdout', { configurable: true, writable: true, value: '' })
+  expect(ranAfterDrop).toBe(true)
+  return ran
+}
+const removing = (on: On, w: World) =>
+  on('fs.remove', ($, e) => { delete w.files[e.path]; return { value: undefined } })
+
+test('an answer whose output the model threw away is still its note card, and the model told so', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
+  removing(on, w)
+  await openReview($, w, view('t1'))
+  const command = "python3 $SD/threads.py hunk-reply 1 'It is a constant.' >/dev/null"
+  const answer = noteOut([ANSWERED])
+  const ran = await runHidden($, w, 'tu-hidden', answer, command)
+  expect(ran.result?.stdout).toContain('[review-ui] Shown to the user as a card.')
+  // The row the transcript keeps holds no view: the card is drawn from what was left.
+  const row = await $.ui.mount(noteRow('tu-hidden', '', command))
+  expect(await noteBoxes(row)).toHaveLength(1)
+  expect(await noteTexts(row)).toContain('It is a constant.')
+  await row.unmount()
+  // Not a quiet call of the scripts' left out of a group, and its result is left out.
+  const group = await $.ui.mount({ plugin: 'review-ui', component: 'ToolGroup', surface: 'terminal', props: {
+    calls: [{ tool_use_id: 'tu-hidden', tool: 'Bash', input: { command }, output: { stdout: '', stderr: '', interrupted: false }, isRunning: false, isErrored: false, isInterrupted: false }],
+    isActive: false, isExpanded: false } } as never)
+  expect((await group.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['engine'])
+  await group.unmount()
+  const result = await $.ui.mount({ plugin: 'review-ui', component: 'ToolResult', surface: 'terminal', props: {
+    tool_use_id: 'tu-hidden', tool: 'Bash', output: { stdout: '', stderr: '', interrupted: false }, isErrored: false } } as never)
+  expect((await result.findAll({ type: 'Text' })).map(t => t.text)).toEqual([])
+  await result.unmount()
+})

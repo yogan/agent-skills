@@ -207,6 +207,13 @@ class TestCardMd(unittest.TestCase):
         self.assertEqual((manifest["first"], manifest["review"]), (one.splitlines()[0], {"iid": 3}))
         self.assertNotIn("topic", manifest)
 
+    def test_cards_are_left_for_the_mod_whatever_happens_to_the_output(self):
+        one = self.card(self.THREAD[:1], ref="1")
+        with unittest.mock.patch.object(note_view.ui, "record_card") as kept:
+            out = note_view.cards_md([{"key": "n1", "ref": "1", "md": one}])
+            note_view.cards_md([])
+        self.assertEqual([c.args for c in kept.call_args_list], [(out,)])
+
 
 class TestHanded(unittest.TestCase):
     """Threads handed over from a closed window, kept for answers that go into their cards."""

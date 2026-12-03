@@ -65,18 +65,41 @@ def record(view):
     expire_marks()
 
 
+def record_card(view):
+    """Leave the mod the note cards just printed (`view`, the output with its manifest),
+    beside the session's mark as `<mark>.card`.
+
+    The model sometimes runs a notes command with its output thrown away (`>/dev/null`): the
+    person's card would then be lost with it. A file the model never reads cannot be thrown
+    away. Each such view replaces the last; the mod removes it before a view command runs, so
+    what it finds after one is that command's. Same guards as `record`, and never fatal."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not view or not sid or os.environ.get("REVIEW_UI_DRAWN") is not None:
+        return
+    if not os.path.exists(os.path.join(MARKS, sid)):
+        return
+    try:
+        with open(os.path.join(MARKS, f"{sid}.card"), "w", encoding="utf-8") as fh:
+            fh.write(view)
+    except OSError:
+        pass
+    expire_marks()
+
+
 # Nothing tells the mod a session has ended for good, since `claude --resume` takes it up
 # again under the same id, so a mark is kept for as long as Claude Code keeps a session's
 # transcript by default (`cleanupPeriodDays`): a session that can still be resumed, after a
 # weekend or a holiday, still finds its mark. Counted from the last view recorded in it, or
 # from when the mod made it.
 MARK_DAYS = 30
-# How the mod names a mark: the session id. Nothing else in the folder is a mark of ours.
-SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# How the mod names a mark: the session id; and the note cards left beside it (`record_card`).
+# Nothing else in the folder is ours.
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.card)?")
 
 
 def expire_marks(now=None):
-    """Remove every mark no view was recorded in for MARK_DAYS, each by its own name.
+    """Remove every mark no view was recorded in for MARK_DAYS, each by its own name, and
+    every note card left beside a mark (`record_card`) as long ago.
 
     Runs with each recorded view: one listing of the folder, a few milliseconds for a
     thousand marks. Never fatal: a mark another session removes first is already gone."""

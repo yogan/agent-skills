@@ -15,7 +15,7 @@ import os
 import re
 import subprocess
 
-from lib import critical_manifest, hunk
+from lib import critical_manifest, hunk, ui
 from lib.fences import fence, lang_for
 from lib.snippet import MAX_BACKTRACK, open_construct
 
@@ -257,11 +257,17 @@ def cards_md(cards, extra=None):
     thread. `extra`: the review the view belongs to (the skill's `view_context`).
 
     No `topic` or `focus` of its own: the mod would hide a view of another topic as
-    research, and a note waits for the person whatever topic is current."""
+    research, and a note waits for the person whatever topic is current.
+
+    Also left for the mod beside the session's mark (`ui.record_card`), so the person gets
+    the cards even where the model throws the command's output away."""
     notes = [{"key": c["key"], "ref": c.get("ref"), "first": c["md"].splitlines()[0].strip(),
               "topic": c.get("topic")} for c in cards]
-    return critical_manifest.with_manifest("\n\n".join(c["md"] for c in cards),
+    view = critical_manifest.with_manifest("\n\n".join(c["md"] for c in cards),
                                            extra={**(extra or {}), "notes": notes})
+    if cards:
+        ui.record_card(view)
+    return view
 
 
 def cards_view(store, live, handed, extra=None, taken=(), is_user=hunk.from_user):

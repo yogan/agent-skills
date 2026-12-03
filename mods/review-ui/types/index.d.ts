@@ -329,8 +329,9 @@ declare module 'claude-code' {
       // The main loop's turns, counted, and the count each card came up at, by its id.
       turns: Shaped<number>
       'card-turn': Shaped<Record<string, number>>
-      // A model's card drawn again in its place with its topic as it is now, by its id.
-      redrawn: Shaped<Record<string, { text: string; topic?: string; draft?: string }>>
+      // A model's card drawn again in its place with its topic as it is now, or note cards
+      // whose call's output was thrown away, by its id.
+      redrawn: Shaped<Record<string, { text: string; topic?: string; draft?: string; notes?: { key: string; ref?: string | null; first: string; topic?: string | null }[] }>>
       // The cards Bring card back placed anew at the chat's end, by id.
       moved: Shaped<string[]>
       // A draft's Copy reading "Copied!", by its topic; the topics told where to paste one.

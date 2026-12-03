@@ -74,6 +74,27 @@ class TestRecord(TestDrawn):
             self.assertEqual(fh.read(), "")
 
 
+class TestRecordCard(TestDrawn):
+    def test_a_drawn_session_keeps_the_last_cards_beside_its_mark(self):
+        open(os.path.join(self.marks, "s1"), "w").close()
+        with self.env(CLAUDE_CODE_SESSION_ID="s1"):
+            ui.record_card("one")
+            ui.record_card("two")
+        with open(os.path.join(self.marks, "s1.card")) as fh:
+            self.assertEqual(fh.read(), "two")
+        with open(os.path.join(self.marks, "s1")) as fh:
+            self.assertEqual(fh.read(), "")                 # the mark's own record untouched
+
+    def test_only_into_a_mark_the_mod_made(self):
+        with self.env(CLAUDE_CODE_SESSION_ID="s1"):
+            ui.record_card("one")
+        self.assertEqual(os.listdir(self.marks), [])
+        open(os.path.join(self.marks, "s1"), "w").close()
+        with self.env(CLAUDE_CODE_SESSION_ID="s1", REVIEW_UI_DRAWN="1"):
+            ui.record_card("one")
+        self.assertEqual(os.listdir(self.marks), ["s1"])
+
+
 class TestExpire(TestDrawn):
     OLD, RECENT, OURS = ("0b2c4d6e-1111-4222-8333-944455556666", "0b2c4d6e-1111-4222-8333-944455557777",
                          "0b2c4d6e-1111-4222-8333-944455558888")
@@ -92,6 +113,15 @@ class TestExpire(TestDrawn):
         with self.env(CLAUDE_CODE_SESSION_ID=self.OURS):
             ui.record({"topic": "t2"})
         self.assertEqual(sorted(os.listdir(self.marks)), sorted(["notes.txt", self.RECENT, self.OURS]))
+
+    def test_cards_left_beside_a_mark_expire_with_it(self):
+        self.mark(f"{self.OLD}.card", ui.MARK_DAYS + 1)
+        self.mark(f"{self.RECENT}.card", 3)
+        self.mark(self.OURS, 0)
+        with self.env(CLAUDE_CODE_SESSION_ID=self.OURS):
+            ui.record_card("cards")
+        self.assertEqual(sorted(os.listdir(self.marks)),
+                         sorted([f"{self.RECENT}.card", self.OURS, f"{self.OURS}.card"]))
 
     def test_no_view_recorded_removes_nothing(self):
         self.mark(self.OLD, ui.MARK_DAYS + 1)

@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 import { boxRowsOf, inboxMark, oneLineNote, plainTitle, reflow, rowOf, sectionsOf, urlLabel, whenOf, personColor, PEOPLE_COLORS } from '../hooks/panel.ts'
 import { withEmoji } from '../hooks/views.ts'
@@ -1015,3 +1015,59 @@ test("in self-review a group holding a note card unfolds, and the card's own res
   expect(await other.find({ type: 'Text', text: 'engine row' })).toBeDefined()
   await other.unmount()
 })
+
+// An answer to a note whose output the model threw away (`>/dev/null`): its call's group
+// unfolds to its card, the row is the card, and the result under it is left out.
+const thrownAway = async ($: Engine, on: On, start: () => Promise<unknown>, command: string) => {
+  const expanded: boolean[] = []
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolGroup') expanded.push((e.props as { isExpanded: boolean }).isExpanded)
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine row</Text>
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  // The script prints nothing and leaves its cards beside the mark (lib/ui.py's
+  // `record_card`), after the mod dropped the last ones.
+  const files: Record<string, string> = {}
+  const card = '/home/me/.claude/review-ui/sessions/s-1.card'
+  mock.env(on, { HOME: '/home/me' })
+  on('session.id', () => ({ value: 's-1' }))
+  on('fs.exists', ($, e) => ({ value: e.path in files }))
+  on('fs.read', ($, e) => ({ value: files[e.path] ?? '' }))
+  on('fs.write', ($, e) => { files[e.path] = e.text; return { value: undefined } })
+  on('fs.remove', ($, e) => { delete files[e.path]; return { value: undefined } })
+  let dropped = false
+  on('tool.call', () => {
+    dropped = !(card in files)
+    files[card] = SELF_NOTES
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+  await start()
+  files[card] = 'cards an earlier command left'
+  const ran = await $.tool.call({ tool: 'Bash', command, tool_use_id: 'tu1' } as never) as { result?: { stdout?: string } }
+  expect(dropped).toBe(true)
+  expect(ran.result?.stdout).toEndWith(NOTE + '\n')
+  const call = (id: string, cmd: string) => ({
+    tool_use_id: id, tool: 'Bash', input: { command: cmd }, isRunning: false, isErrored: false, isInterrupted: false,
+    output: { stdout: '', stderr: '', interrupted: false },
+  })
+  const group = (calls: object[]) => ({ plugin: 'review-ui', component: 'ToolGroup', surface: 'terminal', props: { calls, isActive: false, isExpanded: false } }) as never
+  await (await $.ui.mount(group([call('tu9', 'git status'), call('tu1', command)]))).unmount()
+  // The same command with nothing kept for it stays folded.
+  await (await $.ui.mount(group([call('tu9', 'git status'), call('tu2', command)]))).unmount()
+  expect(expanded).toEqual([true, false])
+  const row = await $.ui.mount({ plugin: 'review-ui', component: 'ToolUse', surface: 'terminal', props: call('tu1', command) } as never)
+  expect(JSON.stringify(await row.drawn())).toContain('why?')
+  await row.unmount()
+  const under = await $.ui.mount({ plugin: 'review-ui', component: 'ToolResult', surface: 'terminal',
+    props: { tool_use_id: 'tu1', tool: 'Bash', isErrored: false, isExpanded: false, output: { stdout: '', stderr: '', interrupted: false } } } as never)
+  expect(await under.find({ type: 'Text', text: 'engine row' })).toBeUndefined()
+  await under.unmount()
+}
+
+test('in self-review a group holding an answer whose output was thrown away unfolds to its card', ($, on) =>
+  thrownAway($, on, () => $.prompt.submit({ text: '/self-review', command: { name: 'self-review', args: '' } } as never),
+    "python3 selfreview.py reply 1 'Renamed it.' >/dev/null"))
+
+test('in a review a group holding an answer whose output was thrown away unfolds to its card', ($, on) =>
+  thrownAway($, on, () => reviewing($), "python3 $SD/threads.py hunk-reply 1 'Renamed it.' >/dev/null"))

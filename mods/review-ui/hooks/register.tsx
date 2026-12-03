@@ -58,8 +58,9 @@ const cards = atom({ plugin: 'review-ui', key: 'cards' } as const, { n: 0, at: {
 const turns = atom({ plugin: 'review-ui', key: 'turns' } as const, 0, { shape: 'turns-1' })
 const cardTurn = atom({ plugin: 'review-ui', key: 'card-turn' } as const, {} as Record<string, number>, { shape: 'card-turn-1' })
 // A model's card drawn again in its place (`redrawCard`): the view it shows now, by the id of
-// the tool call it hangs under. A card a press placed is redrawn in `placed` itself.
-const redrawn = atom({ plugin: 'review-ui', key: 'redrawn' } as const, {} as Record<string, { text: string; topic?: string; draft?: string }>, { shape: 'redrawn-1' })
+// the tool call it hangs under. A card a press placed is redrawn in `placed` itself. Also the
+// note cards of a call whose output the model threw away (`cardLeft`), drawn under it.
+const redrawn = atom({ plugin: 'review-ui', key: 'redrawn' } as const, {} as Record<string, { text: string; topic?: string; draft?: string; notes?: NoteEntry[] }>, { shape: 'redrawn-2' })
 // The cards Bring card back placed anew at the chat's end, by id: each drawn as a dim line
 // that says it moved.
 const moved = atom({ plugin: 'review-ui', key: 'moved' } as const, [] as string[], { shape: 'moved-1' })
@@ -260,6 +261,32 @@ const recorded = async ($: EngineInterface): Promise<Recorded | undefined> => {
   }
 }
 
+// The note cards a notes command left beside the mark (lib/ui.py's `record_card`), for a call
+// whose output the model threw away (`>/dev/null`): the person gets them all the same. The
+// file goes before each view command runs, so what is there after one is that command's.
+const cardFile = async ($: EngineInterface) => {
+  const mark = await markOf($)
+  return mark && `${mark}.card`
+}
+const dropCard = async ($: EngineInterface) => {
+  try {
+    const file = await cardFile($)
+    if (file && (await $.fs.exists(file))) await $.fs.remove(file)
+  } catch {
+    // a card left over is drawn only under a call whose output holds no view of its own
+  }
+}
+const cardLeft = async ($: EngineInterface): Promise<{ text: string; view: View } | undefined> => {
+  try {
+    const file = await cardFile($)
+    const text = file && (await $.fs.exists(file)) ? await $.fs.read(file) : ''
+    const view = typeof text === 'string' ? viewOf(text) : undefined
+    return view?.notes && typeof text === 'string' ? { text, view } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // Whether the topic panel is up now, by the engine's own record; on any doubt, not.
 const panelShown = async ($: EngineInterface): Promise<boolean> => {
   try {
@@ -284,12 +311,17 @@ const commandOf = (tool: string, input: unknown): string | undefined => {
 const isViewCall = (tool: string, input: unknown): boolean => tool === SHOW_TOPIC_TOOL || commandOf(tool, input) !== undefined
 
 // A call of the review's own scripts that prints no view: a sync, a lookup, research.
-const isHiddenCall = (tool: string, input: unknown, output: unknown, isRunning: boolean): boolean => {
+// `kept`: the view kept for it (`redrawn`), such as note cards whose output was thrown away.
+const isHiddenCall = (tool: string, input: unknown, output: unknown, isRunning: boolean, kept?: View): boolean => {
   const command = (input as { command?: unknown } | undefined)?.command
   if (tool !== 'Bash' || typeof command !== 'string' || !REVIEW_SCRIPT.test(command)) return false
   if (isRunning) return !isViewCommand(command)
-  return !(isViewCommand(command) && viewOf(stdoutOf(output)) !== undefined)
+  return !(isViewCommand(command) && (kept ?? viewOf(stdoutOf(output))) !== undefined)
 }
+
+// The view a finished call shows: the one kept for it (`redrawn`), else the one it printed.
+const viewOfCall = (kept: Record<string, View>, id: string | undefined, output: unknown): View | undefined =>
+  (id ? kept[id] : undefined) ?? viewOf(stdoutOf(output))
 
 // A call's printed text: a shell call's stdout, or a tool's text, which an MCP tool such as
 // show_topic returns as content blocks.
@@ -2607,6 +2639,7 @@ export const register: Register = on => {
       return { deny: 'Posting, resolving, approving, merging and cleaning up are the user\'s press: the buttons on the card and in the sidebar\'s box. Leave it to them.' }
     }
     if (REVIEW_SCRIPT.test(e.command) || SELF_REVIEW_SCRIPT.test(e.command)) await markSession($)
+    if (isViewCommand(e.command)) await dropCard($)
     // Only the main loop's calls arrive here: the engine runs no mod hook for a subagent's.
     const ran = await next(e)
     if (ran.deny !== undefined || ran.isError) return ran
@@ -2617,24 +2650,30 @@ export const register: Register = on => {
       const s = await read($, session)
       if (s) await refresh($, s)
     }
-    if (stdout === undefined || !isViewCommand(e.command) || !viewOf(stdout)) return ran
-    if (!(await drawsView($, viewOf(stdout)))) return ran        // no review here: the output as printed
-    await shownCard($, e.tool_use_id, stdout)
+    if (stdout === undefined || !isViewCommand(e.command)) return ran
+    // Note cards whose output the model threw away: drawn from what the script left, kept
+    // for the call's row, and the model still told the person has them.
+    const left = viewOf(stdout) ? undefined : await cardLeft($)
+    const shown = left?.text ?? stdout
+    if (!(await drawsView($, viewOf(shown)))) return ran        // no review here: the output as printed
+    if (left) await update($, redrawn, m => Object.fromEntries([...Object.entries(m), [e.tool_use_id, { text: left.view.text, notes: left.view.notes }]].slice(-CARDS_KEPT)))
+    await shownCard($, e.tool_use_id, shown)
     return { ...ran, result: { ...result, stdout: withNote(stdout) } }
   })
 
   // The transcript folds a run of shell calls into one count line; a view folded away is a
   // view not shown, so a group holding one stays unfolded.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
+    const kept = await read($, redrawn)
     // self-review's: a group holding a note card unfolds, as it does in a review.
     if (!(await read($, inUse))) {
       if (e.props.isExpanded || !(await read($, notesOnly))) return next(e)
       const holdsNotes = e.props.calls.some(c => isViewCall(c.tool, c.input)
-        && (c.output === undefined || viewOf(stdoutOf(c.output))?.notes !== undefined))
+        && (c.output === undefined || viewOfCall(kept, c.tool_use_id, c.output)?.notes !== undefined))
       return next(holdsNotes ? { ...e, props: { ...e.props, isExpanded: true } } : e)
     }
     // A run of nothing but the review scripts' quiet calls is left out whole.
-    if (e.props.calls.length > 0 && e.props.calls.every(c => isHiddenCall(c.tool, c.input, c.output, c.output === undefined))) {
+    if (e.props.calls.length > 0 && e.props.calls.every(c => isHiddenCall(c.tool, c.input, c.output, c.output === undefined, c.tool_use_id ? kept[c.tool_use_id] : undefined))) {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }
@@ -2642,7 +2681,7 @@ export const register: Register = on => {
     const holdsView = e.props.calls.some(c => {
       if (!isViewCall(c.tool, c.input)) return false
       // A call still running, or one that printed research, unfolds nothing.
-      return c.output === undefined || viewOf(stdoutOf(c.output)) !== undefined
+      return c.output === undefined || viewOfCall(kept, c.tool_use_id, c.output) !== undefined
     })
     if (!holdsView) return next(e)
     // Unfolding the group unfolds every call in it, and an unfolded call prints its whole
@@ -2663,7 +2702,8 @@ export const register: Register = on => {
     // research into the state) say nothing the person acts on: in a review they are left
     // out of the chat, as the views are drawn as cards. ctrl+o still shows them all. First,
     // before the rule for calls beside a view: a quiet call in a view's group is still quiet.
-    if (isHiddenCall(tool, input, output, isRunning) && (await read($, inUse))) {
+    const kept = await read($, redrawn)
+    if (isHiddenCall(tool, input, output, isRunning, kept[e.props.tool_use_id]) && (await read($, inUse))) {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }
@@ -2682,7 +2722,7 @@ export const register: Register = on => {
     if (isRunning && isViewCall(tool, input)) return next({ ...e, props: { ...e.props, isRunning: false } })
     if (isRunning || isErrored || !isViewCall(tool, input)) return next(e)
     // Drawn again since with the topic as it is now (`redrawCard`), else as the call printed it.
-    const view = (await read($, redrawn))[e.props.tool_use_id] ?? viewOf(stdoutOf(output))
+    const view = viewOfCall(kept, e.props.tool_use_id, output)
     if (!(await drawsView($, view)) || !view) {
       // A view command whose row stays a row: why, in the debug log, as the screen cannot say.
       $.ui.log(`review-ui: ${e.props.tool_use_id} not drawn as a card: ${!view ? `no view in its output (${typeof output}${typeof stdoutOf(output) === 'string' ? `, ${String(stdoutOf(output)).length} chars` : ''})` : 'no review in use'}`, { to: 'debug' })
@@ -2703,10 +2743,11 @@ export const register: Register = on => {
   // the model keeps the whole result, ctrl+o shows it, and an error is always drawn.
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
     if (e.props.isExpanded || e.props.isErrored) return next(e)
+    const view = viewOfCall(await read($, redrawn), e.props.tool_use_id, e.props.output)
     if (!(await read($, inUse))) {
       // self-review's: only the result a note card stands in for.
-      if (!(await read($, notesOnly)) || !viewOf(stdoutOf(e.props.output))?.notes) return next(e)
-    } else if (!FOLDED_RESULTS.includes(e.props.tool) && !viewOf(stdoutOf(e.props.output))) return next(e)
+      if (!(await read($, notesOnly)) || !view?.notes) return next(e)
+    } else if (!FOLDED_RESULTS.includes(e.props.tool) && !view) return next(e)
     const { Box } = $.ui.resolve(e)
     return <Box />
   })
