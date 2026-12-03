@@ -361,6 +361,22 @@ class TestWait(unittest.TestCase):
         self.assertFalse(drive.waits(drive.Click("x")))
         self.assertFalse(drive.waits(None))
 
+    def test_a_click_that_would_bring_into_view_what_is_on_screen_is_skipped(self):
+        # The card's own button is still on screen: the band's Bring card back is not offered.
+        clock = Clock(self, [(0, self.card(2))])
+        back = drive.Click(" Bring card back ", unless=self.BUTTON)
+        drive.run_step(drive.Pane("t"), back, verify=True)
+        self.assertEqual(clock.clicks, [])
+        self.assertLess(clock.now, 1)
+
+    def test_a_click_that_brings_into_view_what_is_off_screen_is_pressed(self):
+        away = "\n".join(["╭─ t2", "", " Bring card back "])
+        back_in_view = "\n".join(["╭─ t1", "", f"│ {self.BUTTON}"])
+        clock = Clock(self, [(0, away), (drive.STANDS + 0.1, back_in_view)])
+        back = drive.Click(" Bring card back ", unless=self.BUTTON)
+        drive.run_step(drive.Pane("t"), back, verify=True)
+        self.assertEqual(len(clock.clicks), 1)
+
     def test_what_a_press_brings_is_found_when_it_arrives_late(self):
         Clock(self, [(0, "╭─ t1"), (4, self.card(2))])
         drive.run_step(drive.Pane("t"), drive.Expect("Agree plan", region="screen"), verify=True)

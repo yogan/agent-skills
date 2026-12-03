@@ -22,10 +22,12 @@ import check_push as cp  # noqa: E402
 
 SCENS = cp.scenarios()
 REACH = cp.skill_modules()
-NAMES = [n for n, _, _, _ in SCENS]
-REVIEW = [n for n, typed, _, _ in SCENS if "review-mr" in typed]
-REWORK = [n for n, typed, _, _ in SCENS if "rework-mr" in typed]
-WITH_MOD = [n for n, _, mods, _ in SCENS if mods]
+NAMES = [n for n, *_ in SCENS]
+REVIEW = [n for n, typed, *_ in SCENS if "review-mr" in typed]
+REWORK = [n for n, typed, *_ in SCENS if "rework-mr" in typed]
+SELF = [n for n, typed, *_ in SCENS if "self-review" in typed]
+IN_HUNK = [n for n, *_, hunk in SCENS if hunk]
+WITH_MOD = [n for n, _, mods, *_ in SCENS if mods]
 
 
 def picks(*paths):
@@ -36,11 +38,21 @@ class TestWhatMustRun(unittest.TestCase):
     def test_the_scenarios_are_the_verified_ones_and_each_skill_has_some(self):
         self.assertIn("smoke", NAMES)
         self.assertFalse(any(n.startswith("stage-") for n in NAMES), "showcase-only ones")
-        self.assertTrue(REVIEW and REWORK)
+        self.assertTrue(REVIEW and REWORK and SELF)
 
     def test_a_skill_reaches_the_scenarios_that_type_it(self):
         self.assertEqual(picks("skills/review-mr/scripts/findings.py"), REVIEW)
         self.assertEqual(picks("skills/rework-mr/SKILL.md"), REWORK)
+
+    def test_the_hunk_note_workflows_are_reached_by_what_they_run_on(self):
+        self.assertEqual(IN_HUNK, ["review-notes", "rework-notes", "self-review-notes"])
+        self.assertEqual(picks("skills/self-review/scripts/selfreview.py"), SELF)
+        # Every skill's notes go through these, and the viewer's through the extension.
+        for path in ("lib/hunk.py", "lib/note_view.py"):
+            with self.subTest(path=path):
+                self.assertTrue(set(IN_HUNK) <= set(picks(path)))
+        self.assertEqual(picks("hunk-extensions/keep-notes/src/index.ts"), IN_HUNK)
+        self.assertTrue(set(IN_HUNK) <= set(picks("mods/review-ui/hooks/register.tsx")))
 
     def test_a_skill_review_mr_hands_work_to_reaches_its_scenarios(self):
         self.assertEqual(picks("skills/explain-branch/SKILL.md"), REVIEW)

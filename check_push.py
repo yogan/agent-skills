@@ -47,7 +47,8 @@ docstring is the method).
 Which scenarios a change reaches: a scenario reaches the skills whose slash command its steps
 type; a skill's scripts reach the `lib/` modules they import. The mod, the e2e harness and the
 paste-gate hook reach every scenario, but for the rig's parts a verify never runs (drawing
-captures, the rig's one-time setup, the demo session); documentation, the repo's own tooling
+captures, the rig's one-time setup, the demo session); a Hunk extension reaches the scenarios
+that act in a Hunk window; documentation, the repo's own tooling
 and the skills no scenario runs reach none; and anything else reaches all of them, since a picker that skips the
 scenario that would have failed is worse than a slow one.
 """
@@ -85,7 +86,7 @@ UNREACHED = (
     re.compile(r"^(?:speed_baseline\.json|e2e/timing_baseline\.json|ruff\.toml|\.gitignore|"
                r"LICENSE)$"),
     re.compile(r"^(?:\.githooks|docs|prototypes)/"),
-    re.compile(r"^skills/(?:visualize|explain-diff|split-handoff|self-review)/"),
+    re.compile(r"^skills/(?:visualize|explain-diff|split-handoff)/"),
     re.compile(r"(?:^|/)test_[^/]*\.py$"),
     # The rig's parts a verify never runs: drawing captures and adding up times afterwards,
     # the one-time setup of the rig, the demo session.
@@ -101,8 +102,8 @@ def git(*args):
 
 
 def scenarios():
-    """(name, skills it types, mods it loads, recording it plays) for every scenario a verify
-    runs: the ones handing over to a person are showcase only. Nor one that is the start of
+    """(name, skills it types, mods it loads, recording it plays, whether it acts in a Hunk
+    window) for every scenario a verify runs: the ones handing over to a person are showcase only. Nor one that is the start of
     another, playing the same recording through the first of its steps: kept for trying out
     (`--keep`), it checks nothing the whole one does not."""
     import drive
@@ -118,7 +119,8 @@ def scenarios():
             continue
         typed = {m.group(1) for s in sc.steps if isinstance(s, drive.Prompt)
                  for m in [re.match(r"/([\w-]+)", s.text)] if m}
-        out.append((sc.name, typed, bool(sc.mods), sc.recording or sc.name))
+        out.append((sc.name, typed, bool(sc.mods), sc.recording or sc.name,
+                    any(drive.on_window(s) == drive.HUNK for s in sc.steps)))
     return out
 
 
@@ -141,7 +143,7 @@ def skill_modules():
 
 def reached(paths, scens, reach):
     """The scenario names a change to `paths` can affect, in the order they are defined."""
-    names = [n for n, _, _, _ in scens]
+    names = [n for n, *_ in scens]
     hit = set()
     for path in paths:
         if Path(path).suffix.lower() in DOC and not path.startswith("skills/"):
@@ -150,17 +152,22 @@ def reached(paths, scens, reach):
             continue
         m = re.match(r"^e2e/recordings/([\w-]+)\.json$", path)
         if m:
-            hit |= {n for n, _, _, rec in scens if rec == m.group(1)}
+            hit |= {n for n, _, _, rec, _ in scens if rec == m.group(1)}
             continue
         if path.startswith(("e2e/", "hooks/", ".claude-plugin/")):
             return names
         if path.startswith("mods/"):
-            hit |= {n for n, _, mods, _ in scens if mods}
+            hit |= {n for n, _, mods, _, _ in scens if mods}
+            continue
+        if path.startswith("hunk-extensions/"):
+            # Hunk loads them into the viewers a skill opens, which only a scenario acting in
+            # one has open long enough to matter (keep-notes keeps what is typed there).
+            hit |= {n for n, *_, hunk in scens if hunk}
             continue
         m = re.match(r"^skills/([\w-]+)/", path)
         if m:
             skill = VIA.get(m.group(1), m.group(1))
-            hit |= {n for n, typed, _, _ in scens if skill in typed}
+            hit |= {n for n, typed, *_ in scens if skill in typed}
             continue
         if path.startswith("lib/"):
             skills = {s for s, files in reach.items() if path in files}
@@ -168,7 +175,7 @@ def reached(paths, scens, reach):
                 continue                      # a lib module no skill script reaches
             if not skills:
                 return names                  # a lib data file: cannot tell who reads it
-            hit |= {n for n, typed, _, _ in scens
+            hit |= {n for n, typed, *_ in scens
                     if typed & {VIA.get(s, s) for s in skills}}
             continue
         return names                          # anything else: cannot tell, so everything
@@ -312,7 +319,7 @@ def main(argv):
     changed = (git("diff", "--name-only", "--no-renames", since, "HEAD") or "").split()
     scens = scenarios()
     if mode == "all":
-        picked = [n for n, _, _, _ in scens]
+        picked = [n for n, *_ in scens]
     elif mode == "none":
         picked = []
     else:

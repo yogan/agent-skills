@@ -200,9 +200,14 @@ class Click(Step):
     turn: bool = False  # the press starts a turn: wait it out, as `Keys` does
     timeout: int = 300
     region: str = "screen"  # "panel": the sidebar's only, where the chat may show it too
+    # A regex: where the screen already shows it, the click is not needed and is skipped. For
+    # a press that only brings something into view (the band's Bring card back, offered
+    # while the current topic's card is out of view), which depends on how much the chat
+    # said after the card, a length a recording fixes and a real model does not.
+    unless: str = ""
 
     def label(self):
-        return f"click {self.text!r}"
+        return f"click {self.text!r}" + (f" unless {self.unless!r}" if self.unless else "")
 
 
 @dataclasses.dataclass
@@ -1051,6 +1056,9 @@ def run_step(pane, step, verify, nxt=None):
             time.sleep(0.5)
             on.settle()
     elif isinstance(step, Click):
+        if step.unless and re.search(step.unless, region_of(pane.screen(), step.region), re.M):
+            pane.log(f"   ·  not needed: the screen shows {step.unless!r}")
+            return
         at = pane.standing(step.text, step.region)
         if at is None:
             raise StepFailed(f"nothing on screen reads {step.text!r}")

@@ -377,6 +377,25 @@ class TestRunMadeIds(unittest.TestCase):
         got = self.mock.answer(self.history("posted 196752950 on line 12"))
         self.assertEqual(got[0]["input"]["command"], "python3 findings.py propose 196752950 --into t1")
 
+    def test_hunk_notes_are_answered_by_number_and_their_ids_shift_nothing(self):
+        """A note's id is new every run: the person's is a time in ms (all digits, no id),
+        the agent's a uuid. The skills answer a note by its number, which a replay keeps, and
+        the ids beside a commit in the same output leave the commit followed."""
+        def notes(user, agent, sha):
+            return (f'{{"key": "user:{user}-1", "ref": "1"}} answered {agent} · fixup {sha}')
+        then = notes("1796314757623", "mcp:19f09886-2b14-47e0-b321-2e11529eacd1", "789884c")
+        lines = [user("go"), said("m1", call("tu1", "threads.py hunk-notes t1")),
+                 {"type": "user", "message": {"role": "user", "content": [
+                     {"type": "tool_result", "tool_use_id": "tu1", "content": then}]}},
+                 said("m2", call("tu2", "threads.py hunk-reply 1 'named per feature' && git commit --fixup=789884c"))]
+        mock = M.Mock({"streams": [{"name": "main", "first": "go", "replies": M.conversation(lines),
+                                    "ids": M.seen_ids(lines), "hexes": M.seen_ids(lines, M.HEX)}]})
+        now = notes("1796399912004", "mcp:5d0e7a11-90cc-4b1e-8f3a-77ab01c9e2f4", "4f1e2d3")
+        got = mock.answer(request(u("go"), a(call("tu1", "threads.py hunk-notes t1")),
+                                  u([{"type": "tool_result", "tool_use_id": "tu1", "content": now}])))
+        self.assertEqual(got[0]["input"]["command"],
+                         "threads.py hunk-reply 1 'named per feature' && git commit --fixup=4f1e2d3")
+
     def test_words_and_numbers_are_not_ids(self):
         self.assertEqual(M.ID.findall("added a facade, 1287 lines, deadbeef"), [])
 

@@ -12,7 +12,8 @@ import os
 import re
 from pathlib import Path
 
-from drive import Check, Click, Expect, Handover, Panel, Prompt, Scenario, Type, tab
+from drive import (HUNK, VERIFY_ALLOW, Check, Click, Close, Expect, Handover, Note, Panel, Prompt,
+                   Scenario, Type, tab)
 
 # What the mod's cards look like on screen, against what a pasted view looks like: a card is
 # a rounded box at the screen's left edge; a table the model pasted is drawn in the reply,
@@ -44,6 +45,16 @@ def button(*labels):
 def press(label, **kw):
     """Click the button with this label, on its label."""
     return Click(f" {label} {CAP}", offset=1, **kw)
+
+
+def in_view(label):
+    """Steps that end with the current topic's button `label` on screen, bringing its card
+    back first where the chat went on past it: the band offers Bring card back while the card
+    is entirely out of view, and how far a turn's output pushes it is the model's to say."""
+    back = button('Bring card back')
+    return [Expect(f"{button(label)}|{back}", region="screen", wait=60),
+            press('Bring card back', unless=button(label)),
+            Expect(button(label), region="screen", wait=60)]
 
 
 def current(t):
@@ -589,6 +600,104 @@ REREVIEW_COMMITS = [
             Expect(FIRST_ONLY, region="panel", absent=True),
 ]
 
+# The person's notes in the Hunk window, and the agent's answers to them. A note card in
+# claude's window opens on the note's icon and number (lib/note_view.py's `card_md`), each
+# part of its exchange under the name of whoever wrote it (register.tsx's NOTE_SPEAKERS).
+NOTE_CARD = "\U000f11d7"
+AGENT_SAYS = "\U000f167a Agent"
+# Hunk (0.25) draws an answer nested under the note it answers, headed by its author.
+HUNK_ANSWER = r"╰─╭─ agent · "
+READ_NOTES = "Read hunk notes (1)"
+# No Hunk window holds the scenario's checkout any more: the person closed it, or the skill did.
+NO_HUNK_WINDOW = Check("hunk session list --json | python3 -c 'import json,os,sys; r=os.path.realpath(\".\"); "
+                       "print(sum(s.get(\"repoRoot\") == r for s in json.load(sys.stdin)[\"sessions\"]))'",
+                       r"^0$")
+
+# MR !3's t1 fixed, a question on the fix in the diff viewer, answered there and in its card
+# before the push; then one on the pushed fix, in a window the person closes before the answer.
+REWORK_FIX_LINE = "export const commentKeys"
+REWORK_ASKED = "Why commentKeys and not commentQueryKeys?"
+REWORK_ASKED_CLOSED = "Keep queryKeys as an alias for a release?"
+REWORK_NOTES = [
+            *PLANNED,
+            press('Fix it', turn=True, timeout=600),
+            Expect(button('Ack and push'), region="screen"),
+            press('Review in hunk', region="panel"),
+            Note(REWORK_ASKED, at=REWORK_FIX_LINE),
+            # The note waits, and holds the push: reading it is the card's one answer.
+            Expect(button(READ_NOTES), region="screen", wait=30),
+            Expect(button('Ack and push'), region="screen", absent=True),
+            press(READ_NOTES, turn=True, timeout=600),
+            # Answered under the note in the window, and in the note's card in the chat.
+            Expect(HUNK_ANSWER, window=HUNK),
+            Expect(rf"{NOTE_CARD} #1 · src/features/comments/api/query-keys\.ts:\d+", region="main"),
+            Expect(AGENT_SAYS, region="main"),
+            # Answered, it holds nothing: the push is the card's again, and reaches GitLab. A
+            # long answer pushes the topic's card out of view, and the band brings it back.
+            *in_view('Ack and push'),
+            press('Ack and push', turn=True, timeout=600),
+            Expect(button('“Fixed” + resolve'), region="screen", wait=60),
+            Check("git fetch -q && git show @{u}:src/features/comments/api/query-keys.ts"
+                  f" | grep -c '{REWORK_FIX_LINE}'", r"^1$"),
+            # The pushed fix in the viewer, from the sidebar; a note there, and the window
+            # closed before it is answered: the skill hands the note over to the chat, where it
+            # is answered in its card, and the window the person closed stays closed.
+            Expect(r"Show in hunk", region="panel", wait=30),
+            press('Show in hunk', region="panel"),
+            Note(REWORK_ASKED_CLOSED, at=REWORK_FIX_LINE),
+            Close(),
+            Expect(button(READ_NOTES), region="screen", wait=30),
+            press(READ_NOTES, turn=True, timeout=600),
+            Expect(rf"{re.escape(REWORK_ASKED_CLOSED)}[^╭]*{AGENT_SAYS}", region="main"),
+            NO_HUNK_WINDOW,
+            Expect(button('“Fixed” + resolve'), region="screen", wait=60),
+]
+
+# MR !2 waiting on its author, t1 fixed by Alice's push: the fix in the diff viewer from the
+# sidebar, a question on one of its lines, answered there and in its card.
+REVIEW_NOTES = [
+            Prompt("/review-mr !2", timeout=600),
+            Panel(True),
+            Click(" t1 ", offset=1, region="panel"),
+            Expect(current("t1"), region="panel", wait=30),
+            Expect(r"Show in hunk", region="panel", wait=60),
+            press('Show in hunk', region="panel"),
+            Note("Is one client per session enough for the tests?", at="let client: QueryClient"),
+            Expect(button(READ_NOTES), region="screen", wait=30),
+            press(READ_NOTES, turn=True, timeout=600),
+            Expect(HUNK_ANSWER, window=HUNK),
+            Expect(rf"{NOTE_CARD} #1 · src/lib/query-client\.ts:\d+", region="main"),
+            Expect(AGENT_SAYS, region="main"),
+            # Answered, nothing waits on it any more.
+            Expect(r"Read hunk notes", region="screen", absent=True, wait=30),
+]
+
+# The self-review checkout (fixture.py's `build_self_review`): its one commit in the viewer, a
+# note on its flaw asking for the fix, the fix amended into the commit, and the note moved
+# with the line it was on, one down. Then the ACK, which ends the review.
+SELF_REVIEW = "~/src/agent-skills-demo-self-review"   # fixture.py's SELF_REVIEW_DIR
+SELF_REVIEW_FIXED = "if (line.length <= max) return line;"   # fixture.py's SELF_REVIEW_FIX
+SELF_REVIEW_NOTES = [
+            Prompt("/self-review", timeout=600),
+            Expect(r"src/utils/excerpt\.ts", window=HUNK, wait=30),
+            Note(f"Short bodies get the ellipsis too. Add `{SELF_REVIEW_FIXED}` above this line.",
+                 at="line.slice(0, max)"),
+            Prompt("done. The fix in my note is agreed: make it.", timeout=900),
+            # Amended into the commit under review: still one commit ahead, nothing left over.
+            Check("git rev-list --count origin/main..HEAD && git status --porcelain | wc -l", r"^1\n\s*0$"),
+            Check("git show HEAD:src/utils/excerpt.ts", rf"^\s*{re.escape(SELF_REVIEW_FIXED)}$"),
+            # Answered in its card, and in the window, where it moved with its line.
+            Expect(rf"{NOTE_CARD} #1 · src/utils/excerpt\.ts:[45]"),
+            Expect(AGENT_SAYS),
+            # Hunk marks a file the commit adds after its name: `excerpt.ts (new) R5`.
+            Expect(r"you \(moved from R4\) · [^\n]*excerpt\.ts\b[^\n]*? R5\b", window=HUNK),
+            Expect(HUNK_ANSWER, window=HUNK),
+            # Looked at again, nothing waits: the ACK, and the review ends with its window.
+            Prompt("done", timeout=600),
+            NO_HUNK_WINDOW,
+            Check("git rev-list --count origin/main..HEAD && git status --porcelain | wc -l", r"^1\n\s*0$"),
+]
+
 SCENARIOS = [
     Scenario(
         "smoke", "the driver itself: start claude, send a prompt, read the answer",
@@ -841,6 +950,18 @@ SCENARIOS = [
                   " | python3 -c 'import json,sys; print(max(len(d[\"notes\"]) for d in json.load(sys.stdin)))'",
                   r"^2$", wait=SOON),
         ]),
+
+    # The person's notes in the Hunk window, one scenario per skill.
+    Scenario(
+        "review-notes", "MR !2: a note on Alice's fix in the Hunk window, answered there and in its card",
+        REVIEW2, needs_rig=True, mods=[MOD], steps=REVIEW_NOTES),
+    Scenario(
+        "rework-notes", "MR !3: a note on t1's fix answered before its push, one from a window closed unanswered answered in its card",
+        WORK, needs_rig=True, mods=[MOD], steps=REWORK_NOTES),
+    # The fix is the model's edit, which the plain allow list leaves to a prompt.
+    Scenario(
+        "self-review-notes", "self-review: a note on the commit's flaw, the fix amended in, the note moved with its line, the ACK",
+        SELF_REVIEW, needs_rig=True, mods=[MOD], allow=(*VERIFY_ALLOW, "Edit"), steps=SELF_REVIEW_NOTES),
 
     # Talk day. Model and effort are per-session flags so the demo runs small and fast
     # without touching the settings real work uses; `tmux-demo.sh` passes the model. !3
