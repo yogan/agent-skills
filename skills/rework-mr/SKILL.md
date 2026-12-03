@@ -47,7 +47,7 @@ before the call that shows the card, and the turn ends on the card. Text after i
 the user's decision, and a retelling of the card there only makes them scroll. Where a rule
 below orders a pasted view first and your reasoning after it, a card turns that round: your
 reasoning, then the card. Answers to diff notes are the exception: each lives in its note card,
-so the chat gets one short line at most (*Phase 3*, on ACK).
+so your message after them is empty (*Phase 3*, on ACK).
 
 1. When a `threads.py` command prints something, **paste that output verbatim into your
    reply** — markdown table, blockquote and all. Do **not** summarize it, shorten it,
@@ -352,7 +352,7 @@ propose a plan…`): research it with the code at hand, store the proposal and s
 - **Pushing is the user's press** on the fix's card: the script commits, squashes and pushes,
   and does nothing else. What it cannot finish comes back to you as a prompt that says what to
   do. Never offer to push ("say ack and I'll push"): once the user's notes from the Hunk
-  window are answered, show the fix again and leave the push to its card. A push that stops
+  window are answered, show the fix again and do not mention the push. A push that stops
   on commits the remote holds and the branch lacks (a suggestion applied on GitLab) is the
   card's too: Take in and push puts them on top of the fix's and pushes. Say in a line whose
   they are and what they change; never rebase onto them or push yourself. A push the user
@@ -523,8 +523,10 @@ Per topic:
      one numbered. Answer each with `threads.py hunk-reply <number> '<answer>'`: a few
      sentences, markdown welcome (identifiers in backticks; `v2` is a pushed fix's window;
      `--replace` takes your last answer back). The answer goes into its card as written,
-     and under the note in the Hunk window, as a plain copy, while that is open. The cards hold the answers: your message is at most one short
-     line of your own, such as what changes next, and never repeats or summarises them.
+     and under the note in the Hunk window, as a plain copy, while that is open. The cards hold the answers, so your message is empty:
+     no retelling of an answer, no word on the fix, the push or any button. Only what you must
+     tell that no answer holds (a check failed, a note asked for what you could not do) gets
+     one short line.
    - **Otherwise** each note prints as a block (where it is, the code it sits on, the note
      quoted): paste it verbatim, then your answer under it; the Stop hook holds a reply that
      leaves one out. Then put the gist in the window under each numbered one:

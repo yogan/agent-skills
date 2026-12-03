@@ -162,15 +162,16 @@ export const isHeldTopic = (t: ReviewTopic | undefined): boolean => t?.step === 
 // Said with every prompt that reads the person's diff notes. Each thread comes up as its note
 // card, and its answer goes into it (lib/note_view.py's `card_md`): under the note in the Hunk
 // window too while that is open, which a closed one is never asked of. One text for both, so
-// a few sentences. The cards hold the answers, and a model asked only for "at most one short
-// line" wrote its answers out as chat prose as well: the prompt names that and forbids it.
+// a few sentences. The cards hold the answers, so the chat after them stays empty: a model
+// allowed "one short line" retold the answers there, or described the buttons on the card.
+// The prompt names both and forbids them; only news no answer holds gets a line.
 //
 // Where the threads are decides the words (`notesWhere`): in the open window, from one the
 // person closed, or some of each. Worded by `hunk.open` alone, the prompt for threads a closed
 // window left named the window still open beside it as theirs.
 type NotesWhere = 'open' | 'closed' | 'both' | 'none'
 const ANSWER_NOTES = (where: NotesWhere, cmd: string): string =>
-  `Answer each thread with \`${cmd} <number> '<answer>'\`, in a few sentences: it goes into its card${where === 'open' ? ' and under the note in the Hunk window' : where === 'both' ? ', and under the note in the Hunk window for those still in it' : ''}. The answers live in the note cards, so your reply in the chat is at most one short line, such as what changes next: do not repeat or summarise the answers there.`
+  `Answer each thread with \`${cmd} <number> '<answer>'\`, in a few sentences: it goes into its card${where === 'open' ? ' and under the note in the Hunk window' : where === 'both' ? ', and under the note in the Hunk window for those still in it' : ''}. The answers live in the note cards, so after them your reply in the chat is empty: never what an answer says, what comes next, or any button. Only something I must know that no answer holds (a check failed, a note asked for what you could not do) gets one short line.`
 
 // Said with every prompt whose answer comes with a card: the person decides on the card, so
 // the answer comes first and the card last.
@@ -348,7 +349,7 @@ const readNotes = (review: ReviewState, topic: ReviewTopic, n: number): BandButt
   const prompt = review.skill !== 'rework-mr'
     ? `Read my notes on ${t} ${where} (\`notes ${t} --iid ${review.iid}\`). ${ANSWER_NOTES(at, 'reply')}`
     : topic.step === 'fixed'
-      ? `Read my notes on ${t}'s fix ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} Only where they ask for a change: change the fix, run its checks again and show the fix again as the last thing in your reply, as pushing is my press on its card; otherwise leave the fix as it is shown.`
+      ? `Read my notes on ${t}'s fix ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} Only where they ask for a change: change the fix, run its checks again and show the fix again as the last thing in your reply; otherwise leave the fix as it is shown. Say nothing about pushing.`
       : `Read my notes on ${t} ${where} (\`hunk-notes ${t}\`). ${ANSWER_NOTES(at, 'hunk-reply')} I decide on ${t}'s card.`
   return { key: 'hunk-notes', label: notesLabel(n), isPrimary: true, press: ask(prompt) }
 }

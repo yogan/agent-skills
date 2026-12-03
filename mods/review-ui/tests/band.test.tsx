@@ -301,7 +301,7 @@ test('review-mr: notes waiting in the diff viewer are all its card offers, read 
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Next', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*`reply <number> '<answer>'`, in a few sentences: it goes into its card and under the note in the Hunk window\. The answers live in the note cards, so your reply in the chat is at most one short line, such as what changes next: do not repeat or summarise the answers there\./)
+  expect(w.prompts[0]).toMatch(/notes t2 --iid 42.*`reply <number> '<answer>'`, in a few sentences: it goes into its card and under the note in the Hunk window\. The answers live in the note cards, so after them your reply in the chat is empty: never what an answer says, what comes next, or any button\. Only something I must know that no answer holds .* gets one short line\./)
   expect(w.prompts[0]).not.toMatch(/viewer/)
   expect(w.prompts[0]).not.toMatch(/answer first|last thing/)
 })
@@ -3775,7 +3775,8 @@ test('rework-mr: once the person left notes in the diff viewer, reading them com
   expect(await labels(ui)).toEqual(['Read hunk notes (2)', 'Show sidebar'])
   await ui.press({ key: 'hunk-notes' })
   await ui.unmount()
-  expect(w.prompts[0]).toMatch(/hunk-notes.*as pushing is my press on its card/)
+  expect(w.prompts[0]).toMatch(/hunk-notes.*Say nothing about pushing\./)
+  expect(w.prompts[0]).not.toContain('press')
 })
 
 test('Read hunk notes is a note, and a stack of them while several wait', () => {
@@ -3981,11 +3982,11 @@ test('rework-mr: no push is offered while notes wait, and it comes back once the
   await before.press({ key: 'hunk-notes' })
   await before.unmount()
   // The window closed: each answer goes into its card alone, and the Hunk window is not named.
-  expect(w.prompts[0]).toMatch(/hunk-notes t1.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card\. The answers live in the note cards, so your reply in the chat is at most one short line.*do not repeat or summarise the answers there\./)
+  expect(w.prompts[0]).toMatch(/hunk-notes t1.*`hunk-reply <number> '<answer>'`, in a few sentences: it goes into its card\. The answers live in the note cards, so after them your reply in the chat is empty: never what an answer says.*gets one short line\./)
   expect(w.prompts[0]).not.toContain('under the note in the Hunk window')
-  // A fix waiting for its push: its card comes last only where the fix is shown again, for
-  // its push; the answers never come first in the chat.
-  expect(w.prompts[0]).toMatch(/show the fix again as the last thing in your reply, as pushing is my press on its card; otherwise leave the fix as it is shown\./)
+  // A fix waiting for its push: its card comes last only where the fix is shown again, and
+  // the push goes unmentioned; the answers never come first in the chat.
+  expect(w.prompts[0]).toMatch(/show the fix again as the last thing in your reply; otherwise leave the fix as it is shown\. Say nothing about pushing\./)
   expect(w.prompts[0]).not.toContain('Say your answer first')
   states[0] = fixed({ open: false, notes: 0 })        // read: the model's call reads the state again
   await openRework($, w, reworkView('t1'))

@@ -61,7 +61,9 @@ push's `Fixed:` link.
    may answer on the diff's own lines rather than in chat, and any output at all means do not
    push — answer each note with `hunk-reply <number> '<answer>'` (where cards are drawn, a few
    sentences that go into the thread's note card, and under the note while the window is
-   open; otherwise the gist, under the numbered note in the window), and go back to step 5. No output means go ahead. Run it
+   open, your message after them empty but for one short line on what no answer holds, such
+   as a failed check, and never a word on the push; otherwise the gist, under the numbered
+   note in the window), and go back to step 5. No output means go ahead. Run it
    whatever they typed, so there is nothing for them to remember. A note waits until it is
    answered in the window, and stays there. A note the user wrote in a window they closed
    since is printed too, with its whole exchange (where cards are drawn it has a number, and
