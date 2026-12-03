@@ -4965,14 +4965,73 @@ class TestPushFixGit(unittest.TestCase):
         self.assertEqual(self.git("show", "origin/main~2:a.txt"), "fixed")
         self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), stamp["tree"])
 
-    def test_a_new_commit_the_agent_did_not_make_stops_the_push(self):
+    def story(self):
+        with mock.patch.object(T, "_git", return_value=""):
+            return "\n".join(T.story_steps(self.state, self.t1))
+
+    def test_commits_laid_out_otherwise_than_the_card_named_are_pushed_and_told(self):
+        """The agent judged the fix one new commit of its own instead of the fixup and new
+        commit the card named: the push refused it, and pressing again refused it again."""
+        stamp = self.fix(fixup=[f"{self.r.target} feat: a and b"], new=["fix: the old helper"])
+        with self.assertRaisesRegex(T.Handoff, "commit it that way instead"):
+            self.push()
+        self.git("commit", "-q", "-m", "refactor: rename the helper")
+        self.push(committed=True)
+        self.assertEqual(self.log(), ["refactor: rename the helper", "feat: c", "feat: a and b"])
+        self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), stamp["tree"])
+        self.assertIn('You committed it as a new commit "refactor: rename the helper" instead of '
+                      "the fixup and new commit planned", self.story())
+
+    def test_commits_laid_out_as_the_card_named_tell_nothing_more(self):
         self.fix(fixup=[f"{self.r.target} feat: a and b"], new=["fix: the old helper"])
         with self.assertRaises(T.Handoff):
             self.push()
+        self.git("reset", "-q")
+        self.git("add", "c.txt")
+        self.git("commit", "-q", "-m", "fix: the old helper")
+        self.git("add", "a.txt")
         self.git("commit", "-q", f"--fixup={self.r.target}")
-        with self.assertRaisesRegex(T.Handoff, 'not on the branch: "fix: the old helper"'):
+        self.push(committed=True)
+        self.assertNotIn("layout", self.t1["pushes"][0])
+        self.assertNotIn("You committed it", self.story())
+
+    def test_a_fixup_of_a_commit_not_on_the_mr_s_branch_stops_the_push(self):
+        self.state["diff_base"] = self.r.target          # the branch is "feat: c" alone
+        self.fix(new=["fix: the old helper"])
+        with self.assertRaises(T.Handoff):
+            self.push()
+        self.git("commit", "-q", f"--fixup={self.r.target}")
+        with self.assertRaisesRegex(T.Handoff, '"fixup! feat: a and b" folds into no commit of the '
+                                               "MR's branch"):
             self.push(committed=True)
         self.assertEqual(self.log(), ["feat: c", "feat: a and b"])
+
+    def test_fixups_the_card_did_not_name_are_squashed_from_the_oldest_made(self):
+        stamp = self.fix(new=["fix: the old helper"])
+        with self.assertRaises(T.Handoff):
+            self.push()
+        self.git("reset", "-q")
+        self.git("add", "c.txt")
+        self.git("commit", "-q", "--fixup=HEAD")
+        self.git("add", "a.txt")
+        self.git("commit", "-q", f"--fixup={self.r.target}")
+        # Stopped after the squash: its card names the commits made, and pressed again, the
+        # squashed branch goes up as it is.
+        real = T.checks.push
+        with mock.patch.object(T.checks, "push", side_effect=T.checks.Stop("rejected")), \
+                self.assertRaises(T.Handoff):
+            self.push(committed=True)
+        with mock.patch.object(T, "rebased_here", return_value=False):
+            card = T.render_fix(self.state, "t1")
+        self.assertIn("(2 commits rewritten)", card)
+        self.assertNotIn("fix: the old helper", card)
+        with mock.patch.object(T.checks, "push", side_effect=real):
+            self.push(committed=True)
+        self.assertEqual(self.log(), ["feat: c", "feat: a and b"])
+        self.assertEqual(self.git("show", "origin/main~1:a.txt"), "fixed")
+        self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), stamp["tree"])
+        self.assertIn('You committed it as fixups of "feat: a and b" and "feat: c" instead of the '
+                      "new commit planned", self.story())
 
     def test_the_agent_s_commits_meet_the_commit_msg_hook(self):
         """An untrusted record: the hand-off has git run the hooks, and a message the hook

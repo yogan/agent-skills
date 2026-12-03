@@ -1447,13 +1447,14 @@ def fixes_of(t):
     that link may show more than the fix (a push recorded before pushes were kept one by
     one, or one that carried a rebase or other commits along), `rebase` where the push came
     with a rebase, `differs` how the fix differed from the plan agreed, where the agent said
-    it did, and `differs_at` when it said so."""
+    it did, `differs_at` when it said so, and `layout` how the commits the agent made for it
+    differed from the ones its card named."""
     out = []
     for n, p in enumerate(t.get("pushes") or [], 1):
         out.append({"pushes": [n], "before": p["before"], "start": p.get("start"),
                     "after": p["after"], "url": p.get("url"), "mixed": not p.get("clean"),
                     "at": p.get("at"), "differs": p.get("differs"), "differs_at": p.get("differs_at"),
-                    "rebase": bool(p.get("rebase"))})
+                    "rebase": bool(p.get("rebase")), **({"layout": p["layout"]} if p.get("layout") else {})})
     return out
 
 
@@ -1637,6 +1638,10 @@ def story_steps(state, t, close=None):
             # at the time it came up (before the push); a push kept without that time has its own.
             events.append({"at": f.get("differs_at") or f.get("at"), "icon": ui.CHANGED_PLAN_ICON,
                            "text": f"You changed the plan. {f['differs'].strip()}"})
+        if f.get("layout"):
+            # Commits other than the ones the card named, told at the push that made them.
+            events.append({"at": f.get("at"), "icon": ui.CHANGED_PLAN_ICON,
+                           "text": f"You {f['layout']}"})
     for d in t.get("dropped") or []:
         at = datetime.datetime.fromtimestamp(d["at"], datetime.timezone.utc).isoformat() if d.get("at") else None
         why = _gist(d.get("why"), 160)
@@ -3462,7 +3467,9 @@ def _fix_parts(state, t):
                 c["differs"].strip(), ""]
     # The heading carries the size and, dim, how many commits it rewrites or adds; the
     # commits themselves follow the summary.
-    fixups, new = f.get("fixup") or [], f.get("new") or []
+    # The commits a push stopped on, where they are not the ones the card named.
+    made = f.get("made") if stop else None
+    fixups, new = ((made or f).get("fixup") or []), ((made or f).get("new") or [])
     counts = [f"{len(new)} new commit{'s' if len(new) != 1 else ''}"] if new else []
     if fixups:
         counts.append(f"{len(fixups)} commit{'s' if len(fixups) != 1 else ''} rewritten")
@@ -3869,15 +3876,94 @@ def handoff_brief(tid, fix, token, skip_hooks):
     what = " and ".join(kinds) or "more than one commit"
     one = n_new + n_fix == 1
     # The checks left the whole fix staged; a commit made from that index takes it all.
+    # The layout is the card's plan, not a contract: the push takes any commits that are each
+    # a fixup of a branch commit or a new commit and together hold exactly the files checked,
+    # and its story tells where they differ from the card.
     return (f"The user pressed Ack and push for {tid}, and its fix is {what}, which the "
             f"press does not make itself, so it hands you the commit{'' if one else 's'}. The checks left the whole fix "
             "staged: start from an empty index (`git reset -q`), then, in this order, `git add` "
             "the files that belong to each commit and make it: " + "; ".join(steps or [
-                "one `git commit --fixup=<sha>` per commit the fix belongs to"]) + ". A file "
+                "one `git commit --fixup=<sha>` per commit the fix belongs to"]) + ". That is the "
+            "layout the card named; where the fix reads better committed another way (a rename "
+            "is a refactor of its own, say), commit it that way instead, as long as each commit "
+            "is a `--fixup` of a commit on the branch or a new commit, and every file checked is "
+            "committed; then say in a line what you committed differently. A file "
             "the fix renames or deletes is added by its old name too (`git add -A -- <old> "
             "<new>`), or the commits leave it behind and the push refuses them as not the "
             "files checked." + hooks + f" Then finish the press: run `threads.py push {tid} --committed --token "
             f"{token}` yourself, in this turn. The token is the press's, good for this one push.")
+
+
+# The commit kinds `git rebase --autosquash` folds into an earlier commit, each leaving one
+# message the commit-msg hook has seen: a fixup keeps its target's, an amend brings its own.
+# A `squash!` is left out: it joins two messages into one no hook has checked.
+FOLDS = ("fixup! ", "amend! ")
+
+
+def made_layout(root, base, handed, fix):
+    """The commits an agent made after a press handed them over (`handed..HEAD`), as the
+    card's layout: `{"fixup": ["<sha> <subject>"], "new": [subject], "layout": sentence}`,
+    `fixup` the branch commits they fold into, oldest first, `oldest` the oldest commit any
+    of them folds into (where autosquash starts; None where none does), and `layout` how they
+    differ from the layout the card named (`fix`), or None. A fold must name a commit of the MR's
+    branch (`base..`, or the whole history where the base is not in the checkout), or one of
+    the new commits before it: autosquash would leave any other on the branch as it is.
+    Raises checks.Stop for a commit that is neither a new commit nor such a fold."""
+    known = base and checks._out(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+    own = (checks._out(root, "log", "--reverse", "--format=%H %s", f"{base}..{handed}" if known else handed)
+           or "").splitlines()
+    made = (checks._out(root, "log", "--reverse", "--format=%H %s", f"{handed}..HEAD") or "").splitlines()
+    targets = [tuple(x.split(" ", 1) + [""])[:2] for x in own if not x.split(" ", 1)[-1].startswith((*FOLDS, "squash! "))]
+    folds, new, new_shas, into = {}, [], set(), []
+    for line in made:
+        sha, subject = (line.split(" ", 1) + [""])[:2]
+        if subject.startswith("squash! "):
+            raise checks.Stop(f"\"{subject}\" is a squash commit, which joins two messages into one "
+                              "no check has seen; nothing is pushed: make it a `--fixup` instead")
+        if not subject.startswith(FOLDS):
+            new.append(subject)
+            new_shas.add(sha)
+            targets.append((sha, subject))
+            continue
+        name = subject
+        while name.startswith(FOLDS):
+            name = name.split(" ", 1)[1]
+        hit = next((t for t in targets if t[1] == name), None) or next(
+            (t for t in targets if len(name) >= 4 and t[0].startswith(name)), None)
+        if not hit:
+            raise checks.Stop(f"\"{subject}\" folds into no commit of the MR's branch, so squashing "
+                              "would leave it on the branch as a commit of its own; nothing is pushed")
+        into.append(hit[0])
+        if hit[0] not in new_shas:          # folded into a new commit: still that one commit
+            folds.setdefault(hit[0], hit[1])
+    order = [t[0] for t in targets]
+    fixup = [f"{s[:8]} {folds[s]}" for s in sorted(folds, key=order.index)]
+    return {"fixup": fixup, "new": new, "oldest": min(into, key=order.index) if into else None,
+            "layout": layout_differs(fix, fixup, new) if made else None}
+
+
+def layout_differs(fix, fixup, new):
+    """How commits made differ from the layout the card named, as a clause for the story
+    ("committed it as … instead of the … planned"), or None where they match: by the subjects
+    of the commits folded into and of the new commits, whatever the order they were made in."""
+    planned_into = sorted({x.partition(" ")[2] for x in fix.get("fixup") or []})
+    planned_new = sorted(fix.get("new") or [])
+    into = sorted({x.partition(" ")[2] for x in fixup})
+    if (planned_into, planned_new) == (into, sorted(new)):
+        return None
+
+    def names(xs):
+        quoted = [f'"{x}"' for x in xs]
+        return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+
+    made = ([f"a fixup of {names(into)}" if len(into) == 1 else f"fixups of {names(into)}"] if into else []) + (
+        [f"a new commit {names(new)}" if len(new) == 1 else f"new commits {names(new)}"] if new else [])
+
+    def kind(n, word):
+        return [word if n == 1 else f"{n} {word}s"] if n else []
+    planned = kind(len(planned_into), "fixup") + kind(len(planned_new), "new commit")
+    return (f"committed it as {' and '.join(made)}" + (f" instead of the {' and '.join(planned)} planned"
+                                                    if planned else ""))
 
 
 def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
@@ -3953,13 +4039,21 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
     try:
         if handed:
             # The agent's commits skipped no check the record does not stand for, but their
-            # messages are checked here, and the new commits the card named must be among them.
-            checks.check_messages(root, handed)
-            made = (checks._out(root, "log", "--format=%s", f"{handed}..HEAD") or "").splitlines()
-            missing = [x for x in new if x not in made]
-            if missing:
-                raise checks.Stop("the fix's card names new commits that are not on the branch: "
-                                  + ", ".join(f'"{x}"' for x in missing))
+            # messages are checked here. They may be laid out otherwise than the card named:
+            # what holds the push is that their files are the ones checked (above) and that
+            # each folds into a commit of the branch or is a new one. Kept on the fix, so its
+            # card names the commits made while a push of them is stopped.
+            # A push stopped after it squashed them rewrote the branch past where the press
+            # handed over: they were read and checked then, and are squashed already.
+            if fix.get("made") is None or fix_refs.is_ancestor(root, handed, "HEAD"):
+                checks.check_messages(root, handed)
+                made = made_layout(root, state.get("diff_base"), handed, fix)
+                with holding(path):
+                    state = load(path)
+                    topic_for(state, tid).setdefault("fix", {})["made"] = made
+                    save(path, state)
+                if made["oldest"]:
+                    checks.autosquash(root, made["oldest"], c["tree"])
         elif not committed:
             checks.commit_fixup(root, rec, c, targets[0])
             # Kept for a push cut short after it and pressed again, which finds the commit
@@ -3968,7 +4062,7 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
                 state = load(path)
                 topic_for(state, tid)["push_committed"] = True
                 save(path, state)
-        if targets:
+        if targets and not handed:
             oldest = targets[0] if len(targets) == 1 else checks._out(
                 root, "merge-base", "--octopus", *targets) or targets[0]
             checks.autosquash(root, oldest, c["tree"])
@@ -4039,8 +4133,11 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
         # How it differed from the plan agreed, kept with the push: its card's story says so
         # after the push too. This topic's plan, not the plans of the topics it carries.
         compare = (t.get("fix") or {}).get("compare") or {}
+        # And how its commits differed from the ones the card named, where the agent made them.
+        layout = ((t.get("fix") or {}).get("made") or {}).get("layout") if handed else None
         t.setdefault("pushes", []).append(
-            {**push, "differs": compare.get("differs"), "differs_at": compare.get("at")})
+            {**push, "differs": compare.get("differs"), "differs_at": compare.get("at"),
+             **({"layout": layout} if layout else {})})
         keys = [push_key(tid, len(t["pushes"]))]
         took(t)
         if url:

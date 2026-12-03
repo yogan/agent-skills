@@ -89,7 +89,8 @@ push's `Fixed:` link.
    linked, pushes that follow on each other as one link from the first one's start (another
    topic's push between them starts a second link). Exit 3 means it stopped and printed what to do instead: verify again
    after a change, answer notes in the Hunk window, or, for a fix that goes into several commits
-   or makes a new one, the commits it lists and then `push <t> --committed --token <token>`.
+   or makes a new one, the commits it lists (or another layout of fixups and new commits, said
+   in a line) and then `push <t> --committed --token <token>`.
 7. Reply — thread + draft + URL are shown via **one** command so none can be dropped:
    a. Store the reply **body only** (raw, no `>` prefixes) in the state file with a **quoted
       heredoc** — `<<'REPLY_EOF'`, so backticks and `$` in the body are not expanded by the
