@@ -4253,7 +4253,7 @@ def reply_note(number, text, replace=False, ctx=None, iid=None, extra=None):
     if shows.get("load") and not hunk.show_unread(sid, [head["file"]], shows["load"]):
         die(f"#{ref} is on {head['file']}, which the window hides as read and could not show "
             "again: Hunk takes no reply there. Answer it in the chat")
-    new, took_back = hunk.answer(sid, e, text, replace)
+    new, took_back = hunk.answer(sid, e, text, replace, all_notes=got)
     if not new:
         die(f"the reply to #{ref} was refused by Hunk")
     out = f"answered #{ref} under the note on {_where(head['file'], head['side'], head['line'])}"

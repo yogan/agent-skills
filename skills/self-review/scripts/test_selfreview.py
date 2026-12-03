@@ -309,8 +309,9 @@ class TestReply(unittest.TestCase):
         shown = [] if shown is None else shown
         state = {"notes": list(self.NOTES)}
 
-        def post(sid, parent, text):
+        def post(sid, parent, text, focus=False):
             posted.append(parent)
+            self.focused = focus
             if lands:
                 state["notes"] = state["notes"] + [
                     {"id": "mcp:new", "parent": parent, "source": "agent", "file": "f.txt",
@@ -347,6 +348,10 @@ class TestReply(unittest.TestCase):
 
     def test_the_reply_goes_under_the_threads_first_note(self):
         self.assertEqual(self.run_reply("2"), ["user:1792059099999-1"])
+
+    def test_the_window_jumps_to_the_answer(self):
+        self.run_reply("2")
+        self.assertTrue(self.focused)
 
     def test_an_answer_goes_under_the_authors_latest_note_in_it(self):
         """Under the first note it would be a sibling of the author's reply, and the viewer
@@ -525,6 +530,7 @@ class FakeWindow:
         self.notes = list(notes)
         self.fail_reply_at = fail_reply_at
         self.n = 0
+        self.focused = []
 
     def _new(self, parent, path, line, text, author, side="new"):
         self.n += 1
@@ -537,7 +543,8 @@ class FakeWindow:
     def add_note(self, sid, path, line, text, author, side="new"):
         return self._new(None, path, line, text, author, side)
 
-    def reply(self, sid, parent, text, author="agent"):
+    def reply(self, sid, parent, text, author="agent", focus=False):
+        self.focused.append(focus)
         if self.fail_reply_at == self.n:
             return None
         root = next(n for n in self.notes if n["id"] == parent)
@@ -579,6 +586,12 @@ class TestMoveNotes(unittest.TestCase):
         by = {n["id"]: n for n in w.notes}
         self.assertEqual([by[n["parent"]]["text"] if n["parent"] else None for n in w.notes],
                          [None, "why this block?", "it can be shorter"])
+
+    def test_a_moved_copy_leaves_the_view_where_the_author_has_it(self):
+        """Re-created replies are no answers: the window does not jump to them."""
+        w = FakeWindow(self.THREAD)
+        w.run(self.THREAD, [(356, 28, 356, 17)])
+        self.assertEqual(w.focused, [False, False])
 
     def test_a_moved_copy_of_an_answer_shows_in_its_card_as_written(self):
         """The window holds an answer plain, the card as the agent wrote it; the copy is a
@@ -876,7 +889,7 @@ class TestNoteCards(ClosedWindowRig):
         """The window open on commit 1, holding `notes`; replies land in them."""
         self.live = list(notes)
 
-        def post(sid, parent, text, author="agent"):
+        def post(sid, parent, text, author="agent", focus=False):
             self.live.append({"id": f"mcp:a{len(self.live)}", "parent": parent,
                               "source": "agent", "author": "agent", "file": "f.txt",
                               "side": "new", "line": 2, "end": 2, "text": text, "at": "9"})

@@ -756,7 +756,7 @@ def reply(ref, text, cwd=None, replace=False):
         die(f"{ref} is on {on}, which the window hides as read and could not show again: "
             "Hunk takes no reply there. Ask the author to show hidden files again "
             "(hunk-mark-read: \"Hide/show read files\"), then answer")
-    new, took_back = hunk.answer(sid, e, text, replace, is_author)
+    new, took_back = hunk.answer(sid, e, text, replace, is_author, got)
     if not new:
         die(f"the reply to {ref} was refused by Hunk")
     before = {n["id"] for n in got}

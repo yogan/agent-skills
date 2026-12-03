@@ -2142,7 +2142,7 @@ def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None):
     if load and not hunk.show_unread(sid, [head["file"]], load):
         die(f"#{ref} is on {head['file']}, which the window hides as read and could not show "
             "again: Hunk takes no reply there. Answer it in the chat")
-    new, took_back = hunk.answer(sid, e, text, replace)
+    new, took_back = hunk.answer(sid, e, text, replace, all_notes=got)
     if not new:
         die(f"the reply to #{ref} was refused by Hunk")
     side = " (removed line)" if head["side"] == "old" else ""

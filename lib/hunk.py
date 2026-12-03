@@ -1252,9 +1252,49 @@ def last_answer(exchange, is_user=from_user):
     return notes[-1]
 
 
-def answer(session_id, exchange, text, replace=False, is_user=from_user):
+def file_order(session_id):
+    """The paths of the files the window holds, in the order it lists them, or None if it
+    could not be read."""
+    data = _json(["hunk", "session", "review", session_id, "--json"])
+    files = ((data or {}).get("review") or {}).get("files")
+    return None if files is None else [f.get("path") or "" for f in files]
+
+
+def leads(session_id, exchange, all_notes, is_user=from_user):
+    """Whether an answer to `exchange` is the first, in the window's file order and then by
+    line, of the answers the agent is giving the user's notes in this go: the threads it
+    has answered since the user last wrote anywhere in `all_notes` (`notes`' shape, read
+    before answering), this one included.
+
+    The window jumps to an answer only where this holds (`answer`), so several notes
+    answered one after another leave it on the first of them in the order the person
+    reads, whichever the agent answered first. The user's newest note is where a go
+    starts: one the user writes meanwhile starts the next."""
+    since = max((n["at"] for n in all_notes if is_user(n)), default="")
+    others = [e["root"] for e in exchanges(all_notes, is_user)
+              if e["root"]["id"] != exchange["root"]["id"]
+              and (last_answer(e, is_user) or {}).get("at", "") > since]
+    head = exchange["root"]
+    if not others:
+        return True
+    order = (file_order(session_id) if any(o["file"] != head["file"] for o in others)
+             else None) or sorted({head["file"], *(o["file"] for o in others)})
+
+    def place(n):
+        at = order.index(n["file"]) if n["file"] in order else len(order)
+        return at, n["line"] if n["line"] is not None else 0
+
+    return not any(place(o) < place(head) for o in others)
+
+
+def answer(session_id, exchange, text, replace=False, is_user=from_user, all_notes=None):
     """Answer `exchange` under the note `answering` names; (the new note's id or None, and
     with `replace` whether `last_answer` went, else None).
+
+    The window jumps to the answer, and shows the agent's notes, where it is the first of
+    this go's answers (`leads`; `all_notes` is the window's notes as read before answering,
+    and without them it always jumps): the person reads it without having to look for it.
+    A later answer that sits further down leaves the view on that first one.
 
     The window gets `text` plain (`plain`): Hunk shows a note's text as typed, so markdown
     reads there as stray backticks and asterisks. The note card, which renders markdown,
@@ -1265,7 +1305,8 @@ def answer(session_id, exchange, text, replace=False, is_user=from_user):
     the old one only once it has landed, so a refused reply leaves the thread as it was,
     never unanswered. The caller has made sure `last_answer` is there."""
     old = last_answer(exchange, is_user) if replace else None
-    new = reply(session_id, answering(exchange, is_user), plain(text))
+    focus = all_notes is None or leads(session_id, exchange, all_notes, is_user)
+    new = reply(session_id, answering(exchange, is_user), plain(text), focus=focus)
     if new:
         keep_formatted(new, text)
     if not new or not replace:
@@ -1362,11 +1403,14 @@ def _added(argv):
     return ((data or {}).get("result") or {}).get("commentId")
 
 
-def reply(session_id, parent_id, text, author="agent"):
+def reply(session_id, parent_id, text, author="agent", focus=False):
     """Answer a note in its own thread, under it in the window; the new note's id, or None
-    if it did not land."""
+    if it did not land. `focus` moves the window's view to the thread's lines and switches
+    the agent's notes on, as `add_note`'s does; without it the view stays where the person
+    has it (a note re-created elsewhere)."""
     return _added(["hunk", "session", "comment", "add", session_id, "--reply-to", parent_id,
-                   "--summary", text, "--author", author, "--json"])
+                   "--summary", text, "--author", author,
+                   *(["--focus"] if focus else []), "--json"])
 
 
 def add_note(session_id, path, line, text, author, side="new", focus=False):

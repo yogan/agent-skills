@@ -5156,7 +5156,7 @@ class FakeViewer:
         self.notes = [n for n in self.notes if n["id"] != nid]
         return True
 
-    def reply(self, sid, parent, text, author="agent"):
+    def reply(self, sid, parent, text, author="agent", focus=False):
         at = next(n for n in self.notes if n["id"] == parent)
         return self._add(parent, at["file"], at["line"], at["side"], text)
 

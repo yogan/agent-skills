@@ -4027,7 +4027,7 @@ class TestPushFix(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["threads.py", "hunk-reply", "v1", "it is a key"]), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             T.main()
-        reply.assert_called_once_with("v1", "u1", "it is a key")
+        reply.assert_called_once_with("v1", "u1", "it is a key", focus=True)
         self.assertIn("answered #v1 under the note on q.ts:2", out.getvalue())
         notes.return_value = [hnote("u1", "why a string?", "q.ts", 2),
                               hnote("a1", "it is a key", "q.ts", 2, source="agent", parent="u1")]
@@ -5579,7 +5579,7 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
                                hnote("v:2", "and here?", "q.ts", 4)]}
         mock.patch.object(T.hunk, "notes", side_effect=lambda sid: (
             None if self.windows.get(sid) is None else list(self.windows[sid]))).start()
-        mock.patch.object(T.hunk, "reply", side_effect=lambda sid, parent, text: self.windows[sid].append(
+        mock.patch.object(T.hunk, "reply", side_effect=lambda sid, parent, text, focus=False: self.windows[sid].append(
             hnote(f"a:{len(self.windows[sid])}", text, source="agent", parent=parent)) or "a").start()
         mock.patch.object(T.hunk, "drop_note", side_effect=lambda sid, nid: self.windows.__setitem__(
             sid, [n for n in self.windows[sid] if n["id"] != nid]) or True).start()

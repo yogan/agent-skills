@@ -1005,7 +1005,7 @@ class TestReplacingAnAnswer(unittest.TestCase):
     def answer(self, notes, lands=True, drops=True):
         calls = []
         with patch.object(hunk, "reply",
-                          lambda sid, parent, text: calls.append(("reply", parent))
+                          lambda sid, parent, text, focus=False: calls.append(("reply", parent))
                           or ("mcp:2" if lands else None)), \
                 patch.object(hunk, "drop_note",
                              lambda sid, nid: calls.append(("drop", nid)) or drops):
@@ -1037,12 +1037,76 @@ class TestReplacingAnAnswer(unittest.TestCase):
                          "mcp:3")
 
     def test_without_replace_nothing_goes(self):
-        with patch.object(hunk, "reply", lambda *a: "mcp:2"), \
+        with patch.object(hunk, "reply", lambda *a, **k: "mcp:2"), \
                 patch.object(hunk, "drop_note") as drop:
             self.assertEqual(hunk.answer("s1", hunk.exchanges([self.Q, self.A])[0], "more"),
                              ("mcp:2", None))
         drop.assert_not_called()
         self.assertEqual(hunk.replaced(None), "")
+
+
+class TestAnAnswerIsBroughtIntoView(unittest.TestCase):
+    """The window jumps to the agent's answer to the person's note; of several answered one
+    after another, to the first in the order the window lists files, then by line."""
+
+    def window(self, notes, files):
+        """A fake viewer holding `notes`, listing `files` in that order; each answer joins
+        `notes`, newer than any before. The `comment add` calls are kept in `self.adds`."""
+        self.adds = []
+
+        def run(argv, timeout=None, stdin=None):
+            if argv[:3] == ["hunk", "session", "review"]:
+                return 0, json.dumps({"review": {"files": [{"path": p} for p in files]}})
+            self.adds.append(argv)
+            nid = f"mcp:{len(self.adds)}"
+            parent = argv[argv.index("--reply-to") + 1]
+            at = next(n for n in notes if n["id"] == parent)
+            notes.append(dict(note(nid, "answer", at["file"], at["line"], source="agent",
+                                   parent=parent), at=f"9{len(self.adds)}"))
+            return 0, json.dumps({"result": {"commentId": nid}})
+        return patch.object(hunk, "_run", run)
+
+    def answer(self, notes, nid):
+        got = list(notes)
+        e = next(e for e in hunk.exchanges(got) if e["root"]["id"] == nid)
+        hunk.answer("s1", e, "answer", all_notes=got)
+        return "--focus" in self.adds[-1]
+
+    def test_only_the_first_answer_in_the_window_s_file_order_jumps(self):
+        """Answered in another order than the window's, which lists b.py before a.py: the
+        view ends on b.py:2, not on a.py (first by name) nor on the last answer."""
+        notes = [dict(note("u1", "why?", "a.py", 3), at="1"),
+                 dict(note("u2", "and this?", "b.py", 9), at="2"),
+                 dict(note("u3", "this too?", "b.py", 2), at="3")]
+        with self.window(notes, ["b.py", "a.py"]):
+            self.assertEqual([self.answer(notes, n) for n in ("u3", "u1", "u2")],
+                             [True, False, False])
+
+    def test_an_answer_ahead_of_the_ones_given_jumps(self):
+        notes = [dict(note("u1", "why?", "a.py", 3), at="1"),
+                 dict(note("u2", "and this?", "b.py", 9), at="2")]
+        with self.window(notes, ["b.py", "a.py"]):
+            self.assertEqual([self.answer(notes, n) for n in ("u1", "u2")], [True, True])
+
+    def test_a_note_written_since_starts_a_new_go(self):
+        """The answers before the person's newest note were read: the next answer jumps,
+        however far down it is."""
+        notes = [dict(note("u1", "why?", "a.py", 3), at="1")]
+        with self.window(notes, ["a.py", "b.py"]):
+            self.answer(notes, "u1")
+            notes.append(dict(note("u2", "and here?", "b.py", 9), at="95"))
+            self.assertTrue(self.answer(notes, "u2"))
+
+    def test_a_reply_jumps_only_when_asked(self):
+        """A note re-created where it moved (self-review) leaves the view where it is."""
+        made = {"result": {"commentId": "mcp:abc"}}
+        with patch.object(hunk, "_run", return_value=(0, json.dumps(made))) as run:
+            hunk.reply("s1", "user:1", "text")
+            self.assertNotIn("--focus", run.call_args[0][0])
+            hunk.reply("s1", "user:1", "text", focus=True)
+            argv = run.call_args[0][0]
+        self.assertEqual(argv[argv.index("--reply-to") + 1], "user:1")
+        self.assertIn("--focus", argv)
 
 
 class TestWindowPlacement(unittest.TestCase):
