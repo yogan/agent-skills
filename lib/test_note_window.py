@@ -13,9 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib import hunk, note_window  # noqa: E402
 
 
-def comment(nid, parent=None):
-    return {"noteId": nid, "parentId": parent, "source": "user", "filePath": "a.py",
-            "newRange": [3, 3], "body": "why?", "createdAt": nid}
+def comment(nid, parent=None, source="user", author=""):
+    return {"noteId": nid, "parentId": parent, "source": source, "author": author,
+            "filePath": "a.py", "newRange": [3, 3], "body": "why?", "createdAt": nid}
 
 
 class Viewer:
@@ -23,14 +23,16 @@ class Viewer:
     the window does not answer); the viewer of `s1` in pane %4, this agent in pane %1 of tmux
     session $1, watched by client /dev/ttys007, another person's /dev/ttys001 in $0."""
 
-    def __init__(self, windows, navigates=True):
-        self.windows, self.navigates, self.calls = windows, navigates, []
+    def __init__(self, windows, navigates=True, keeps=()):
+        self.windows, self.navigates, self.keeps, self.calls = windows, navigates, keeps, []
 
     def run(self, argv, timeout=None, stdin=None):
         self.calls.append(argv)
         if argv[:4] == ["hunk", "session", "comment", "list"]:
             got = self.windows.get(argv[4])
             return (1, "") if got is None else (0, json.dumps({"comments": got}))
+        if argv[:4] == ["hunk", "session", "comment", "rm"]:
+            return (1, "") if argv[5] in self.keeps else (0, "{}")
         if argv[:3] == ["hunk", "session", "navigate"]:
             return (0, "{}") if self.navigates else (1, "")
         if argv[:3] == ["hunk", "session", "list"]:
@@ -89,6 +91,49 @@ class TestShow(unittest.TestCase):
         self.assertEqual(stop.exception.code, 1)
         self.assertIn("could not show that note", err.getvalue())
         self.assertFalse([c for c in v.calls if c[0] == "tmux"])
+
+
+
+class TestDone(unittest.TestCase):
+    # Thread n1 (oldest first): the person's note, the agent's answer, the person's reply,
+    # the agent's answer to it. Thread m1 beside it, the person's alone.
+    THREAD = [comment("1-n1"), comment("2-a1", parent="1-n1", source="agent", author="agent"),
+              comment("3-n2", parent="2-a1"), comment("4-a2", parent="3-n2", source="agent", author="agent")]
+    OTHER = [comment("5-m1")]
+
+    def removed(self, v):
+        return [c[5] for c in v.calls if c[:4] == ["hunk", "session", "comment", "rm"]]
+
+    def test_every_note_of_the_thread_goes_each_reply_before_what_it_answers(self):
+        v = Viewer({"s1": self.THREAD + self.OTHER})
+        with v.on():
+            self.assertIsNone(note_window.done("s1", "1-n1"))
+        self.assertEqual(self.removed(v), ["4-a2", "3-n2", "2-a1", "1-n1"])
+
+    def test_a_thread_whose_last_word_is_the_person_s_stays(self):
+        # Self-review's note moved for the author is theirs, under their name.
+        moved = comment("5-n3", parent="4-a2", source="agent", author="you (moved from R5)")
+        for last in (comment("5-n3", parent="4-a2"), moved):
+            v = Viewer({"s1": self.THREAD + [last]})
+            with v.on():
+                self.assertIn("waits for an answer", note_window.done("s1", "1-n1"))
+            self.assertEqual(self.removed(v), [])
+
+    def test_a_refused_removal_stops_there_keeping_what_it_answers(self):
+        v = Viewer({"s1": self.THREAD}, keeps=("3-n2",))
+        with v.on():
+            self.assertIn("3 of the thread's stay", note_window.done("s1", "1-n1"))
+        self.assertEqual(self.removed(v), ["4-a2", "3-n2"])
+
+    def test_a_window_gone_or_a_thread_gone_removes_nothing_and_says_so(self):
+        v = Viewer({"s1": None, "s2": self.OTHER})
+        err = io.StringIO()
+        with v.on(), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            note_window.main(["done", "--", "s1", "1-n1"])
+        self.assertIn("did not answer", err.getvalue())
+        with v.on():
+            self.assertIn("no longer in", note_window.done("s2", "1-n1"))
+        self.assertEqual(self.removed(v), [])
 
 
 if __name__ == "__main__":

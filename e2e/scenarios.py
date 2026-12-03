@@ -682,6 +682,13 @@ REVIEW_NOTES = [
             press("Show note in hunk", region="main"),
             Expect(r"could not show", region="screen", absent=True, wait=3),
             Expect(HUNK_ANSWER, window=HUNK),
+            # The answer is the last word, so the person can be done with it: the thread goes
+            # from the window, and its card folds to its header line.
+            press("Done", region="main"),
+            Expect(HUNK_ANSWER, window=HUNK, absent=True, wait=15),
+            Expect(r"Is one client per session", window=HUNK, absent=True),
+            Expect(AGENT_SAYS, region="main", absent=True, wait=15),
+            Expect(rf"{NOTE_CARD} #1 · src/lib/query-client\.ts:\d+", region="main"),
 ]
 
 # The self-review checkout (fixture.py's `build_self_review`): its one commit in the viewer, a

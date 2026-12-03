@@ -246,6 +246,7 @@ const ICON: Record<string, string> = {
   // Notes, not a comment bubble: the comment icons are the sidebar's thread states.
   'Read hunk notes': '\u{F11D7}', // md-note_text_outline; several waiting: `iconOf`
   'Show note in hunk': '\u{F1654}', // md-note_search_outline
+  'Done': '\u{F05E1}', // md-check_circle_outline
   'Redo…': '\u{F099B}', // md-restore
   'Run the checks': '\u{F0096}', 'Fix the checks': '\u{F0096}', // md-flask_outline
   'Push': '\u{F0552}', 'Push and resolve': '\u{F0552}', 'Ack and push': '\u{F0552}', 'Take in and push': '\u{F0552}', // md-upload

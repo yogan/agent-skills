@@ -22,8 +22,10 @@ How it fits together:
   is still in an open Hunk window offers Show note in hunk, in every skill: its manifest
   names the window and `lib/note_window.py`, which the mod runs every few seconds (backing
   off as the viewer check does) to see whether the thread is still there, and on a press to
-  put the window on it and bring it to the front. The mod runs no other script a manifest
-  names.
+  put the window on it and bring it to the front. Once the agent's answer is the thread's
+  last word, Done removes the whole thread from the window (refused where the window holds a
+  newer note of the person's) and folds every card of it to its header line, with no word
+  to the model. The mod runs no other script a manifest names.
 - `self-review` takes the note cards alone: in a session that used it, the mod marks the
   session so `selfreview.py notes` and `reply` print note cards, and draws those. There is no
   merge request, so no band, sidebar, topic card or button ever comes up for it; its other

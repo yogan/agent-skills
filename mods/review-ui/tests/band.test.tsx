@@ -5700,6 +5700,56 @@ test('a note card whose thread is in an open Hunk window offers Show note in hun
   await ui.unmount()
 })
 
+test('Done is offered on a live thread the agent answered last; a press removes it from the window and folds its cards, with no word to the model', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')], { hunk: { open: true, notes: 0 } })],
+    { live: { stdout: JSON.stringify(['hs1:n1', 'hs1:n5']) } })
+  await openReview($, w, view('t1'))
+  // n1 answered; n5 the person's question, still waiting.
+  const asked = windowedOut([ASKED, OTHER], { n1: 'hs1', n5: 'hs1' })
+  await readNotes($, w, 'tu-notes', asked)
+  const answered = windowedOut([ANSWERED], { n1: 'hs1' })
+  await readNotes($, w, 'tu-answer', answered, "python3 $SD/findings.py reply 1 'It is a constant.' --iid 42")
+  await settle()
+  const told = JSON.stringify(w.rows.appended())
+  const both = await $.ui.mount(noteRow('tu-notes', asked))
+  expect(await labels(both)).toEqual(['Show note in hunk'])        // n5's; n1 is folded here
+  const ui = await $.ui.mount(noteRow('tu-answer', answered, "python3 $SD/findings.py reply 1 'It is a constant.' --iid 42"))
+  expect(await labels(ui)).toEqual(['Done', 'Show note in hunk'])
+  expect(JSON.stringify(await ui.findAll({ type: 'Text' }))).toContain('\u{F05E1} Done')
+  await ui.press({ key: 'done-note-n1' })
+  await settle()
+  expect(w.ran.some(r => JSON.stringify(r.argv) === JSON.stringify(['python3', NOTE_CLI, 'done', '--', 'hs1', 'n1']))).toBe(true)
+  // Folded to its header line, nothing to press; the viewer asked again for the counts.
+  expect(await noteTexts(ui)).not.toContain('It is a constant.')
+  expect(await labels(ui)).toEqual([])
+  expect(w.ran.some(r => r.argv[2] === 'hunk-window')).toBe(true)
+  expect(w.prompts).toEqual([])
+  expect(JSON.stringify(w.rows.appended())).toBe(told)
+  await ui.unmount()
+  // The other thread's card is untouched.
+  expect(await noteTexts(both)).toContain('and this one?')
+  await both.unmount()
+})
+
+test('Done refused by the window leaves the card whole and says why', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])], {
+    live: { stdout: JSON.stringify(['hs1:n1']) },
+    done: { stdout: '', exitCode: 1, stderr: 'error: your last note in the thread waits for an answer; the thread stays' },
+  })
+  const toasts: string[] = []
+  on('ui.toast' as never, ((_: unknown, e: { text?: string; message?: string }) => { toasts.push(String(e.text ?? e.message ?? JSON.stringify(e))); return { value: undefined } }) as never)
+  await openReview($, w, view('t1'))
+  const out = windowedOut([ANSWERED], { n1: 'hs1' })
+  await readNotes($, w, 'tu-notes', out)
+  await settle()
+  const ui = await $.ui.mount(noteRow('tu-notes', out))
+  await ui.press({ key: 'done-note-n1' })
+  await settle()
+  expect(await noteTexts(ui)).toContain('It is a constant.')
+  expect(toasts.join()).toContain('waits for an answer')
+  await ui.unmount()
+})
+
 test('a note card whose manifest names any other script offers nothing and runs nothing', async ($, on) => {
   const w = world(on, [stateOf('t1', [topic('t1', 'open')])], { live: { stdout: JSON.stringify(['hs1:n1']) } })
   await openReview($, w, view('t1'))

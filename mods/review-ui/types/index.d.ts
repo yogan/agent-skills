@@ -338,6 +338,8 @@ declare module 'claude-code' {
       // that reaches it (lib/note_window.py); and whether each is still there.
       'note-windows': Shaped<Record<string, string>>
       'live-notes': Shaped<Record<string, boolean>>
+      // The note threads the person pressed Done on, by key: every card of each is folded.
+      'done-notes': Shaped<string[]>
       // A draft's Copy reading "Copied!", by its topic; the topics told where to paste one.
       copied: Shaped<string | null>
       'copy-told': Shaped<string[]>
