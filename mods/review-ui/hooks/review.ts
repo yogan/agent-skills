@@ -633,6 +633,9 @@ const wayOnSettled = (review: ReviewState, topic: ReviewTopic, others: BandButto
   return [...others, ...(others.length === 0 ? way.map(b => ({ ...b, isPrimary: true as const })) : way)]
 }
 
+// rework-mr's presses that resolve a thread: none on a thread resolved already.
+const RESOLVES = ['resolve', 'post-resolve', 'post-fixed-resolve']
+
 const reworkButtons = (review: ReviewState): BandButton[] => {
   const topic = currentTopic(review)
   if (!topic) return []
@@ -775,6 +778,15 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
       // Nothing of the person's to do on it: a pushed fix can still be looked at, which
       // answers nothing, so it is no recommendation.
       return wayOnSettled(review, topic, topic.fix_kept ? [showFix] : [])
+  }
+  // Resolved on GitLab by someone else while the person's work on it was under way: the step's
+  // own buttons stay, with nothing left to resolve, and Close settles it as it stands, the
+  // recommendation where resolving was (threads.py's `resolve_unacked`). A fix made and not
+  // pushed has none: its step returned above, as closing would leave the fix in the tree.
+  if (topic.resolved_unacked) {
+    const close: BandButton = { key: 'close', label: 'Close', press: { kind: 'resolve', did: `closed the topic as it stands: ${topic.resolved_unacked} had resolved its thread on GitLab` } }
+    const isResolveFirst = bs.find(b => b.isPrimary)?.key === 'resolve'
+    bs = [...bs.filter(b => !RESOLVES.includes(b.key)), isResolveFirst ? { ...close, isPrimary: true as const } : close]
   }
   // The person wrote last on GitLab by hand (a question back): the topic may wait for the
   // reviewer's answer, one press.
@@ -1210,9 +1222,10 @@ export const inboxOf = (review: ReviewState | null, judging: { topics: string[];
         tone: 'info' as const, kind: 'push', url: isSame || isRebaseOnly ? undefined : p.url ?? undefined,
         at: p.at, what: `${author} ${p.rebase ? 'rebased and pushed' : 'pushed'}${p.topics.length ? ` · ${p.topics.join(', ')}` : ''}` } }
     }),
-    // rework-mr: a reviewer resolved a thread, often without a word. Only to know of.
+    // rework-mr: a reviewer resolved a thread, often without a word. Only to know of, but
+    // where the person's work on it was under way: that topic still needs them (its Close).
     ...(box.resolves ?? []).map(x => ({ at: x.at, line: {
-      tone: 'info' as const, kind: 'resolved', topic: x.id, at: x.at, what: `${x.by ?? 'A reviewer'} resolved it` } })),
+      tone: review.topics.some(t => t.id === x.id && t.resolved_unacked) ? 'needs' as const : 'info' as const, kind: 'resolved', topic: x.id, at: x.at, what: `${x.by ?? 'A reviewer'} resolved it` } })),
     ...(box.mr ?? []).filter(m => m.kind === 'approved' || (m.kind === 'auto-merge' && !isMerged)).map(m => ({ at: m.at, line: {
       tone: 'info' as const, kind: m.kind, at: m.at, what: m.kind === 'approved' ? `${m.by ?? 'Someone'} approved the MR` : 'Auto-merge set' } })),
     // The pipeline that passed is part of a merge's story: it is why the merge went through,

@@ -173,7 +173,10 @@ comment). Status: `✎ reply-pending` (code already fixed **and pushed** — onl
 is left; derived from a stored `diff_url`) · `○ open` (your turn, still needs the fix —
 default) · `◐ waiting` (you fully addressed it; only the reviewer's action is left — set
 semantically) · `● done` (reviewer resolved). Settable with `--state`: `open` and
-`waiting` only — `reply-pending`/`done` are derived (`sync` computes them).
+`waiting` only — `reply-pending`/`done` are derived (`sync` computes them). A thread a
+reviewer resolves while your work on its topic is under way (an agreed fix not made, made and
+not pushed, pushed and not replied to, or a reply drafted) does not end the topic: it keeps its
+step, its card says who resolved it, and posting its reply or the card's **Close** settles it.
 
 ## Resuming — topics already planned
 
@@ -209,7 +212,7 @@ current topic's views must be pasted.
   saying so; use it to inform your answer and do not paste it. "Let's stop, I need to look into
   X first" needs nothing — the topic stays current until you come back to it.
 - **It moves on by itself** when the topic stops needing the user — `waiting`, or resolved by
-  the reviewer — and `reply-view <t>` makes `t` current. `present` shows it, so a jump also
+  the reviewer with nothing of yours under way — and `reply-view <t>` makes `t` current. `present` shows it, so a jump also
   survives into the next session. `change-view`/`diff-view` always belong to the topic you are
   on and are always enforced.
 

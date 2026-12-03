@@ -342,7 +342,9 @@ def topic_status(state, t):
     thr = [x for x in thr if x]
     if not thr:
         return "reply_pending" if t.get("diff_url") else "open"
-    if all(x["resolved"] for x in thr):
+    # Resolved by someone else while the user's work on it was under way, it stays at its
+    # step, read below as if still open, until the user posts its reply or closes it.
+    if all(x["resolved"] for x in thr) and (not resolve_unacked(state, t, thr) or t.get("state") == "waiting"):
         return "done"
     if t.get("state") == "waiting":
         # you fully addressed it and marked it so; sync clears this back to open
@@ -362,6 +364,48 @@ def topic_status(state, t):
         # never mistakes a pushed topic for unstarted work.
         return "reply_pending"
     return t.get("state") or "open"  # you spoke last, no push → LLM decides
+
+
+# A topic's steps that are work of the user's under way: a plan agreed and not yet answered
+# in its thread (a fix to make, one made and not pushed, one pushed and not replied to).
+WORK_STEPS = ("fix", "fixed", "reply")
+
+
+def resolve_unacked(state, t, thr=None):
+    """Whether `t`'s threads were resolved by someone else while the user's work on it was
+    under way (`hold_resolve`), and the user has not settled it since: its reply posted, or
+    the topic closed as it is (`close_resolved`). Such a topic keeps its step and its
+    buttons: a resolve says the reviewer is content, not that the user is done, and what the
+    user still meant to push or say would otherwise vanish with the topic. A resolve of the
+    user's own on GitLab is their ack.
+
+    Mirrors findings.py's ack of a resolve (`ack_topic`, and `closing_event`'s "resolved it ·
+    you acked it"); the state that holds the topic differs, as review-mr's every answered
+    topic waits for an ack and here only work under way does."""
+    if not t.get("resolve_held"):
+        return False
+    thr = thr if thr is not None else [x for x in (state["threads"].get(i) for i in t["thread_ids"]) if x]
+    return bool(thr) and all(x.get("resolved") for x in thr) and not any(x.get("resolved_mine") for x in thr)
+
+
+def hold_resolve(state, tid, rec):
+    """Thread `tid` was just resolved by someone else (`rec`, as fetched): each topic of it
+    with the user's work under way is held at its step (`resolve_unacked`). Asked before the
+    stored thread is replaced, so the step is the one the topic was at. Only a resolve seen
+    happening holds: one from before this was kept, read from an older state file, stays a
+    close, as it was then."""
+    for t in state["topics"]:
+        if tid in t["thread_ids"] and (step_of(state, t) in WORK_STEPS or draft_holds(state, t)):
+            t["resolve_held"] = {"by": rec.get("resolved_by"), "at": rec.get("resolved_at")}
+
+
+def close_resolved(state, t, how):
+    """Settle `t`, held after someone else's resolve, at the user's word: `acked` (Close),
+    `replied` or `fixed` (its reply posted). Mirrors findings.py's `ack_topic`."""
+    held = t.pop("resolve_held", None) or {}
+    x = state["threads"].get(t["thread_ids"][0]) or {}
+    t["closed"] = {"how": how, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                   "by": held.get("by") or x.get("resolved_by"), "resolved_at": x.get("resolved_at")}
 
 
 def sync(state, live):
@@ -388,6 +432,12 @@ def sync(state, live):
                 state.setdefault("resolves", []).append(
                     {"thread": tid, "by": rec.get("resolved_by"),
                      "at": rec.get("resolved_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()})
+                hold_resolve(state, tid, rec)
+            elif state["threads"][tid].get("resolved") and not rec.get("resolved"):
+                # Reopened: the topic goes on as an open one, nothing left to ack.
+                for t in state["topics"]:
+                    if tid in t["thread_ids"]:
+                        t.pop("resolve_held", None)
             state["threads"][tid] = {**rec, **local}
         else:
             state["threads"][tid] = rec
@@ -1667,18 +1717,29 @@ def closing_line(state, t):
     """`closing_event` as one line, for a card that tells no story and the `closed:` line a
     resolve prints."""
     e = closing_event(state, t)
-    return ui.closed_md(e["text"], e["at"]) if e else None
+    return ui.step_md(e["icon"], e["text"], e["at"]) if e else None
 
 
 def closing_event(state, t):
     """What closed a topic once its threads are resolved: by whom, how and when, as one of
     its story's events (`story_steps`). The reviewer's word on it is in the sidebar's thread,
     not here. None while a thread is open. Mirrors findings.py's `closing_event`, whose closes
-    differ (an ack)."""
+    differ (an ack).
+
+    A resolve by someone else that holds the topic at its step (`resolve_unacked`) is no
+    close: it says who resolved it, with GitLab's resolve icon, and the topic goes on. Once
+    the user settles it, it says both: who resolved it, and what the user did then."""
     thr = [state["threads"].get(x) or {} for x in t["thread_ids"]]
     if not thr or not all(x.get("resolved") for x in thr):
         return None
     c, x = t.get("closed") or {}, thr[0]
+    if resolve_unacked(state, t, thr):
+        who = first_name(x.get("resolved_by")) or "The reviewer"
+        return {"at": x.get("resolved_at"), "icon": ui.RESOLVED_ICON, "text": f"{who} resolved it on GitLab"}
+    if c.get("by") and c.get("resolved_at") == x.get("resolved_at") and not x.get("resolved_mine"):
+        did = {"acked": "you closed it", "fixed": "you replied with the fix"}.get(c.get("how"), "you replied")
+        return {"at": c.get("at"), "icon": ui.STEP_DONE_ICON,
+                "text": f"{first_name(c['by']) or 'The reviewer'} resolved it · {did}"}
     if c and (x.get("resolved_mine") or not x.get("resolved_by")):
         how = {"fixed": "fixed", "replied": "replied"}.get(c.get("how"))
         return {"at": x.get("resolved_at") or c.get("at"), "icon": ui.STEP_DONE_ICON,
@@ -2432,6 +2493,10 @@ def state_json(state):
             "checks": checks_of(t) if step_of(state, t) == "fixed" else None,
             "resolved": bool(t["thread_ids"]) and all(
                 (state["threads"].get(x) or {}).get("resolved") for x in t["thread_ids"]),
+            # Resolved by someone else while the user's work on it was under way: who did. Its
+            # card keeps the step's buttons, with nothing more to resolve, and Close.
+            "resolved_unacked": (first_name((state["threads"].get(t["thread_ids"][0]) or {}).get("resolved_by"))
+                                 or "The reviewer") if resolve_unacked(state, t) else None,
             # Its thread on GitLab, where the box's line about it links. Mirrors findings.py's.
             "thread_url": next((u for x in t["thread_ids"] if (u := (state["threads"].get(x) or {}).get("url"))), None),
         })
@@ -2749,11 +2814,14 @@ def reviewer_mark(state, t):
     others and whether it is resolved. Your own replies leave it as it is, so a plan agreed
     on it, a Later and a "seen" hold until a reviewer writes again."""
     marks = []
+    # A resolve the topic is held through (`resolve_unacked`) leaves it as it was: the plan
+    # agreed, the draft written and what the user saw still stand, as it asks nothing new.
+    held = resolve_unacked(state, t)
     for x in t["thread_ids"]:
         th = state["threads"].get(x) or {}
         theirs = [n.get("at") for n in th.get("notes") or [] if not n.get("mine")]
         marks.append((x, len(theirs), max([a for a in theirs if a] or [""]),
-                      bool(th.get("resolved"))))
+                      bool(th.get("resolved")) and not held))
     return hashlib.sha1(json.dumps(marks).encode()).hexdigest()[:12]
 
 
@@ -3599,6 +3667,11 @@ def post_reply(state, ctx, iid, tid, expect, fixed=False, resolve=False, failed=
     # came back as the next round's draft, offered for posting under a fix it knew nothing of.
     for k in ("reply", "reply_for"):
         t.pop(k, None)
+    if resolve_unacked(state, t):
+        # Resolved already by someone else: the reply was what the user still had to say,
+        # and posting it settles the topic. Nothing to resolve, and a note does not reopen it.
+        close_resolved(state, t, "fixed" if fixed else "replied")
+        return url
     if resolve:
         before = len(failed)
         for x in t["thread_ids"]:
@@ -3630,6 +3703,17 @@ def resolve_topic(state, ctx, iid, tid, failed):
     t = topic_for(state, tid) or die(f"no topic {tid}")
     if not t["thread_ids"]:
         die(f"{tref(tid)} has no thread to resolve")
+    if resolve_unacked(state, t):
+        # Resolved by someone else already: the press closes the topic as it stands (Close).
+        # Not over a fix made and not pushed, whose files are in the working tree and would
+        # be left there with no topic to come back to them.
+        if step_of(state, t) == "fixed":
+            die(f"{tref(tid)}'s fix is made and not pushed: push it (Ack and push), or drop it "
+                f"(`drop-fix {tid}`, which keeps it in git), then close it")
+        close_resolved(state, t, "acked")
+        t["state"] = "waiting"
+        t.pop("waiting_on", None)
+        return True
     disc = f"projects/{ctx['enc']}/merge_requests/{iid}/discussions"
     threads = [(x, state["threads"].get(x) or {}) for x in t["thread_ids"]]
     replied = any(n.get("mine") for _, th in threads for n in th.get("notes") or [])
@@ -4998,6 +5082,8 @@ def main():
         print(json.dumps(done))
     elif cmd == "post":
         early = early_reply(topic_for(state, args.topic) or {}) and not args.fixed
+        # A reply that settles a topic held after someone else's resolve closes it too.
+        held = resolve_unacked(state, topic_for(state, args.topic) or {"thread_ids": []}) and not early
         failed = []
         url = post_reply(state, ctx, iid, args.topic, args.expect, args.fixed, args.resolve, failed)
         if early and current_topic(state) == args.topic:
@@ -5005,7 +5091,7 @@ def main():
         after_posting(failed, "reading the threads back", resync, state, ctx, iid)
         save(path, state)
         print(f"posted {tref(args.topic)}: {url}")
-        closing = args.resolve and closing_line(state, topic_for(state, args.topic))
+        closing = (args.resolve or held) and closing_line(state, topic_for(state, args.topic))
         if closing:
             print(f"closed: {closing}")
         if failed:

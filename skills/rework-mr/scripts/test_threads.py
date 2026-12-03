@@ -5435,6 +5435,97 @@ class TestResolveWithNoReply(unittest.TestCase):
         self.assertIn("reacting on the praise failed: 403 Forbidden", err.getvalue())
 
 
+class TestResolvedWhileWorkIsUnderWay(unittest.TestCase):
+    """A reviewer resolves a thread while the user's work on its topic is under way: the
+    topic keeps its step until the user posts its reply or closes it, as the resolve says the
+    reviewer is content, not that the user has nothing left to push or say."""
+
+    CTX = {"enc": "g%2Fp", "web": "https://gl/g/p"}
+    BY = {"resolved": True, "resolved_by": "Builder, Bob - X1", "resolved_at": "2026-02-01T13:02:00Z"}
+
+    def setUp(self):
+        mock.patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}).start()
+        mock.patch.object(T.press, "claimed", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+        T._WORKING.clear()
+        self.addCleanup(T._WORKING.clear)
+        self.diff = mock.patch.object(T, "working_diff", return_value="").start()
+        mock.patch.object(T, "_git", return_value="").start()
+        self.post = mock.patch.object(T, "api_post", return_value={"id": 9}).start()
+        self.state = TestRounds.state(1)
+        T.start_round(self.state)
+        TestRounds.agree(self.state, "t1")
+        self.t1 = T.topic_for(self.state, "t1")
+
+    def resolved(self, **by):
+        live = {k: {**v, **self.BY, **by} for k, v in self.state["threads"].items()}
+        T.sync(self.state, live)
+
+    def made(self):
+        self.t1["fix"] = {"did": "d"}
+        self.diff.return_value = "@@ -1 +1 @@\n-a\n+b\n"
+
+    def pushed(self):
+        self.t1.update(diff_url="https://gl/g/p/-/merge_requests/1/diffs?diff_id=2",
+                       pushes=[{"before": "A", "start": "A", "after": "B", "clean": True,
+                                "url": "https://gl/g/p/-/merge_requests/1/diffs?diff_id=2"}])
+
+    def test_a_fix_made_and_not_pushed_stays_to_push_and_says_who_resolved_it(self):
+        self.made()
+        self.resolved()
+        self.assertEqual((T.topic_status(self.state, self.t1), T.step_of(self.state, self.t1)), ("open", "fixed"))
+        row = T.state_json(self.state)["topics"][0]
+        self.assertEqual((row["step"], row["resolved_unacked"]), ("fixed", "Bob"))
+        self.assertIn(f"{T.ui.RESOLVED_ICON} Bob resolved it on GitLab", "\n".join(T._step_parts(self.state, self.t1)))
+        # The list, the round and the news agree with the card.
+        self.assertEqual([t["id"] for t in T._rows(self.state, "mine")[2]], ["t1"])
+        self.assertEqual(T.round_order(self.state), ["t1"])
+        self.assertEqual(T.state_json(self.state)["inbox"]["resolves"][0]["id"], "t1")
+        # Closing it would leave the fix in the tree with no topic to come back to it.
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            T.resolve_topic(self.state, self.CTX, 1, "t1", [])
+        self.assertIn("push it", err.getvalue())
+
+    def test_its_fixed_reply_posted_settles_it_with_no_resolve(self):
+        self.pushed()
+        self.resolved()
+        self.assertEqual(T.step_of(self.state, self.t1), "reply")
+        T.post_reply(self.state, self.CTX, 1, "t1", None, fixed=True)
+        self.post.assert_called_once()                     # the note alone: no resolve, no reopen
+        self.assertNotIn("resolved", self.post.call_args[0][0])
+        self.assertEqual(T.topic_status(self.state, self.t1), "done")
+        self.assertEqual(T.closing_event(self.state, self.t1)["text"], "Bob resolved it · you replied with the fix")
+
+    def test_close_settles_it_as_it_stands(self):
+        self.resolved()
+        self.assertEqual(T.step_of(self.state, self.t1), "fix")
+        self.assertTrue(T.resolve_topic(self.state, self.CTX, 1, "t1", []))
+        self.post.assert_not_called()
+        self.assertEqual(T.topic_status(self.state, self.t1), "done")
+        self.assertEqual(T.closing_event(self.state, self.t1)["text"], "Bob resolved it · you closed it")
+
+    def test_with_nothing_under_way_a_resolve_still_closes_it(self):
+        """A topic not planned yet, and one an older state file holds resolved already (no
+        resolve seen happening), close at once, as before."""
+        self.t1.update(decision=None, plan=None)
+        self.resolved()
+        self.assertEqual(T.topic_status(self.state, self.t1), "done")
+        self.setUp()
+        self.state["threads"]["d1"].update(self.BY)
+        self.assertEqual(T.topic_status(self.state, self.t1), "done")
+
+    def test_the_user_s_own_resolve_and_a_reopen_hold_nothing(self):
+        self.made()
+        self.resolved(resolved_mine=True)
+        self.assertEqual(T.topic_status(self.state, self.t1), "done")
+        self.setUp()
+        self.made()
+        self.resolved()
+        T.sync(self.state, {k: {**v, "resolved": False} for k, v in self.state["threads"].items()})
+        self.assertNotIn("resolve_held", self.t1)
+        self.assertEqual(T.step_of(self.state, self.t1), "fixed")
+
+
 class TestNotesHoldTheirTopic(unittest.TestCase):
     """A topic whose notes in the diff viewer are not read yet does nothing but read them,
     and notes belong to the topic they were written on: the working-diff window's to the

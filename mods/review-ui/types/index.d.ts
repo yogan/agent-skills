@@ -67,6 +67,10 @@ export type ReviewTopic = {
   // reviewer accepted the fix since, asking nothing more: it is only to resolve.
   fix_replied?: boolean
   fix_accepted?: boolean
+  // rework-mr: resolved on GitLab by someone else (their first name) while the person's work
+  // on it was under way, and not settled here since: it keeps its step until its reply is
+  // posted or the person closes it.
+  resolved_unacked?: string | null
   // A pushed fix kept in git, which Show fix in hunk opens: rework-mr's own, review-mr's the
   // author's push that changed the topic's lines.
   fix_kept?: boolean

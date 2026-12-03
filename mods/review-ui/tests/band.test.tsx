@@ -4098,6 +4098,30 @@ test('rework-mr: after the push, a "Fixed" resolved or not, or a reply', async (
   expect(w.ran.find(r => r.argv[2] === 'post')?.argv.slice(2).join(' ')).toBe('post t1 --fixed --iid 42')
 })
 
+// A topic a reviewer resolved on GitLab while the person's work on it was under way.
+const HELD = { resolved: true, resolved_unacked: 'Bob' }
+
+test('rework-mr: a fix made and not pushed whose thread a reviewer resolved is pushed first, never closed over', async ($, on) => {
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed', ...HELD })])])
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Ack and push', 'Review in hunk', 'Show sidebar'])
+  await ui.unmount()
+})
+
+test('rework-mr: a pushed fix whose thread a reviewer resolved offers its “Fixed” with no resolve, and Close', async ($, on) => {
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'reply', { pushed: true, ...HELD })])],
+    { resolve: { stdout: 'resolved t1\nclosed: 10:00 \u{F012C} Bob resolved it · you closed it\n' } })
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['“Fixed”', 'Reply…', 'Close', 'Next', 'Show sidebar'])
+  await ui.press({ key: 'close' })
+  await ui.unmount()
+  const ran = w.ran.find(r => r.argv[2] === 'resolve')
+  expect(ran?.argv.slice(2).join(' ')).toBe('resolve t1 --iid 42')
+  expect(await isPress(w, ran?.env)).toBe(true)
+})
+
 test('rework-mr: a reply defending a pushed fix is drafted, never a second "Fixed"', async ($, on) => {
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'reply', { pushed: true, fix_kept: true, outcome: 'push-back' })])])
   await openRework($, w, reworkView('t1'))
