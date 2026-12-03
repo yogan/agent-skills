@@ -3403,6 +3403,13 @@ class TestAnswersInCode(unittest.TestCase):
         self.assertEqual(self.state["pushes"][0]["beside"], ["t1"])
         self.assertEqual((self.state["pushes"][0]["own"], self.state["pushes"][0]["onto"]), (1, "main"))
 
+    def test_a_push_that_renames_a_topic_s_file_touches_the_topic(self):
+        moved = [{"old_path": "a.ts", "new_path": "src/a.ts", "diff": "@@ -1 +1 @@\n-x\n+y\n"}]
+        with patch.object(F, "_compare", return_value=moved):
+            paths = F._gl_compare(None, "c0", "c1")["paths"]
+        self.assertEqual(paths, ["a.ts", "src/a.ts"])
+        self.assertEqual(F._topics_touching(self.state, paths), ["t1"])
+
     def test_a_push_that_left_the_code_as_it_was_is_said_as_such(self):
         """Squashed or reworded, the code as before: GitLab's diff of it is empty. The inbox
         says so, dim, as it explains the new commits GitLab shows while nothing moved."""
@@ -4600,6 +4607,16 @@ class TestAuthorFixes(unittest.TestCase):
             line = next(x for x in F.story_steps(self.state, self.t) if "pushed" in x)
         self.assertIn("_(includes a rebase)_", line)
         self.assertNotIn("may include other changes", line)
+
+    def test_a_rebased_fix_keeps_a_renamed_file_by_both_its_names(self):
+        """By its new name alone, git would show the renamed file added whole."""
+        self.push("B", 2, [{"new_path": "a.ts", "old_path": "a.ts", "diff": self.FIX}], base="N")
+        self.diffs[("M", "A")] = [{"new_path": "a.ts", "diff": "@@ -1 +1 @@\n-p\n+q\n"}]
+        self.diffs[("N", "B")] = [{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -1 +1 @@\n-p\n+r\n"},
+                                  {"new_path": "lib/kept.ts", "old_path": "kept.ts", "diff": ""}]
+        self.walk()
+        (f,) = F.fixes_of(self.t)
+        self.assertEqual(f["paths"], ["a.ts", "kept.ts", "lib/kept.ts"])
 
     def test_where_the_versions_cannot_tell_one_fix_spans_the_comment_to_the_head(self):
         self.versions = [{"id": 9, "head_commit_sha": "Z", "base_commit_sha": "M"}]

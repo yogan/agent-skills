@@ -361,8 +361,15 @@ def untracked(root):
 FIX_FILES = "REWORK_FIX_FILES"
 
 
+def fix_files(root, against="HEAD"):
+    """The files the staged fix changes, a renamed file by both its names: the code left
+    behind may still use the old one, so what checks it has to run too."""
+    out = _out(root, "diff", "--cached", "--name-only", "--no-renames", against) or ""
+    return [f for f in out.splitlines() if f]
+
+
 def _run(root, cmd):
-    files = _out(root, "diff", "--cached", "--name-only", "HEAD") or ""
+    files = "\n".join(fix_files(root))
     r = subprocess.run(["sh", "-c", cmd], cwd=root, capture_output=True, text=True,
                        env=_tools_env(root, **{FIX_FILES: files}))
     text = (r.stdout + r.stderr).rstrip()
@@ -425,8 +432,7 @@ def run(root, record, new=()):
         return {**stamp, "failed": "hooks", "output": f"the hooks still changed files after {PASSES} runs"}
     tree = _out(root, "write-tree")
     steps = [(f"{h['event']} hook", h["early"]) for h in early if not h["rewrites"]]
-    files = [f for f in (_out(root, "diff", "--cached", "--name-only", "HEAD") or "").splitlines() if f]
-    steps += [(f"{p['name']} checks", p["run"]) for p in parts_for(record, files)]
+    steps += [(f"{p['name']} checks", p["run"]) for p in parts_for(record, fix_files(root))]
     ran = [f"{h['event']} hook" for h in early if h["rewrites"]]
     for name, cmd in steps:
         ok, out = _run(root, cmd)
@@ -435,9 +441,8 @@ def run(root, record, new=()):
         ran.append(name)
     stage(root, new)
     if _out(root, "write-tree") != tree:
-        changed = _out(root, "diff", "--cached", "--name-only", tree) or ""
         return {**stamp, "ran": ran, "failed": "checks",
-                "output": "files changed while the checks ran: " + ", ".join(changed.split())}
+                "output": "files changed while the checks ran: " + ", ".join(fix_files(root, tree))}
     return {**stamp, "ok": True, "tree": tree, "ran": ran}
 
 
@@ -504,8 +509,11 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
 def _old_hunks(root):
     """{path at HEAD: [(first line, count)]} of the working tree's change against HEAD,
     on HEAD's side: the lines it removes or rewrites, or, for a pure addition (count 0), the
-    line it goes in after. Files new to the change have no HEAD side and are left out."""
-    diff = _out(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames",
+    line it goes in after. Files new to the change have no HEAD side and are left out. A
+    renamed file is read under its name at HEAD, with only the lines the change edits: read
+    as one file removed and another added, a rename by `git mv` with two lines changed would
+    rewrite every line of the file."""
+    diff = _out(root, "diff", "-U0", "--no-color", "--no-ext-diff", "-M",
                 "--src-prefix=a/", "--dst-prefix=b/", "HEAD") or ""
     hunks, path = {}, None
     for line in diff.splitlines():
@@ -538,7 +546,10 @@ def fixup_gaps(root, base, fixups, new=()):
     addition is judged by the line it goes in after (the file's first line, for one at the
     top): its commit must be named, as the addition does not apply where that line is
     missing. Beside a line older than the branch it needs nothing named: it adds to old
-    code rather than changing it, and squashes into any commit."""
+    code rather than changing it, and squashes into any commit. With no fixup named nothing
+    is squashed, so new commits on top hold any change: none is refused."""
+    if not any(f.split() for f in fixups):
+        return None
     branch = set((_out(root, "rev-list", f"{base}..HEAD") or "").split())
     named = {_out(root, "rev-parse", "--verify", "--quiet", f"{f.split()[0]}^{{commit}}")
              for f in fixups if f.split()}

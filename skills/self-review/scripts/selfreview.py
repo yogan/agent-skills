@@ -270,11 +270,12 @@ def show(target, cwd=None, after_amend=False, again=False):
 HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def changes(old, new, path, cwd=None):
+def changes(old, new, path, cwd=None, was=None):
     """[(a, b, c, d)] for each hunk of `git diff -U0 old new -- path`: old lines a..a+b-1
     became new lines c..c+d-1. A count of 0 is a pure insertion (b) or deletion (d), placed
-    after line a or c."""
-    out = git(*DIFF, "diff", "--no-ext-diff", "-U0", old, new, "--", path, cwd=cwd) or ""
+    after line a or c. `was`: the file's name in `old`, where the change renamed it."""
+    out = git(*DIFF, "diff", "--no-ext-diff", "-M", "-U0", old, new, "--",
+              *([was] if was and was != path else []), path, cwd=cwd) or ""
     hunks = []
     for line in out.splitlines():
         m = HUNK_HEADER.match(line)
@@ -283,6 +284,25 @@ def changes(old, new, path, cwd=None):
             hunks.append((int(a), 1 if b is None else int(b), int(c),
                           1 if d is None else int(d)))
     return hunks
+
+
+def renamed(old, new, cwd=None):
+    """{path in `old`: its path in `new`} for each file renamed between the two."""
+    out = git(*DIFF, "diff", "--no-ext-diff", "-M", "--name-status", "-z", "--diff-filter=R",
+              old, new, cwd=cwd, check=False) or ""
+    f = out.split("\0")
+    return {f[i + 1]: f[i + 2] for i in range(0, len(f) - 2, 3) if f[i].startswith("R")}
+
+
+def follow(head, files, old, new, cwd, moves):
+    """The file `head`'s thread is on in the new piece: its own, or the name an agreed fix
+    renamed it to, so its notes go with the code. `moves` caches `renamed` across a run."""
+    path = head["file"]
+    if path in files or not old or old == new:
+        return path
+    if "map" not in moves:
+        moves["map"] = renamed(old, new, cwd)
+    return moves["map"].get(path, path)
 
 
 def remap(hunks, start, end):
@@ -325,8 +345,9 @@ def span(n):
 
 
 def move_notes(sid, before, old, new, files, cwd=None):
-    """Move each thread whose code changed between `old` and `new` onto where that code
-    went; return one line per thread moved or left behind, for the agent to pass on.
+    """Move each thread whose code changed between `old` and `new`, or whose file was
+    renamed, onto where that code went; return one line per thread moved or left behind,
+    for the agent to pass on.
 
     The viewer has no way to move a note, or to create one as the user's, so a moved
     thread is re-created — its first note under the author label `you (moved from …)`,
@@ -337,41 +358,58 @@ def move_notes(sid, before, old, new, files, cwd=None):
     uncommitted change it is HEAD, neither of which an agreed fix touches.
     """
     report = []
-    hunk_cache = {}
+    hunk_cache, moves = {}, {}
     for number, tid, _, _ in threads(before):
         thread = [n for n in before if n["id"] == tid or top_of(n, before) == tid]
         head = thread[0]
         if head["side"] != "new" or head["line"] is None:
             continue
-        if head["file"] not in files:
+        path = follow(head, files, old, new, cwd, moves)
+        if path not in files:
             report.append(f"#{number} {head['file']}:{span(head)} left in place: the file is "
                           "no longer part of this change")
             continue
-        if head["file"] not in hunk_cache:
-            hunk_cache[head["file"]] = changes(old, new, head["file"], cwd)
-        line, how = remap(hunk_cache[head["file"]], head["line"], head["end"] or head["line"])
-        if how == "same":
+        if path not in hunk_cache:
+            hunk_cache[path] = changes(old, new, path, cwd, was=head["file"])
+        line, how = remap(hunk_cache[path], head["line"], head["end"] or head["line"])
+        if how == "same" and path == head["file"]:
             continue
         where = f"{head['file']}:{span(head)}"
-        if not recreate(sid, thread, line, moved_label(head, how)):
+        if not recreate(sid, on_file(thread, path), line, moved_label(head, how, path)):
             report.append(f"#{number} {where} could not be moved; it is still on its old line")
             continue
         still = {n["id"] for n in hunk.notes(sid) or []}
         for n in reversed(thread):
             if n["id"] in still:
                 hunk.drop_note(sid, n["id"])
-        report.append(f"#{number} {where} {how}: moved to R{line}")
+        report.append(f"#{number} {where} {said(how)}: moved to {to_where(head, path, line)}")
     return report
 
 
-def moved_label(head, how):
+def on_file(thread, path):
+    """`thread` with its first note on `path`, which `recreate` puts it on."""
+    return thread if path == thread[0]["file"] else [{**thread[0], "file": path}, *thread[1:]]
+
+
+def to_where(head, path, line):
+    return f"R{line}" if path == head["file"] else f"{path}:R{line}"
+
+
+def said(how):
+    """`remap`'s word for a thread that moved; one on code left as it was moved with its file."""
+    return "file renamed" if how == "same" else how
+
+
+def moved_label(head, how, path=None):
     """The author label of a re-created thread's first note: whose it was — the author's,
-    or the agent's own `point` — and, where its code changed, from where it moved."""
+    or the agent's own `point` — and, where its code changed or its file was renamed (to
+    `path`), from where it moved."""
     who = YOU if is_author(head) else "agent"
-    if how == "same":
+    moved_file = path not in (None, head["file"])
+    if how == "same" and not moved_file:
         return who
-    return f"{who} (moved from {span(head)}" + (", code deleted)" if how == "deleted"
-                                                else ")")
+    where = f"{head['file']}:{span(head)}" if moved_file else span(head)
+    return f"{who} (moved from {where}" + (", code deleted)" if how == "deleted" else ")")
 
 
 def recreate(sid, thread, line, label):
@@ -412,7 +450,7 @@ def restore_notes(sid, kept, old, new, files, cwd=None):
     in the change, or a line the new window refuses — is printed whole instead, since the
     copy on disk goes once this returns.
     """
-    report, lost, hunk_cache = [], [], {}
+    report, lost, hunk_cache, moves = [], [], {}, {}
     restored = 0
     gone = bool(old) and not known(old, cwd)
     old = None if gone else old
@@ -421,20 +459,21 @@ def restore_notes(sid, kept, old, new, files, cwd=None):
         head = thread[0]
         where = f"{head['file']}:{span(head)}"
         line, how = head["line"], "same"
-        if head["file"] not in files or line is None:
+        path = follow(head, files, old, new, cwd, moves) if head["side"] == "new" else head["file"]
+        if path not in files or line is None:
             lost.append((number, where, "the file is no longer part of this change", thread))
             continue
         if head["side"] == "new" and old and old != new:
-            if head["file"] not in hunk_cache:
-                hunk_cache[head["file"]] = changes(old, new, head["file"], cwd)
-            line, how = remap(hunk_cache[head["file"]], line, head["end"] or line)
-        if not show_unread(sid, head["file"], cwd) \
-                or not recreate(sid, thread, line, moved_label(head, how)):
+            if path not in hunk_cache:
+                hunk_cache[path] = changes(old, new, path, cwd, was=head["file"])
+            line, how = remap(hunk_cache[path], line, head["end"] or line)
+        if not show_unread(sid, path, cwd) \
+                or not recreate(sid, on_file(thread, path), line, moved_label(head, how, path)):
             lost.append((number, where, "the window refused it", thread))
             continue
         restored += 1
-        if how != "same":
-            report.append(f"#{number} {where} {how}: moved to R{line}")
+        if how != "same" or path != head["file"]:
+            report.append(f"#{number} {where} {said(how)}: moved to {to_where(head, path, line)}")
     report.insert(0, f"restored {restored} diff note(s) from the closed window" + (
         "" if old else " (what it showed is gone from git: each kept its line)" if gone
         else " (the piece it showed is unknown: each kept its line)"))

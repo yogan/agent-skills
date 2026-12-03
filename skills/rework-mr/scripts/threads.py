@@ -2994,8 +2994,10 @@ def drop_fix(state, iid, t, why, plan, outcome, new=(), aside=False):
                                           "--", ":/") is None:
             die(f"the fix is kept ({kept}), but the working tree could not be put back to "
                 "HEAD: `git status` says what is left")
+        # A new file already staged went with the restore; only the untracked ones are left.
         for p in new:
-            os.remove(os.path.join(root, p))
+            if os.path.lexists(os.path.join(root, p)):
+                os.remove(os.path.join(root, p))
         _WORKING.clear()
         # `--keep`: whatever else is in the working tree stays, or the reset refuses.
         if committed and _git("reset", "--quiet", "--keep", start) is None:
@@ -3039,6 +3041,13 @@ def restore_aside(state, iid, t):
         t.pop("aside", None)
         return False
     _git("reset", "-q")
+    # The reset leaves the files the fix adds, a renamed file's new name among them,
+    # untracked: the fix would read as the old file deleted, and its checks and the next
+    # verify would leave the new one out. Marked as to be added, they are the fix's again.
+    added = [p for p in (_git("diff", "--name-only", "--no-renames", "--diff-filter=A",
+                              f"{ref}/before", f"{ref}/after") or "").splitlines() if p]
+    if added:
+        _git("add", "-N", "--", *added)
     _WORKING.clear()
     by_subject = {}
     for line in (_git("log", "--format=%h %s", "-200", "HEAD") or "").splitlines():
@@ -3864,8 +3873,10 @@ def handoff_brief(tid, fix, token, skip_hooks):
             f"press does not make itself, so it hands you the commit{'' if one else 's'}. The checks left the whole fix "
             "staged: start from an empty index (`git reset -q`), then, in this order, `git add` "
             "the files that belong to each commit and make it: " + "; ".join(steps or [
-                "one `git commit --fixup=<sha>` per commit the fix belongs to"]) + "."
-            + hooks + f" Then finish the press: run `threads.py push {tid} --committed --token "
+                "one `git commit --fixup=<sha>` per commit the fix belongs to"]) + ". A file "
+            "the fix renames or deletes is added by its old name too (`git add -A -- <old> "
+            "<new>`), or the commits leave it behind and the push refuses them as not the "
+            "files checked." + hooks + f" Then finish the press: run `threads.py push {tid} --committed --token "
             f"{token}` yourself, in this turn. The token is the press's, good for this one push.")
 
 

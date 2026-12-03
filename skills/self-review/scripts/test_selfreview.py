@@ -547,12 +547,13 @@ class FakeWindow:
         self.notes = [n for n in self.notes if n["id"] != nid]
         return True
 
-    def run(self, before, hunks, files=("f.txt",)):
+    def run(self, before, hunks, files=("f.txt",), renamed=None):
         with patch.object(S.hunk, "add_note", self.add_note), \
                 patch.object(S.hunk, "reply", self.reply), \
                 patch.object(S.hunk, "drop_note", self.drop_note), \
                 patch.object(S.hunk, "notes", lambda sid: list(self.notes)), \
-                patch.object(S, "changes", lambda old, new, path, cwd=None: hunks):
+                patch.object(S, "renamed", lambda old, new, cwd=None: renamed or {}), \
+                patch.object(S, "changes", lambda old, new, path, cwd=None, was=None: hunks):
             return S.move_notes("s1", before, "old", "new", set(files))
 
 
@@ -616,6 +617,15 @@ class TestMoveNotes(unittest.TestCase):
         report = w.run(self.THREAD, [(356, 28, 356, 17)], files=())
         self.assertEqual(w.notes, list(self.THREAD))
         self.assertIn("no longer part of this change", report[0])
+
+    def test_a_file_the_fix_renamed_takes_its_thread_along(self):
+        w = FakeWindow(self.THREAD)
+        report = w.run(self.THREAD, [(400, 1, 400, 1)], files=("src/f.txt",),
+                       renamed={"f.txt": "src/f.txt"})
+        self.assertEqual(report, ["#1 f.txt:R356–383 file renamed: moved to src/f.txt:R383"])
+        self.assertEqual([(n["author"], n["file"], n["line"]) for n in w.notes],
+                         [("you (moved from f.txt:R356–383)", "src/f.txt", 383),
+                          ("agent", "src/f.txt", 383), ("you", "src/f.txt", 383)])
 
     def test_a_note_on_a_removed_line_does_not_move(self):
         removed = parsed(note("user:1", "user", "why removed?", side="old"))
@@ -728,6 +738,17 @@ class TestClosedWindow(ClosedWindowRig):
         self.assertFalse(refused, said)
         self.assertEqual(moved, [])
         self.assertIn("keep their line numbers", said)
+
+    def test_a_fix_that_renamed_the_file_takes_the_notes_to_its_new_name(self):
+        write(self.path("f.txt"), "a\nB\nc\nd\ne\n")
+        self.remember("work", S.snapshot(self.clone))
+        self.kept = parsed(note("user:1", "user", "and e?", line=5))
+        sh("git", "mv", "f.txt", "h.txt", cwd=self.clone)
+        write(self.path("h.txt"), "z\na\nB\nc\nd\ne\n")
+        said, _ = self.run_cmd(S.show, "work")
+        self.assertEqual([(n["file"], n["line"], n["author"]) for n in self.window.notes],
+                         [("h.txt", 6, "you (moved from f.txt:R5)")])
+        self.assertIn("#1 f.txt:R5 shifted: moved to h.txt:R6", said)
 
     def test_a_piece_file_left_behind_goes_with_the_extensions_files(self):
         folder = os.path.dirname(S.piece_file(S.root(self.clone)))

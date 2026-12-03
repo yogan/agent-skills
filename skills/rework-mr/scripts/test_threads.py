@@ -4649,6 +4649,16 @@ class TestDropFix(unittest.TestCase):
         self.assertIn(f"dropped fix kept: `git diff {ref}/before {ref}/after`", T.render_plans(self.state))
         self.assertTrue(T.state_json(self.state)["topics"][0]["dropped"])
 
+    def test_a_new_file_the_checks_staged_is_dropped_with_the_rest(self):
+        """The checks stage the fix's new files, so putting the tree back removes them."""
+        self.r.write("added.txt", "new\n")
+        self.git("add", "--", "added.txt")
+        T.drop_fix(self.state, 1, self.t1, "not wanted", "say so", "reply", new=["added.txt"])
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(T.step_of(self.state, self.t1), "reply")
+        ref = "refs/rework-mr/mr1/t1/dropped1"
+        self.assertIn("added.txt", self.git("diff", "--stat", f"{ref}/before", f"{ref}/after"))
+
     def test_a_fix_a_stopped_push_committed_is_kept_and_taken_out_of_the_branch(self):
         """The push committed the fix and stopped (a failing hook): dropped, it was said to
         be gone while it stayed in the branch, and the next topic's push carried it up."""
@@ -4705,6 +4715,20 @@ class TestDropFix(unittest.TestCase):
         self.assertTrue(self.t1["fix"]["restored"])
         self.assertNotIn("made_on", self.t1["fix"])
         self.assertIn("The fix you put aside", T.render_fix(self.state, "t1"))
+
+    def test_a_fix_that_renames_a_file_comes_back_renamed(self):
+        """Back in the working tree, the renamed file is part of the fix, not left untracked
+        beside the old one's deletion."""
+        self.git("mv", "a.txt", "moved.txt")
+        with open("moved.txt", "a") as fh:
+            fh.write("edit\n")
+        self.git("add", "-u")
+        self.t1.update(fix={"did": "d"}, checked={"ok": True})
+        T.drop_fix(self.state, 1, self.t1, "not now", None, None, aside=True)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertTrue(T.restore_aside(self.state, 1, self.t1))
+        self.assertEqual(T.checks.untracked(self.r.root), [])
+        self.assertEqual([p for p, *_ in T.hunk.diff_stat(T.working_diff())], ["a.txt", "moved.txt"])
 
     def test_a_fix_put_aside_comes_back_when_its_card_comes_up(self):
         self.t1.update(fix={"did": "d"}, checked={"ok": True})

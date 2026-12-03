@@ -3347,7 +3347,8 @@ def _gl_compare(ctx, frm, to):
     add = dele = 0
     paths = []
     for d in diffs:
-        paths.append(d.get("new_path") or d.get("old_path"))
+        # A renamed file by both its names: a topic on it is touched under either.
+        paths += [p for p in dict.fromkeys((d.get("old_path"), d.get("new_path"))) if p]
         for ln in (d.get("diff") or "").splitlines():
             if ln.startswith("+") and not ln.startswith("+++"):
                 add += 1
@@ -4482,10 +4483,13 @@ def walk_fixes(state, ctx, iid, vs=None):
                     # target branch's changes are left out, in a file both changed too.
                     # Where that merge conflicts, the files the MR itself changes, the
                     # target branch's own left out; a file both changed then shows both.
+                    # A renamed file by both its names: by its new one alone git shows it
+                    # added whole.
                     fix["base"] = cur.get("base_commit_sha")
                     own = compare(cur.get("base_commit_sha"), cur.get("head_commit_sha"))
                     if own is not None:
-                        fix["paths"] = sorted({d.get("new_path") or d.get("old_path") for d in own})
+                        fix["paths"] = sorted({q for d in own
+                                               for q in (d.get("old_path"), d.get("new_path")) if q})
                 t.setdefault("fixes", []).append(fix)
             w["sha"] = after
         return True

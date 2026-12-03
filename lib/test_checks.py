@@ -231,6 +231,22 @@ class TestRun(Case):
         self.assertEqual(names(["back/README.md"]), ["front", "back"])   # no part covers it
         self.assertEqual(names(["package.json"]), ["front", "back"])
 
+    def test_a_file_moved_between_parts_runs_both_parts_checks(self):
+        """The part it left may still use the old path, so its checks run too."""
+        os.makedirs(os.path.join(self.r.root, "front"))
+        os.makedirs(os.path.join(self.r.root, "back"))
+        self.r.write("front/util.ts", "export const one = 1\n")
+        sh(self.r.root, "git", "add", "-A")
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-m", "feat: util")
+        parts = [{"name": "front", "paths": ["front/**"], "run": "true"},
+                 {"name": "back", "paths": ["back/**"], "run": 'printf "%s," $REWORK_FIX_FILES'}]
+        rec = self.r.record(tests=parts)
+        sh(self.r.root, "git", "mv", "front/util.ts", "back/util.ts")
+        self.assertEqual(checks.run(self.r.root, rec)["ran"], ["front checks", "back checks"])
+        parts[1]["run"] += "; exit 1"
+        stamp = checks.run(self.r.root, self.r.record(tests=parts))
+        self.assertEqual(stamp["output"], "back/util.ts,front/util.ts,")
+
     def test_failing_tests_keep_their_output(self):
         rec = self.r.record(tests="echo boom; exit 1")
         self.r.write("a.txt", "one fixed\n")
@@ -554,6 +570,20 @@ class TestFixupTargets(Case):
         # Beside old code it changes none of it: no new commit wanted.
         self.r.write("a.txt", "one\nmore\n")
         self.assertIsNone(self.gaps([self.call]))
+
+    def test_a_renamed_file_counts_only_the_lines_it_edits(self):
+        body = "".join(f"line {n}\n" for n in range(1, 21))
+        self.commit("old.txt", body, "feat: add old")
+        sh(self.r.root, "git", "mv", "old.txt", "new.txt")
+        self.r.write("new.txt", body.replace("line 20\n", "line twenty\n"))
+        # Only line 20 changes: from the commit that added the file, under its old name.
+        gap = self.gaps([self.define])
+        self.assertIn('("feat: add old") for old.txt:20.', gap)
+
+    def test_new_commits_alone_take_any_change(self):
+        self.rename()
+        self.r.write("a.txt", "uno\n")
+        self.assertIsNone(self.gaps([], new=["refactor: rename it"]))
 
     def test_a_squash_that_conflicts_says_which_commit_and_files_in_a_sentence(self):
         self.rename()
