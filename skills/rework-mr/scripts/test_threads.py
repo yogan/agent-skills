@@ -3905,6 +3905,32 @@ class TestPushFix(unittest.TestCase):
             T.run_checks("/repo", "t2", [], 1)
         self.checks.run.assert_not_called()
 
+    def refused_with_notes(self, n, refuse):
+        """What a refusal held by t1's unpushed fix says while `n` notes of the user's wait
+        on t1 in the Hunk window."""
+        mock.patch.object(T, "local_state", return_value=("/state", self.state)).start()
+        mock.patch.object(T, "_git", return_value="/repo\n").start()
+        mock.patch.object(T, "notes_may_wait", return_value=True).start()
+        mock.patch.object(T, "unread_notes", return_value={}).start()
+        mock.patch.object(T, "notes_by_topic", return_value={"t1": n} if n else {}).start()
+        with self.assertRaises(SystemExit), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            refuse()
+        return err.getvalue()
+
+    def test_a_refusal_held_by_unread_notes_names_them_instead_of_the_push(self):
+        """Pushing first is refused while notes wait on the fix: the way on is to read them."""
+        for refuse in (lambda: T.run_checks("/repo", "t2", [], 1),
+                       lambda: T.refuse_leaving_fix(self.state, "t2")):
+            one = self.refused_with_notes(1, refuse)
+            self.assertIn(f"{T.tref('t1')} has an unread Hunk note: read it, then push the fix", one)
+            self.assertNotIn("push it", one)
+            three = self.refused_with_notes(3, refuse)
+            self.assertIn(f"{T.tref('t1')} has 3 unread Hunk notes: read them, then push the fix",
+                          three)
+            self.assertIn("push it", self.refused_with_notes(0, refuse))
+        self.checks.run.assert_not_called()
+
     def test_unreadable_viewer_notes_stop_the_push(self):
         """`notes` is None when it cannot read them: a note left there may be the reason not
         to push."""

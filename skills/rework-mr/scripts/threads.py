@@ -3800,6 +3800,24 @@ class Handoff(Exception):
     """A push the script cannot finish: what the agent is asked to do instead."""
 
 
+def held_by_notes(root, state, held):
+    """Where the fixes `held` (topic ids) wait unpushed and the user's notes in the Hunk
+    window wait on them, what to say instead of "push it": the push is refused until the
+    notes are read (`push_fix`). None where no note waits on them, or none can be asked.
+    Mirrors review-ui's `isHeld`."""
+    if not root or not notes_may_wait(root, state):
+        return None
+    by = notes_by_topic(unread_notes(root, state))
+    said = []
+    for tid in held:
+        n = hunk.notes_on(by, tid, current_topic(state)) or 0
+        if n:
+            said.append(f"{tref(tid)} has an unread Hunk note: read it, then push the fix"
+                        if n == 1 else
+                        f"{tref(tid)} has {n} unread Hunk notes: read them, then push the fix")
+    return "; ".join(said) or None
+
+
 def refuse_leaving_fix(state, to=None):
     """Die when a fix is made and not pushed on a topic other than `to`: its files are in
     the working tree, and the next topic's fix would be made, checked and pushed on top of
@@ -3807,6 +3825,9 @@ def refuse_leaving_fix(state, to=None):
     held = [x["id"] for x in state.get("topics") or []
             if x["id"] != to and x.get("fix") and step_of(state, x) == "fixed"]
     if held:
+        root = (_git("rev-parse", "--show-toplevel") or "").strip()
+        if notes := held_by_notes(root, state, held):
+            die(f"{notes}, before leaving it.")
         die(f"the fix for {', '.join(map(tref, held))} is made and not pushed: push it, or "
             "take it out of the working tree, before leaving it.")
 
@@ -3823,6 +3844,8 @@ def run_checks(root, tid, new, iid):
     if others:
         # Its files are in the checkout too, and would be checked, committed and pushed as
         # this topic's.
+        if notes := held_by_notes(root, state, others):
+            die(f"{notes}, before checking {tref(tid)}'s.")
         die(f"the fix for {', '.join(map(tref, others))} is in the working tree and not "
             f"pushed: push it first, or take it out, before checking {tref(tid)}'s.")
     try:

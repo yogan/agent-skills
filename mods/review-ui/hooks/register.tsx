@@ -1004,11 +1004,16 @@ const showTopic = async ($: EngineInterface, s: ReviewSession, tid: string) => {
 
 // rework-mr: a fix made and not pushed holds its topic. Its files are in the working tree, so
 // no other topic opens until it is pushed, or undone on the person's word. True where the
-// move was refused, with the notice saying why.
+// move was refused, with the notice saying why: where the person's notes wait on it, the push
+// is refused until they are read, so the notice names them. Mirrors threads.py's `held_by_notes`.
 const isHeld = async ($: EngineInterface, r: ReviewState | null, tid?: string) => {
   const held = r?.skill === 'rework-mr' ? r.topics.find(t => t.step === 'fixed') : undefined
-  if (!held || held.id === tid) return false
-  await update($, notice, () => ({ text: `${held.id}'s fix isn't pushed yet: push it first`, isError: false, isWarning: true, topic: held.id }))
+  if (!r || !held || held.id === tid) return false
+  const n = notesOn(r, held.id) ?? 0
+  const text = n === 1 ? `${held.id} has an unread Hunk note: read it, then push the fix`
+    : n > 1 ? `${held.id} has ${n} unread Hunk notes: read them, then push the fix`
+    : `${held.id}'s fix isn't pushed yet: push it first`
+  await update($, notice, () => ({ text, isError: false, isWarning: true, topic: held.id }))
   return true
 }
 

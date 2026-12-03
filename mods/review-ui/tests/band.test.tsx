@@ -4509,6 +4509,26 @@ test('rework-mr: a fix not pushed holds its topic: another one is refused with a
   await band.unmount()
 })
 
+for (const [n, said] of [
+  [1, 't1 has an unread Hunk note: read it, then push the fix'],
+  [3, 't1 has 3 unread Hunk notes: read them, then push the fix'],
+] as const) {
+  test(`rework-mr: a fix held by ${n} unread Hunk note(s) says so when another topic is refused`, async ($, on) => {
+    const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' }), reworkTopic('t2', 'plan')],
+      { in_round: true, hunk: { open: true, notes: n, by_topic: { t1: n } } })])
+    await openRework($, w, reworkView('t1'))
+    const pane = await $.ui.mount({ ...PANEL, surface: 'terminal' })
+    await pane.press({ key: 'row-t2' })
+    await pane.unmount()
+    expect(w.ran.map(r => r.argv.slice(2).join(' '))).not.toContain('quote t2 --focus --iid 42')
+    const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const texts = JSON.stringify(await band.findAll({ type: 'Text' }))
+    expect(texts).toContain(said)
+    expect(texts).not.toContain('push it first')
+    await band.unmount()
+  })
+}
+
 test('rework-mr: a push the script cannot finish goes to the model in its words', async ($, on) => {
   const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'passed' })])],
     { push: { exitCode: 3, stdout: 'Files changed since the checks ran on t1\'s fix: run `threads.py verify t1` and show the fix again.\n' } })
