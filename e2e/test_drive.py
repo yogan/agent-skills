@@ -114,7 +114,7 @@ class TestStep(unittest.TestCase):
     def test_every_scenario_step_is_one_the_driver_runs(self):
         import scenarios
         known = (drive.Prompt, drive.Type, drive.Keys, drive.Click, drive.Expect, drive.Check,
-                 drive.Panel, drive.Say, drive.Handover)
+                 drive.Panel, drive.Say, drive.Handover, drive.Note, drive.Close)
         for sc in scenarios.SCENARIOS:
             for step in sc.steps:
                 self.assertIsInstance(step, known, f"{sc.name}: {step!r}")
@@ -538,6 +538,267 @@ class TestReset(unittest.TestCase):
             drive.reset_rig(drive.Path("/nowhere"), 3)
             drive.reset_rig(drive.Path("/nowhere"))
         self.assertEqual([c.args[0][2:] for c in ran.call_args_list], [["--mr", "3"], []])
+
+
+class FakeHunk:
+    """A Hunk viewer as far as writing a note by keyboard goes: its search, its note editor,
+    its quit key. The lines it shows are a diff's; `notes` the notes it saved."""
+    DIFF = ["  a.txt", " ▌1 1    one", " ▌  2 +  TWO", " ▌3 3    three"]
+
+    def __init__(self):
+        self.state, self.query, self.body, self.notes, self.quit = "diff", "", "", [], False
+
+    def screen(self):
+        rows = list(self.DIFF) + [f"     │ {n}" for n in self.notes]
+        if self.state == "draft":
+            rows += [f"     │ {line}" for line in self.body.split("\n")] + ["╰── Ctrl+S save Esc cancel ╯"]
+        rows.append({"search": f" / {self.query}", "found": f" [1/1] a.txt:3 — {self.query}",
+                     "missed": f' No match for "{self.query}"'}.get(self.state, ""))
+        return "\n".join(rows)
+
+    def key(self, args):
+        if args[0] == "-l":
+            if self.state == "search":
+                self.query += args[1]
+            elif self.state == "draft":
+                self.body += args[1]
+            return
+        for k in args:
+            if self.state == "search" and k == "C-u":
+                self.query = ""
+            elif self.state == "search" and k == "Enter":
+                self.state = "found" if any(self.query in r for r in self.DIFF) else "missed"
+            elif self.state == "draft" and k == "Enter":
+                self.body += "\n"
+            elif self.state == "draft" and k == "C-s":
+                self.notes += self.body.split("\n")
+                self.state, self.body = "diff", ""
+            elif self.state != "draft" and k == "/":
+                self.state = "search"
+            elif self.state != "draft" and k == "c":
+                self.state = "draft"
+            elif self.state != "draft" and k == "q":
+                self.quit = True
+
+
+class Session:
+    """claude's tmux session, its window `@5` with claude in pane `%1`, and windows beside it
+    that open at given seconds. Time only passes when the driver sleeps."""
+    CLAUDE = "⏺ claude's screen"
+
+    def __init__(self, test, windows=()):
+        """`windows`: (opens at this second, window id, pane, owner mark, FakeHunk or None)."""
+        self.now, self.windows, self.sent = 0.0, list(windows), []
+        for name, fake in (("time", lambda: self.now), ("sleep", self.sleep)):
+            test.addCleanup(setattr, drive.time, name, getattr(drive.time, name))
+            setattr(drive.time, name, fake)
+        test.addCleanup(setattr, drive, "tmux", drive.tmux)
+        drive.tmux = self.tmux
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def open(self):
+        return [w for w in self.windows if w[0] <= self.now and not (w[4] and w[4].quit)]
+
+    def tmux(self, *args, check=True):
+        target = args[args.index("-t") + 1] if "-t" in args else None
+        if args[0] == "display-message":
+            return "$1\t@5\n"
+        if args[0] == "list-windows":
+            return "\n".join(["@5\t%1\t0\t"] + [f"{w}\t{p}\t0\t{o}" for _, w, p, o, _ in self.open()])
+        hunk = next((w[4] for w in self.open() if w[2] == target), None)
+        if args[0] == "capture-pane":
+            if target == "%1":
+                return self.CLAUDE
+            if hunk is None:
+                raise RuntimeError(f"tmux capture-pane: can't find pane: {target}")
+            return hunk.screen()
+        if args[0] == "send-keys":
+            self.sent.append((target, args[3:]))
+            if hunk:
+                hunk.key(list(args[3:]))
+        return ""
+
+
+class TestHunkWindow(unittest.TestCase):
+    """Steps that act in the Hunk window a skill opened beside claude's."""
+
+    def test_the_hunk_window_is_a_skills_still_running_and_opened_after_claudes(self):
+        listing = "\n".join([
+            "@3\t%3\t0\towner-a",      # a viewer of somebody's from before claude started
+            "@5\t%1\t0\t",             # claude's own
+            "@6\t%6\t0\towner-a",      # the skill's first, closed but kept dead by tmux
+            "@7\t%7\t0\t",             # a window nobody marked
+            "@9\t%9\t0\towner-a",      # the skill's second, newest
+            "@8\t%8\t0\towner-a"])
+        self.assertEqual(drive.hunk_windows(listing.replace("@6\t%6\t0", "@6\t%6\t1"), 5), ["%9", "%8"])
+
+    def test_a_step_waits_for_the_window_the_skill_is_still_opening(self):
+        Session(self, [(3, "@6", "%6", "owner", FakeHunk())])
+        drive.run_step(drive.Pane("%1"), drive.Expect("TWO", window=drive.HUNK), verify=True)
+
+    def test_no_window_fails_the_step_saying_so(self):
+        Session(self)
+        with self.assertRaisesRegex(drive.StepFailed, "no Hunk window is open"):
+            drive.run_step(drive.Pane("%1"), drive.Keys("j", window=drive.HUNK), verify=True)
+
+    def test_keys_and_text_go_to_the_hunk_window_and_claude_gets_none(self):
+        s = Session(self, [(0, "@6", "%6", "owner", FakeHunk())])
+        drive.run_step(drive.Pane("%1"), drive.Keys("/", window=drive.HUNK), verify=True)
+        drive.run_step(drive.Pane("%1"), drive.Type("three", window=drive.HUNK), verify=True)
+        self.assertEqual([t for t, _ in s.sent], ["%6", "%6"])
+        self.assertEqual(s.windows[0][4].query, "three")
+
+    def test_an_expectation_on_hunk_reads_its_screen_not_claudes(self):
+        Session(self, [(0, "@6", "%6", "owner", FakeHunk())])
+        drive.run_step(drive.Pane("%1"), drive.Expect("claude's screen", absent=True,
+                                                      window=drive.HUNK), verify=True)
+        with self.assertRaises(drive.StepFailed):
+            drive.run_step(drive.Pane("%1"), drive.Expect("TWO", absent=True, window=drive.HUNK),
+                           verify=True)
+
+    def test_a_note_is_typed_on_the_line_found_and_saved(self):
+        s = Session(self, [(0, "@6", "%6", "owner", FakeHunk())])
+        hunk = s.windows[0][4]
+        hunk.query = "an earlier search"
+        drive.run_step(drive.Pane("%1"), drive.Note("why so loud?\nand here?", at="TWO"), verify=True)
+        self.assertEqual(hunk.notes, ["why so loud?", "and here?"])
+        keys = [a for _, a in s.sent]
+        self.assertEqual(keys[:4], [("/",), ("C-u",), ("-l", "TWO"), ("Enter",)])
+        self.assertEqual(keys[-1], ("C-s",))
+
+    def test_a_note_where_hunk_finds_no_such_line_fails_before_anything_is_typed(self):
+        s = Session(self, [(0, "@6", "%6", "owner", FakeHunk())])
+        with self.assertRaisesRegex(drive.StepFailed, "no line showing 'nowhere'"):
+            drive.run_step(drive.Pane("%1"), drive.Note("x", at="nowhere"), verify=True)
+        self.assertNotIn(("c",), [a for _, a in s.sent])
+
+    def test_close_quits_hunk_and_the_next_step_finds_the_window_opened_after_it(self):
+        first, second = FakeHunk(), FakeHunk()
+        s = Session(self, [(0, "@6", "%6", "owner", first), (0, "@8", "%8", "owner", second)])
+        s.windows[1] = (10 ** 6, *s.windows[1][1:])         # not open yet
+        pane = drive.Pane("%1")
+        drive.run_step(pane, drive.Close(), verify=True)
+        self.assertTrue(first.quit)
+        self.assertEqual(s.sent, [("%6", ("q",))])
+        s.windows[1] = (s.now + 2, *s.windows[1][1:])       # the skill opens the next one
+        drive.run_step(pane, drive.Keys("j", window=drive.HUNK), verify=True)
+        self.assertEqual(s.sent[-1], ("%8", ("j",)))
+
+    def test_a_window_that_does_not_close_on_q_fails_the_step(self):
+        hunk = FakeHunk()
+        hunk.key = lambda args: None
+        Session(self, [(0, "@6", "%6", "owner", hunk)])
+        with self.assertRaisesRegex(drive.StepFailed, "did not close"):
+            drive.run_step(drive.Pane("%1"), drive.Close(), verify=True)
+
+    def test_a_step_in_hunk_is_one_that_keeps_looking_or_is_refused(self):
+        self.assertEqual(drive.Expect("x", window=drive.HUNK).region, "screen")
+        self.assertTrue(drive.waits(drive.Expect("x", window=drive.HUNK)))
+        for bad in (lambda: drive.Expect("x", region="panel", window=drive.HUNK),
+                    lambda: drive.Keys("Enter", turn=True, window=drive.HUNK),
+                    lambda: drive.Type("x", window="vim"),
+                    lambda: drive.Note("x", window="")):
+            with self.assertRaises(ValueError):
+                bad()
+
+
+class TestHunkCapture(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.out = drive.Path(tempfile.mkdtemp(prefix="test-drive-capture-"))
+        self.addCleanup(__import__("shutil").rmtree, self.out)
+
+    def test_a_step_in_hunk_saves_that_window_beside_claudes(self):
+        Session(self, [(0, "@6", "%6", "owner", FakeHunk())])
+        drive.save(drive.Pane("%1"), self.out, 3, drive.Note("why?", at="TWO"))
+        drive.save(drive.Pane("%1"), self.out, 4, drive.Prompt("go on"))
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), [
+            "03-note-why-at-two.ansi", "03-note-why-at-two.hunk.ansi",
+            "03-note-why-at-two.hunk.txt", "03-note-why-at-two.txt",
+            "04-prompt-go-on.ansi", "04-prompt-go-on.txt"])
+        self.assertEqual((self.out / "03-note-why-at-two.txt").read_text(), Session.CLAUDE)
+        self.assertIn("TWO", (self.out / "03-note-why-at-two.hunk.txt").read_text())
+
+    def test_a_close_saves_claudes_alone(self):
+        Session(self)
+        drive.save(drive.Pane("%1"), self.out, 5, drive.Close())
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         ["05-close-hunk.ansi", "05-close-hunk.txt"])
+
+
+class TestHunkNotesFolder(unittest.TestCase):
+    """A verify run's Hunk notes stay in the run: the skills and the viewers both look there."""
+
+    def test_the_folder_is_the_runs_own_and_absolute_even_for_a_relative_out(self):
+        got = drive.notes_of(drive.Path("runs/x"))
+        self.assertTrue(os.path.isabs(got))
+        self.assertEqual(got, os.path.abspath("runs/x/hunk-keep-notes"))
+
+    def test_claude_the_steps_and_every_window_of_the_session_get_it(self):
+        env = drive.rig_env(state="/run/state", notes="/run/hunk-keep-notes")
+        self.assertEqual(env["HUNK_KEEP_NOTES_DIR"], "/run/hunk-keep-notes")
+        sc = drive.Scenario("x", "x", cwd=None, steps=[])
+        self.assertIn("HUNK_KEEP_NOTES_DIR=/run/hunk-keep-notes ",
+                      drive.claude_command(sc, "haiku", verify=True, notes=env["HUNK_KEEP_NOTES_DIR"]))
+        self.assertEqual(drive.viewer_env(env), ["-e", "HUNK_KEEP_NOTES_DIR=/run/hunk-keep-notes"])
+
+    def test_a_showcase_keeps_the_persons_own(self):
+        sc = drive.Scenario("x", "x", cwd=None, steps=[])
+        self.assertNotIn("HUNK_KEEP_NOTES_DIR", drive.claude_command(sc, None, verify=False))
+        self.assertEqual(drive.viewer_env(drive.rig_env()), [])
+
+
+class TestLabel(unittest.TestCase):
+    def test_a_line_break_in_a_label_is_shown_not_escaped(self):
+        self.assertEqual(drive.Note("why?\nsecond", at="a\nb").label(), "note 'why?⏎second' at 'a⏎b'")
+        self.assertEqual(drive.Prompt("one\ntwo").label(), "prompt 'one⏎two'")
+
+
+class TestHunkPreflight(unittest.TestCase):
+    SC = drive.Scenario("notes", "x", cwd=None, steps=[drive.Prompt("/self-review"), drive.Note("why?")])
+
+    def config(self, paths):
+        import tempfile
+        d = tempfile.mkdtemp(prefix="test-drive-hunk-")
+        self.addCleanup(__import__("shutil").rmtree, d)
+        path = os.path.join(d, "config.toml")
+        with open(path, "w") as fh:
+            fh.write("[extensions]\npaths = [" + ", ".join(f'"{p}"' for p in paths) + "]\n")
+        return path
+
+    def check(self, which="/bin/hunk", rc=0, paths=(), **kw):
+        run = mock.Mock(return_value=mock.Mock(returncode=rc, stdout="", stderr="dyld: library not loaded\n"))
+        return drive.hunk_unusable(kw.get("sc", self.SC), which=lambda _: which, run=run,
+                                   config=self.config(paths))
+
+    def test_a_scenario_that_never_acts_in_hunk_asks_nothing(self):
+        sc = drive.Scenario("x", "x", cwd=None, steps=[drive.Prompt("hi")])
+        self.assertIsNone(drive.hunk_unusable(sc, which=mock.Mock(side_effect=AssertionError)))
+
+    def test_ready_where_hunk_runs_and_loads_keep_notes(self):
+        keep = os.path.join(drive.E2E.parent, "hunk-extensions", "keep-notes")
+        self.assertIsNone(self.check(paths=[keep]))
+
+    def test_each_missing_piece_is_one_sentence_naming_it(self):
+        keep = os.path.join(drive.E2E.parent, "hunk-extensions", "keep-notes")
+        for why, kw in (("`hunk` is not on PATH", {"which": None, "paths": [keep]}),
+                        ("`hunk --version` fails: dyld: library not loaded", {"rc": 1, "paths": [keep]}),
+                        ("does not load the keep-notes extension", {"paths": []}),
+                        ("does not load the keep-notes extension", {"paths": ["/nowhere/keep-notes"]})):
+            got = self.check(**kw)
+            self.assertTrue(got.startswith("notes acts in a Hunk window, and "), got)
+            self.assertIn(why, got)
+            self.assertEqual(got.count(". "), 0, got)
+
+    def test_a_verify_run_fails_on_it_before_anything_starts(self):
+        with mock.patch.object(drive, "hunk_unusable", return_value="no hunk."), \
+                mock.patch.object(drive, "start_mock") as started, \
+                mock.patch("builtins.print") as said:
+            self.assertFalse(drive.verify(self.SC, "mock", drive.Path("/nowhere"), False, True))
+        started.assert_not_called()
+        self.assertIn("FAIL no hunk.", said.call_args.args[0])
 
 
 if __name__ == "__main__":

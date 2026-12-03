@@ -5,6 +5,9 @@
 
 A run folder gives one PNG per step capture, next to it (or in `--out`). `--region panel`
 crops to the sidebar, `main` to the chat beside it, as drive.py's `region_of` splits them.
+A step that acted in the Hunk window has a second capture of that window (`NN-….hunk.ansi`,
+drawn as `NN-….hunk.png`); it is always drawn whole, and left out of a cropped run, since
+the sidebar and the chat are claude's.
 
 Built to look like the owner's terminal, so a capture can be judged without running the
 session again: Ghostty's defaults (its palette, background and foreground, dim text at half
@@ -238,21 +241,28 @@ def shoot(src, out, region, fonts):
     return out
 
 
+def is_hunk(src):
+    """Whether `src` is a capture of the Hunk window (drive.py's `HUNK_CAPTURE`)."""
+    return src.endswith(".hunk.ansi")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("src", help="an .ansi capture, or a run folder of them")
     ap.add_argument("--region", choices=("screen", "panel", "main"), default="screen")
     ap.add_argument("--out", help="folder for the images (default: next to each capture)")
     a = ap.parse_args(argv)
-    srcs = sorted(os.path.join(a.src, f) for f in os.listdir(a.src) if f.endswith(".ansi")) \
+    srcs = sorted(os.path.join(a.src, f) for f in os.listdir(a.src)
+                  if f.endswith(".ansi") and not (a.region != "screen" and is_hunk(f))) \
         if os.path.isdir(a.src) else [a.src]
     fonts = fetch_fonts()
     for src in srcs:
-        base = os.path.splitext(os.path.basename(src))[0] + ("" if a.region == "screen" else f"-{a.region}")
+        region = "screen" if is_hunk(src) else a.region
+        base = os.path.splitext(os.path.basename(src))[0] + ("" if region == "screen" else f"-{region}")
         out = os.path.join(a.out or os.path.dirname(os.path.abspath(src)), base + ".png")
         if a.out:
             os.makedirs(a.out, exist_ok=True)
-        print(shoot(src, out, a.region, fonts))
+        print(shoot(src, out, region, fonts))
 
 
 if __name__ == "__main__":

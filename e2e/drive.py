@@ -26,6 +26,11 @@ before each step, so the pace is yours; `--pace N` runs it unattended, N seconds
 A scenario that ends in `Handover` leaves claude running with its last line typed: that is
 how the talk-day session is built (`tmux-demo.sh`).
 
+A step acts in claude's window, or with `window=HUNK` in the Hunk window a skill opened beside
+it (`Type`, `Keys`, `Expect`), and `Note` and `Close` write a note there and close it as a
+person does. A scenario with such steps checks first that Hunk is there to run them
+(`hunk_unusable`), and each of them saves that window's screen beside claude's.
+
 Scenarios are in `scenarios.py`; a path to a `.py` file defining `SCENARIOS` runs that instead,
 for a one-off probe that does not belong in the repo.
 
@@ -54,6 +59,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unicodedata
 from pathlib import Path
 
@@ -64,7 +70,7 @@ import transcript
 
 E2E = Path(__file__).resolve().parent
 sys.path.insert(0, str(E2E.parent))
-from lib import tab  # noqa: E402
+from lib import hunk as hunk_lib, tab  # noqa: E402
 RUNS = E2E / ".runs"
 BUSY = "esc to interrupt"
 VERIFY_SIZE = (160, 50)
@@ -118,6 +124,13 @@ class Step:
         return type(self).__name__.lower()
 
 
+def quoted(text, n):
+    """The first `n` characters of `text`, quoted for a step's label, a line break as `⏎`: in
+    the label's repr it would read `\\n`, and the capture named after the label would carry
+    a stray `n` (`why-nsecond`)."""
+    return repr(text[:n].replace("\n", "⏎"))
+
+
 @dataclasses.dataclass
 class Prompt(Step):
     """Type a line and press Enter, then wait for the turn to end."""
@@ -125,16 +138,36 @@ class Prompt(Step):
     timeout: int = 300
 
     def label(self):
-        return f"prompt {self.text[:40]!r}"
+        return f"prompt {quoted(self.text, 40)}"
+
+
+# The window a step acts in besides claude's own: the Hunk window a skill opened beside it
+# (`Pane.beside`). A step with no `window` acts in claude's.
+HUNK = "hunk"
+
+
+def on_window(step):
+    """The window `step` acts in besides claude's, or "" for claude's own."""
+    return getattr(step, "window", "")
+
+
+def checked_window(step):
+    if step.window not in ("", HUNK):
+        raise ValueError(f"{step.label()}: no window {step.window!r}; the driver knows {HUNK!r}")
 
 
 @dataclasses.dataclass
 class Type(Step):
-    """Type a line and leave it in the prompt, unsent."""
+    """Type a line and leave it in the prompt, unsent; with `window=HUNK`, type it into the
+    Hunk window, into whatever has its keys there (a note being written, a search)."""
     text: str
+    window: str = ""
+
+    def __post_init__(self):
+        checked_window(self)
 
     def label(self):
-        return f"type {self.text[:40]!r}"
+        return f"type {quoted(self.text, 40)}" + (f" in {self.window}" if self.window else "")
 
 
 @dataclasses.dataclass
@@ -142,14 +175,21 @@ class Keys(Step):
     """Send tmux key names (`C-x Tab`, `Down`, `2`, `Enter`) and wait for the screen to settle.
 
     A key that starts a turn (Enter on a button that submits a prompt) is waited out like a
-    prompt: set `turn=True`.
+    prompt: set `turn=True`. `window=HUNK`: the keys go to the Hunk window, where none starts
+    a turn.
     """
     keys: str
     turn: bool = False
     timeout: int = 300
+    window: str = ""
+
+    def __post_init__(self):
+        checked_window(self)
+        if self.window and self.turn:
+            raise ValueError(f"{self.label()}: a key in {self.window} starts no turn of claude's")
 
     def label(self):
-        return f"keys {self.keys}"
+        return f"keys {self.keys}" + (f" in {self.window}" if self.window else "")
 
 
 @dataclasses.dataclass
@@ -177,9 +217,55 @@ class Expect(Step):
     # model's, a background agent's result or the update check's. Not for the transcript,
     # which is paged through on every look.
     wait: int = 0
+    # HUNK: the Hunk window's visible screen. It has no transcript to page through and no
+    # sidebar to split off, so its region is always the screen.
+    window: str = ""
+
+    def __post_init__(self):
+        checked_window(self)
+        if self.window and self.region == "transcript":
+            self.region = "screen"
+        if self.window and self.region != "screen":
+            raise ValueError(f"{self.label()}: {self.window} has no {self.region} of claude's")
 
     def label(self):
-        return f"expect {'no ' if self.absent else ''}{self.pattern!r} in {self.region}"
+        return f"expect {'no ' if self.absent else ''}{self.pattern!r} in {self.window or self.region}"
+
+
+@dataclasses.dataclass
+class Note(Step):
+    """Write a note in the Hunk window as a person does, by keyboard: on the first line from
+    the cursor on that shows `at` (Hunk's search, plain text), or where the cursor is when
+    `at` is empty; then `c`, the text, and Ctrl+S to save it. A note typed in the viewer is the
+    one kind Hunk records as the user's (`source` "user"); one added from the command line is
+    always the agent's. A line break in `text` is typed as Enter, which starts a new line in
+    Hunk's note editor."""
+    text: str
+    at: str = ""
+    window: str = HUNK
+
+    def __post_init__(self):
+        if self.window != HUNK:
+            raise ValueError(f"{self.label()}: notes are written in {HUNK!r} only")
+
+    def label(self):
+        return f"note {quoted(self.text, 30)}" + (f" at {quoted(self.at, 20)}" if self.at else "")
+
+
+@dataclasses.dataclass
+class Close(Step):
+    """Close the Hunk window as a person does: Hunk's quit key, `q`. Its viewer process ends,
+    which is what the skills take for the person having closed it (lib/hunk.py
+    `closed_viewers`), so the notes in it are handed over; a window the skill opens after it
+    is the one the next Hunk step acts in."""
+    window: str = HUNK
+
+    def __post_init__(self):
+        if self.window != HUNK:
+            raise ValueError(f"close: the driver closes {HUNK!r} only")
+
+    def label(self):
+        return f"close {self.window}"
 
 
 @dataclasses.dataclass
@@ -204,7 +290,7 @@ class Check(Step):
     wait: int = 0
 
     def label(self):
-        return f"check {self.command[:40]!r}"
+        return f"check {quoted(self.command, 40)}"
 
 
 @dataclasses.dataclass
@@ -213,7 +299,7 @@ class Say(Step):
     text: str
 
     def label(self):
-        return f"say {self.text[:40]!r}"
+        return f"say {quoted(self.text, 40)}"
 
 
 @dataclasses.dataclass
@@ -392,14 +478,43 @@ def tmux(*args, check=True):
     return r.stdout
 
 
+# What `Pane.hunks` reads off each window of claude's tmux session. A skill marks every Hunk
+# window it opens with its owner (lib/hunk.py OWNER_OPT); a window whose viewer quit may still
+# stand, dead, where tmux keeps windows after their command ends (`remain-on-exit`).
+WINDOWS = "\t".join(("#{window_id}", "#{pane_id}", "#{pane_dead}", "#{" + hunk_lib.OWNER_OPT + "}"))
+
+
+def hunk_windows(listing, since):
+    """The panes of the Hunk windows in `listing` (`list-windows -F WINDOWS`), newest first:
+    marked by a skill, still running, and opened after the window numbered `since` (claude's
+    own), so a viewer that was open before the run is never one. Newest first: after a close
+    the skill opens another, and tmux numbers windows in the order they open. Where a skill
+    holds two at once (rework-mr's working diff beside its view), the newer is the one."""
+    found = []
+    for line in listing.splitlines():
+        wid, pane, dead, owner = (line.split("\t") + [""] * 4)[:4]
+        if owner.strip() and dead != "1" and re.fullmatch(r"@\d+", wid) and int(wid[1:]) > since:
+            found.append((int(wid[1:]), pane))
+    return [pane for _, pane in sorted(found, reverse=True)]
+
+
+# Hunk's own words on its screen, which writing a note by keyboard goes by (Hunk 0.25: `?` in
+# the viewer lists its keys).
+HUNK_SEARCH = r"^ ?/ "                 # its search line, open
+HUNK_FOUND = r"^ ?\[\d+/\d+\] "         # a search that found a line, and moved the cursor there
+HUNK_NOT_FOUND = r'No match for "'
+HUNK_DRAFT = "Ctrl+S save"            # a note being written
+
+
 class Pane:
-    """One claude, in a tmux pane addressed by `target`."""
+    """One claude, in a tmux pane addressed by `target`; or a window beside it (`beside`)."""
 
     def __init__(self, target, log=print, cwd=None, env=None):
         self.target = target
         self.log = log
         self.cwd = cwd
         self.env = env or {}        # the rig a step's shell command reaches (`rig_env`)
+        self.drawn_beside = None    # the Hunk pane last seen drawn, which is not waited for again
 
     def screen(self, ansi=False):
         """The visible screen only: what the person sees, and what a step judges. One of the
@@ -552,6 +667,48 @@ class Pane:
             time.sleep(0.1)
         time.sleep(max(0, end - time.time()))
 
+    def hunks(self):
+        """The panes of the Hunk windows beside this claude, newest first (`hunk_windows`)."""
+        own = tmux("display-message", "-p", "-t", self.target, "#{session_id}\t#{window_id}")
+        session, wid = own.strip().split("\t")
+        return hunk_windows(tmux("list-windows", "-t", session, "-F", WINDOWS), int(wid[1:]))
+
+    def beside(self, timeout=GRACE):
+        """The Hunk window a skill opened beside this claude, as a Pane of its own, once it is
+        drawn: a TUI still starting drops the keys sent at it. Looked up on every call, never
+        kept, since a window closes and the next one is another; waited for `timeout`
+        seconds, as a skill opens one during a turn and its viewer takes a moment to start."""
+        end = time.time() + timeout
+        while not (found := self.hunks()):
+            if time.time() >= end:
+                raise StepFailed(f"no Hunk window is open beside claude's (looked for {timeout}s)")
+            time.sleep(0.3)
+        other = Pane(found[0], log=self.log, cwd=self.cwd, env=self.env)
+        if found[0] != self.drawn_beside:
+            other.drawn()
+            self.drawn_beside = found[0]
+        return other
+
+    def drawn(self, timeout=GRACE):
+        """Wait until the screen shows something and has stood still for STANDS seconds."""
+        end = time.time() + timeout
+        while not self.screen().strip():
+            if time.time() >= end:
+                raise StepFailed(f"the window of pane {self.target} drew nothing in {timeout}s")
+            time.sleep(0.2)
+        self.quiet(quiet=STANDS, timeout=max(1.0, end - time.time()))
+
+    def until(self, pattern, timeout=GRACE):
+        """The screen once `pattern` (a regex) is on it; None where it is not by `timeout`."""
+        end = time.time() + timeout
+        while True:
+            now = self.screen()
+            if re.search(pattern, now, re.M):
+                return now
+            if time.time() >= end:
+                return None
+            time.sleep(0.2)
+
     def quiet(self, quiet=TURN_QUIET, timeout=4):
         """Wait until the screen has stood unchanged for `quiet` seconds, at most `timeout`:
         before judging that something is NOT there, which only a finished screen can say. No
@@ -593,16 +750,36 @@ def state_of(sc, out):
     return os.path.join(expand(copy_of(sc)[1]), "state") if sc.needs_rig else str(out / "state")
 
 
-def rig_env(project=DEMO_PROJECT, src=SRC, state=None):
+def rig_env(project=DEMO_PROJECT, src=SRC, state=None, notes=None):
     """What reaches a rig, the demo's or a copy: for fixture.py and news.py (E2E_PROJECT,
     E2E_SRC), and for a step's own shell command (`$P`, the project as the API takes it;
     `$SLUG`, as the skills name their state folders after it; `$MR_SKILLS_STATE`, where
-    they keep them when `state` names a place)."""
+    they keep them when `state` names a place; `$HUNK_KEEP_NOTES_DIR`, where the Hunk
+    viewers' notes are kept when `notes` names one, `notes_of`)."""
     env = {"E2E_PROJECT": project, "E2E_SRC": src, "P": project.replace("/", "%2F"),
            "SLUG": project.replace("/", "-").replace(".", "-")}
     if state:
         env[STATE_ENV] = state
+    if notes:
+        env[hunk_lib.KEEP_DIR_ENV] = notes
     return env
+
+
+def notes_of(out):
+    """The folder a verify run's Hunk viewers keep their notes in (the keep-notes extension's
+    `HUNK_KEEP_NOTES_DIR`), never the person's own (`~/.local/state/hunk-keep-notes`): in the
+    run's own folder, so neither the person's notes nor an earlier run's reach the skills,
+    and theirs reach no one else. Both sides must be told: the skills' scripts read it from
+    claude's environment (lib/hunk.py `keep_dir`), and a viewer gets the tmux session's, not
+    claude's, as a skill opens it with `tmux new-window` (`viewer_env`)."""
+    return os.path.abspath(out / "hunk-keep-notes")    # keep-notes ignores a relative one
+
+
+def viewer_env(env):
+    """`-e` options for `tmux new-session` that hand the run's notes folder (`rig_env`) to
+    every window opened in the session, the Hunk viewers a skill opens among them."""
+    key = hunk_lib.KEEP_DIR_ENV
+    return ["-e", f"{key}={env[key]}"] if env.get(key) else []
 
 
 def workdir(sc, src=SRC):
@@ -638,10 +815,11 @@ def skills_plugin(out):
 FAST_TICK_MS = "2000"
 
 
-def claude_command(sc, model, verify, plugins=(), mock=None, calls=None, state=None):
+def claude_command(sc, model, verify, plugins=(), mock=None, calls=None, state=None, notes=None):
     """`mock`: (its environment, the tools the recording uses) for a run on a recording.
     `calls`: a file the mod keeps its own model calls in, for a recording of the run.
-    `state`: the folder the skills keep their state in (`state_of`)."""
+    `state`: the folder the skills keep their state in (`state_of`).
+    `notes`: the folder the Hunk viewers keep their notes in (`notes_of`)."""
     argv = ["claude"]
     # A showcase runs on what the person has installed: their mods are already loaded, and
     # the same one loaded twice would draw every card twice.
@@ -672,6 +850,8 @@ def claude_command(sc, model, verify, plugins=(), mock=None, calls=None, state=N
         env["REVIEW_UI_CALLS"] = calls         # see mock_model.py
     if state:
         env[STATE_ENV] = state
+    if notes:
+        env[hunk_lib.KEEP_DIR_ENV] = notes
     prefix = "env " + " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()) + " " if env else ""
     return prefix + shlex.join(argv)
 
@@ -680,6 +860,50 @@ def recorded_tools(rec):
     """Every tool a recording calls, in the form `--allowedTools` takes."""
     return sorted({b["name"] for s in rec["streams"] for r in s["replies"]
                    for b in r["content"] if b["type"] == "tool_use"})
+
+
+def hunk_config():
+    """Hunk's config file, where it looks for it: under `$XDG_CONFIG_HOME`, else `~/.config`."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    base = base if base and os.path.isabs(base) else expand("~/.config")
+    return os.path.join(base, "hunk", "config.toml")
+
+
+def hunk_unusable(sc, which=shutil.which, run=subprocess.run, config=None):
+    """Why `sc` cannot run here, in one sentence, where it acts in a Hunk window and Hunk is
+    not ready for it; None where it is, or where it never acts in one. Asked before anything
+    starts, as the alternative is a step waiting out its time for a window that never opens.
+
+    Ready is: `hunk` runs, and it loads the keep-notes extension (hunk-extensions/keep-notes),
+    which keeps what a person typed into a viewer once it is closed. The skills hand those
+    notes over from it, and without it a closed window takes them along."""
+    if not any(on_window(step) == HUNK for step in sc.steps):
+        return None
+    first = f"{sc.name} acts in a Hunk window, and "
+    if not which("hunk"):
+        return first + "`hunk` is not on PATH: install Hunk (https://hunk.dev)."
+    try:
+        r = run(["hunk", "--version"], capture_output=True, text=True, timeout=10)
+        broken = None if r.returncode == 0 else \
+            ((r.stderr or r.stdout or "").strip().splitlines() or ["no output"])[-1]
+    except (OSError, subprocess.SubprocessError) as err:
+        broken = str(err)
+    if broken is not None:
+        return first + f"`hunk --version` fails: {broken}."
+    if os.environ.get(hunk_lib.KEEP_SWITCH_ENV, "").lower() == "off":
+        return first + f"{hunk_lib.KEEP_SWITCH_ENV}=off switches its keep-notes extension off."
+    config = config or hunk_config()
+    try:
+        with open(config, "rb") as fh:
+            paths = (tomllib.load(fh).get("extensions") or {}).get("paths") or []
+    except (OSError, ValueError):
+        paths = []
+    if not any(isinstance(p, str) and os.path.basename(os.path.normpath(expand(p))) == "keep-notes"
+               and os.path.isdir(expand(p)) for p in paths):
+        return first + (f"Hunk does not load the keep-notes extension: add "
+                        f"{E2E.parent / 'hunk-extensions' / 'keep-notes'} to `[extensions] paths` "
+                        f"in {config} (hunk-extensions/keep-notes/README.md).")
+    return None
 
 
 def start_mock(sc, log):
@@ -789,15 +1013,17 @@ def run_step(pane, step, verify, nxt=None):
         pane.keys("Enter")
         pane.wait_turn(step.timeout)
     elif isinstance(step, Type):
-        pane.type(step.text)
-        pane.settle()
+        on = pane.beside() if step.window else pane
+        on.type(step.text)
+        on.settle()
     elif isinstance(step, Keys):
-        pane.keys(*step.keys.split())
+        on = pane.beside() if step.window else pane
+        on.keys(*step.keys.split())
         if step.turn:
             pane.wait_turn(step.timeout)
         else:
             time.sleep(0.5)
-            pane.settle()
+            on.settle()
     elif isinstance(step, Click):
         at = pane.standing(step.text, step.region)
         if at is None:
@@ -810,11 +1036,12 @@ def run_step(pane, step, verify, nxt=None):
             pane.pressed(at, step.text, step.region, hurry=waits(nxt))
     elif isinstance(step, Expect):
         looks = step.region != "transcript"     # the transcript is paged through on every look
+        on = pane.beside(max(step.wait, GRACE)) if step.window else pane
         if step.absent and not step.wait:
-            pane.quiet()
+            on.quiet()
         end = time.time() + (max(step.wait, GRACE) if looks and not step.absent else step.wait)
         while True:
-            text = region_of(pane.screen(), step.region) if looks else pane.transcript()
+            text = region_of(on.screen(), step.region) if looks else on.transcript()
             hit = re.search(step.pattern, text, re.M)
             if bool(hit) != step.absent or time.time() >= end:
                 break
@@ -840,10 +1067,52 @@ def run_step(pane, step, verify, nxt=None):
                 raise StepFailed(f"{step.pattern!r} not in the output of {step.command!r}: "
                                  f"{(r.stdout + r.stderr).strip()[-300:]}")
             time.sleep(0.5)
+    elif isinstance(step, Note):
+        write_note(pane.beside(), step)
+    elif isinstance(step, Close):
+        on = pane.beside()
+        on.keys("q")
+        end = time.time() + GRACE
+        while on.target in pane.hunks():
+            if time.time() >= end:
+                raise StepFailed(f"the Hunk window did not close on q in {GRACE}s")
+            time.sleep(0.2)
     elif isinstance(step, Say):
         pane.log(f"   ·  {step.text}")
     else:
         raise StepFailed(f"not a step this driver knows: {step!r}")
+
+
+def write_note(hunk, step):
+    """`Note` in the Hunk window `hunk`: each key is sent once the screen shows Hunk took the
+    one before, since a letter that reaches the diff instead of a search or a note is one of
+    Hunk's commands (`q` quits)."""
+    if step.at:
+        hunk.keys("/")
+        if not hunk.until(HUNK_SEARCH):
+            raise StepFailed("Hunk opened no search on /")
+        hunk.keys("C-u")                  # the search opens holding the last one's text
+        hunk.type(step.at)
+        hunk.keys("Enter")
+        found = hunk.until(f"{HUNK_FOUND}|{HUNK_NOT_FOUND}")
+        if not found or re.search(HUNK_NOT_FOUND, found):
+            raise StepFailed(f"Hunk finds no line showing {step.at!r}")
+    hunk.keys("c")
+    if not hunk.until(re.escape(HUNK_DRAFT)):
+        raise StepFailed("Hunk opened no note on c")
+    for i, line in enumerate(step.text.split("\n")):
+        if i:
+            hunk.keys("Enter")
+        if line:
+            hunk.type(line)
+    hunk.keys("C-s")
+    end = time.time() + GRACE
+    first = next((line for line in step.text.split("\n") if line.strip()), "")[:40]
+    while HUNK_DRAFT in (now := hunk.screen()) or first not in now:
+        if time.time() >= end:
+            raise StepFailed("the note was not saved: " + (
+                "Hunk still shows it being written" if HUNK_DRAFT in now else "it is not on Hunk's screen"))
+        time.sleep(0.2)
 
 
 def sidebar_drawn_right(pane):
@@ -858,10 +1127,27 @@ def sidebar_drawn_right(pane):
     raise StepFailed("the sidebar is drawn wrong: " + "; ".join(found))
 
 
+# A capture of the Hunk window is saved beside claude's under the same name with this added
+# (`03-note-why.hunk.ansi`); screenshot.py draws it whole, as Hunk has no sidebar to crop to.
+HUNK_CAPTURE = ".hunk"
+
+
 def save(pane, out, n, step):
+    """The step's screen as text and with colours; for a step that acted in the Hunk window,
+    that window's too, while it is open."""
     stem = out / f"{n:02d}-{re.sub(r'[^a-z0-9]+', '-', step.label().lower()).strip('-')[:50]}"
     stem.with_suffix(".txt").write_text(pane.screen())
     stem.with_suffix(".ansi").write_text(pane.screen(ansi=True))
+    if on_window(step) != HUNK or isinstance(step, Close):
+        return
+    try:
+        hunks = pane.hunks()
+        if hunks:
+            on = Pane(hunks[0], log=pane.log)
+            Path(f"{stem}{HUNK_CAPTURE}.txt").write_text(on.screen())
+            Path(f"{stem}{HUNK_CAPTURE}.ansi").write_text(on.screen(ansi=True))
+    except RuntimeError:
+        pass        # closed between the look and the capture: claude's screen is the record
 
 
 def ready_in_fullscreen(pane, launch_again):
@@ -895,9 +1181,14 @@ def reset_rig(out, mr=None, env=None):
 
 
 def verify(sc, model, out_root, keep, reset, record=False):
+    why = hunk_unusable(sc)
+    if why:
+        print(f"── {sc.name}\n   FAIL {why}")
+        return False
     out = out_root / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{sc.name}"
     out.mkdir(parents=True)
-    env = rig_env(*(copy_of(sc) if sc.needs_rig else (DEMO_PROJECT, SRC)), state=state_of(sc, out))
+    env = rig_env(*(copy_of(sc) if sc.needs_rig else (DEMO_PROJECT, SRC)), state=state_of(sc, out),
+                  notes=notes_of(out))
     mock_model.CHECKOUTS = expand(env["E2E_SRC"]) if sc.needs_rig else None
     mock_model.SCRATCH = str(out / "scratchpad")    # kept with the run's captures
     mock = None
@@ -925,8 +1216,9 @@ def verify(sc, model, out_root, keep, reset, record=False):
     cwd, cleanup = workdir(sc, env["E2E_SRC"])
     command = claude_command(sc, model, verify=True, plugins=[skills_plugin(out)],
                              mock=mock.command if mock else None,
-                             calls=None if mock else str(out / "calls.json"), state=env[STATE_ENV])
-    tmux("new-session", "-d", "-s", session, "-x", str(w), "-y", str(h), "-c", cwd, command)
+                             calls=None if mock else str(out / "calls.json"), state=env[STATE_ENV],
+                             notes=env[hunk_lib.KEEP_DIR_ENV])
+    tmux("new-session", "-d", "-s", session, "-x", str(w), "-y", str(h), "-c", cwd, *viewer_env(env), command)
     pane = Pane(session, cwd=cwd, env=env)
     print(f"── {sc.name}: {sc.about}" + ("" if mock else f"  (real model: {model})"))
     n, step, t0 = 0, None, time.time()
@@ -934,7 +1226,8 @@ def verify(sc, model, out_root, keep, reset, record=False):
     try:
         def again():
             tmux("kill-session", "-t", session, check=False)
-            tmux("new-session", "-d", "-s", session, "-x", str(w), "-y", str(h), "-c", cwd, command)
+            tmux("new-session", "-d", "-s", session, "-x", str(w), "-y", str(h), "-c", cwd,
+                 *viewer_env(env), command)
         ready_in_fullscreen(pane, again)
         took["start"] = round(time.time() - t0, 1)
         for n, step in enumerate(sc.steps, 1):
@@ -1017,6 +1310,10 @@ def showcase(sc, model, session, pace):
 
     On the recording unless `model` names one; a scenario that hands over to a person runs on
     their own model, since what they type next was never recorded."""
+    why = hunk_unusable(sc)
+    if why:
+        print(f"── {sc.name}: {why}")
+        return False
     window = sc.window or sc.name
     if model is None and not any(isinstance(s, Handover) for s in sc.steps):
         model = "mock"

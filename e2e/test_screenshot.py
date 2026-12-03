@@ -51,5 +51,31 @@ class TestCrop(unittest.TestCase):
         self.assertEqual("".join(c[0] for c in S.crop(S.cells(self.SCREEN), "main")[0]).rstrip(), "chat")
 
 
+class TestHunkCapture(unittest.TestCase):
+    """drive.py saves the Hunk window's screen beside claude's as `NN-….hunk.ansi`."""
+
+    def draws(self, region):
+        import shutil
+        import tempfile
+        from unittest import mock
+        d = tempfile.mkdtemp(prefix="test-screenshot-hunk-")
+        self.addCleanup(shutil.rmtree, d)
+        for name in ("03-note.ansi", "03-note.hunk.ansi", "03-note.txt"):
+            open(os.path.join(d, name), "w").close()
+        with mock.patch.object(S, "fetch_fonts", return_value={}), \
+                mock.patch.object(S, "shoot", return_value="drawn") as shot, \
+                mock.patch("builtins.print"):
+            S.main([d] + (["--region", region] if region else []))
+        return sorted((os.path.basename(c.args[0]), os.path.basename(c.args[1]), c.args[2])
+                      for c in shot.call_args_list)
+
+    def test_it_is_drawn_whole_beside_claudes(self):
+        self.assertEqual(self.draws(None), [("03-note.ansi", "03-note.png", "screen"),
+                                            ("03-note.hunk.ansi", "03-note.hunk.png", "screen")])
+
+    def test_a_cropped_run_leaves_it_out_as_it_has_no_sidebar(self):
+        self.assertEqual(self.draws("panel"), [("03-note.ansi", "03-note-panel.png", "panel")])
+
+
 if __name__ == "__main__":
     unittest.main()
