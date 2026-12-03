@@ -263,7 +263,6 @@ const ICON: Record<string, string> = {
   'sync': '\u{F04E6}', // md-sync
   'Legend': '\u{F064E}', // md-information_variant
   'Show sidebar': '\u{F06FE}', // md-page_layout_sidebar_right
-  'Bring card back': '\u{F0621}', // md-format_vertical_align_bottom
   'Skip explainer': '\u{F04AD}', // md-skip_next
   'My review is done': '\u{F0BE2}', // md-account_check_outline
   'Merge': '\u{F062D}', // md-source_merge
@@ -284,6 +283,7 @@ const NOTES_ICON = '\u{F06B9}' // md-note_multiple_outline
 export const iconOf = (label: string): string | undefined =>
   (Number(/^Read hunk notes \((\d+)\)$/.exec(label)?.[1] ?? 0) > 1 ? NOTES_ICON : undefined) ??
   ICON[label.replace(/ \(\d+\)$/, '')] ?? (/^(?:Open t\d+|Decide \d+)$/.test(label) ? '\u{F040A}' // md-play: the box's way into the topics
+    : /^Bring t\d+ card back$/.test(label) ? '\u{F0621}' // md-format_vertical_align_bottom
     : label.startsWith('Merge into ') ? '\u{F0F5C}' // md-merge
     : label.startsWith('Link as ') ? '\u{F0339}' : undefined) // md-link_variant
 

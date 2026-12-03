@@ -16,7 +16,9 @@ How it fits together:
   answer to a note (`hunk-reply`, `reply`) print each thread whole (lib/note_view.py's
   `card_md`), drawn in a purple frame with the change it sits on and each speaker's part.
   A thread's newer card folds its older one to the header line, by the same rule, keyed by
-  the thread's first note. Note cards carry no buttons: the topic's card keeps them.
+  the thread's first note. Note cards carry none of the step's buttons: the topic's card
+  keeps them. While that card is off screen, the newest note card of its topic on screen
+  carries the way back to it, Bring tN card back, in the band's place.
 - `self-review` takes the note cards alone: in a session that used it, the mod marks the
   session so `selfreview.py notes` and `reply` print note cards, and draws those. There is no
   merge request, so no band, sidebar, topic card or button ever comes up for it; its other

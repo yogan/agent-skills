@@ -201,7 +201,7 @@ class Click(Step):
     timeout: int = 300
     region: str = "screen"  # "panel": the sidebar's only, where the chat may show it too
     # A regex: where the screen already shows it, the click is not needed and is skipped. For
-    # a press that only brings something into view (the band's Bring card back, offered
+    # a press that only brings something into view (Bring tN card back, offered
     # while the current topic's card is out of view), which depends on how much the chat
     # said after the card, a length a recording fixes and a real model does not.
     unless: str = ""

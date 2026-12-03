@@ -47,13 +47,14 @@ def press(label, **kw):
     return Click(f" {label} {CAP}", offset=1, **kw)
 
 
-def in_view(label):
-    """Steps that end with the current topic's button `label` on screen, bringing its card
-    back first where the chat went on past it: the band offers Bring card back while the card
-    is entirely out of view, and how far a turn's output pushes it is the model's to say."""
-    back = button('Bring card back')
+def in_view(label, t):
+    """Steps that end with topic `t`'s button `label` on screen, bringing its card back first
+    where the chat went on past it: Bring tN card back is offered while the card is entirely
+    out of view (in the band, or on a note card of the topic on screen), and how far a turn's
+    output pushes it is the model's to say."""
+    back = button(f'Bring {t} card back')
     return [Expect(f"{button(label)}|{back}", region="screen", wait=60),
-            press('Bring card back', unless=button(label)),
+            press(f'Bring {t} card back', unless=button(label)),
             Expect(button(label), region="screen", wait=60)]
 
 
@@ -638,7 +639,7 @@ REWORK_NOTES = [
             NO_DOT,
             # Answered, it holds nothing: the push is the card's again, and reaches GitLab. A
             # long answer pushes the topic's card out of view, and the band brings it back.
-            *in_view('Ack and push'),
+            *in_view('Ack and push', 't1'),
             press('Ack and push', turn=True, timeout=600),
             Expect(button('“Fixed” + resolve'), region="screen", wait=60),
             Check("git fetch -q && git show @{u}:src/features/comments/api/query-keys.ts"

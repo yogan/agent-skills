@@ -61,7 +61,7 @@ const cardTurn = atom({ plugin: 'review-ui', key: 'card-turn' } as const, {} as 
 // the tool call it hangs under. A card a press placed is redrawn in `placed` itself. Also the
 // note cards of a call whose output the model threw away (`cardLeft`), drawn under it.
 const redrawn = atom({ plugin: 'review-ui', key: 'redrawn' } as const, {} as Record<string, { text: string; topic?: string; draft?: string; notes?: NoteEntry[] }>, { shape: 'redrawn-2' })
-// The cards Bring card back placed anew at the chat's end, by id: each drawn as a dim line
+// The cards Bring tN card back placed anew at the chat's end, by id: each drawn as a dim line
 // that says it moved.
 const moved = atom({ plugin: 'review-ui', key: 'moved' } as const, [] as string[], { shape: 'moved-1' })
 // How many cards both keep, the newest: an older card is folded to its title line by then.
@@ -1005,7 +1005,7 @@ const noteOnScreen = async ($: EngineInterface, e: { surface: string; props: obj
   try { $.ui.invalidate('ui.render') } catch { /* drawn again at the next change all the same */ }
 }
 
-// What the card Bring card back left behind says, after its handle.
+// What the card Bring tN card back left behind says, after its handle.
 const MOVED_LINE = 'moved to the bottom'
 // The current topic, where its newest card is entirely off screen on the surface the band is
 // drawn on and the chat went on after it; null while it is on screen, or the surface has not
@@ -1020,7 +1020,52 @@ const cardAway = async ($: EngineInterface, surface: string, r: ReviewState): Pr
   return (await read($, cardTurn))[id] === (await read($, turns)) ? null : tid
 }
 
-// Bring card back: the topic's card placed anew at the chat's end, retold from the topic as
+// The threads each note card holds, by its id, as drawn: a card the surface reports on
+// screen has been drawn, so its threads are here.
+const noteCardThreads = new Map<string, readonly NoteEntry[]>()
+const keepNoteThreads = (id: string, notes: readonly NoteEntry[]) => {
+  noteCardThreads.delete(id)
+  noteCardThreads.set(id, notes)
+  for (const old of noteCardThreads.keys()) {
+    if (noteCardThreads.size <= CARDS_KEPT) break
+    noteCardThreads.delete(old)
+  }
+}
+
+// An older copy of a thread's card, which a newer copy below it folds to its header line.
+const isFoldedNote = (order: { at: Record<string, number>; retold: Record<string, string> }, id: string, key: string) => {
+  const newest = order.retold[noteKey(key)]
+  const at = order.at[id]
+  return !!newest && newest !== id && at !== undefined && at < (order.at[newest] ?? 0)
+}
+
+// The note card that carries Bring tN card back in the band's place: the newest one on screen
+// on the surface the band is drawn on with a thread of the current topic, unfolded, and that
+// thread. The person is reading that card, so the way back to the topic's card is put where
+// they look. Null where no such card is on screen: the band offers it then.
+const noteHost = async ($: EngineInterface, surface: string, r: ReviewState): Promise<{ id: string; key: string } | null> => {
+  const tid = r.current
+  const seen = cardsOnScreen.get(`${await $.session.id()}:${surface}`)
+  if (!tid || !seen) return null
+  const order = await read($, cards)
+  let host: { id: string; key: string; at: number } | null = null
+  for (const [id, isOn] of seen) {
+    if (!isOn) continue
+    for (const n of noteCardThreads.get(id) ?? []) {
+      const at = order.at[id] ?? 0
+      if (n.topic !== tid || isFoldedNote(order, id, n.key) || (host && host.at > at)) continue
+      host = { id, key: n.key, at }
+    }
+  }
+  return host && { id: host.id, key: host.key }
+}
+
+// Bring tN card back, where it is drawn: the band, or the note card it stands on.
+const bringBackChip = ($: EngineInterface, ui: Parameters<typeof drawChip>[0], s: ReviewSession, tid: string) =>
+  drawChip(ui, { key: 'bring-back', label: `Bring ${tid} card back`, press: { kind: 'sync' } },
+    () => { void onePress(() => bringBack($, s, tid)).then(() => askPlan($)) })
+
+// Bring tN card back: the topic's card placed anew at the chat's end, retold from the topic as
 // it is now, as a press places one; the old card shrinks to a dim line that says it moved.
 // No word to the model: the topic is the one it was on.
 const bringBack = async ($: EngineInterface, s: ReviewSession, tid: string) => {
@@ -2004,7 +2049,7 @@ const drawCard = async ($: EngineInterface, e: Parameters<EngineInterface['ui'][
   const at = order.at[id]
   if (shown && retold && retold !== id && at !== undefined && at < (order.at[retold] ?? 0)) {
     const label: LabelOf = { state: shown.state, id: shown.id, kind: shown.kind ? { isDim: true, icon: shown.kind } : undefined }
-    // One Bring card back placed anew says so, ahead of the title, which a narrow chat cuts.
+    // One Bring tN card back placed anew says so, ahead of the title, which a narrow chat cuts.
     const isMoved = (await read($, moved)).includes(id)
     return (
       <Box borderStyle="round" borderColor={DIM_COLOR} paddingX={1} flexDirection="column" width="100%">
@@ -2199,20 +2244,26 @@ const noteRule = (columns: number | undefined) => '─'.repeat(Math.max(1, (colu
 // card folds to its title. Whole, a card has its header, the change it sits on with the noted
 // lines marked, then each part of the exchange as the sidebar draws a thread: a name line
 // over each, and the rule between two. A thread one person wrote alone needs no names.
-// It carries no buttons: the topic's card keeps them.
+// The step's buttons stay on the topic's card. The one exception is the way back to it, Bring
+// tN card back, on the thread of the current topic that `noteHost` picks, while the topic's
+// card is off screen and nothing runs: the person is reading the note there.
 const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], text: string, id: string, notes: readonly NoteEntry[]) => {
-  const { Box, Code, Text } = $.ui.resolve(e)
+  const { Box, Button, Code, Text } = $.ui.resolve(e)
   const { Link } = $.ui.resolve(e) as ReturnType<EngineInterface['ui']['resolve']> & { Link: (p: { href: string; label?: string }) => JSX.Element }
+  keepNoteThreads(id, notes)
   const order = await read($, cards)
-  const at = order.at[id]
-  const people = (await known($)).r?.people ?? []
+  const { s, r } = await known($)
+  const people = r?.people ?? []
+  const isIdle = !(await read($, working)) && !(await read($, busy))
+  const away = s && r && isIdle ? await cardAway($, e.surface, r) : null
+  const host = away && r ? await noteHost($, e.surface, r) : null
+  const back = s && away && host?.id === id ? bringBackChip($, { Box, Button, Text }, s, away) : null
   const rule = noteRule((e as { viewport?: { columns?: number } }).viewport?.columns)
   // Each card set apart from the one above it, as the chat sets its rows apart.
   return (
     <Box flexDirection="column" rowGap={1}>
       {noteCardsOf(text, notes).map(c => {
-        const newest = order.retold[noteKey(c.key)]
-        if (newest && newest !== id && at !== undefined && at < (order.at[newest] ?? 0)) {
+        if (isFoldedNote(order, id, c.key)) {
           return (
             <Box key={`note-${c.key}`} borderStyle="round" borderColor={NOTE_BORDER} paddingX={1} flexDirection="column" width="100%">
               <Text bold color={DIM_COLOR} wrap="truncate-end">{plainTitle(c.header)}</Text>
@@ -2239,6 +2290,9 @@ const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['
                 {drawParts($, e, p.md, `${id}-${c.key}-${j}`, false, null, people)}
               </Box>
             ))}
+            {back && host?.key === c.key && (
+              <Box key={`note-back-${c.key}`} flexDirection="row" justifyContent="flex-end" marginTop={1} width="100%">{back}</Box>
+            )}
           </Box>
         )
       })}
@@ -4158,9 +4212,9 @@ export const register: Register = on => {
     const isSaid = isJudging && !(isUnjudged && r.skill === 'rework-mr')
     // The current topic's card scrolled away under a long exchange: a press brings it back to
     // the chat's end. Not while a turn runs, whose output would bury it again at once.
+    // A note card of the topic on screen carries it instead (`noteHost`).
     const away = !doing && !e.props.isWorking ? await cardAway($, e.surface, r) : null
-    const back = away && drawChip({ Box, Button, Text }, { key: 'bring-back', label: 'Bring card back', press: { kind: 'sync' } },
-      () => { void onePress(() => bringBack($, s, away)).then(() => askPlan($)) })
+    const back = away && !(await noteHost($, e.surface, r)) && bringBackChip($, { Box, Button, Text }, s, away)
     // One column off each edge, as the sidebar's foot keeps its chips and a card its content:
     // a chip against the screen's edge reads as cut off.
     return (
