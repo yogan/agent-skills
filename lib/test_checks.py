@@ -5,6 +5,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -520,6 +521,88 @@ class TestPush(Case):
         with self.assertRaisesRegex(checks.Stop, "not the ones the checks ran on"):
             checks.commit_fixup(self.r.root, rec, stamp, self.r.target)
         self.assertEqual(sh(self.r.root, "git", "rev-list", "--count", "HEAD"), "2")
+
+
+class TestIndexLock(Case):
+    """Another process reading the checkout (an editor's `git status`) holds the index lock
+    for a moment: a push waits it out, and one that outlasts the waits is said as such,
+    never as a conflict."""
+
+    def setUp(self):
+        super().setUp()
+        self.lock = os.path.join(self.r.root, ".git", "index.lock")
+
+    def hold(self, seconds):
+        """The lock taken now and let go after `seconds`, as another process would."""
+        open(self.lock, "w").close()
+        t = threading.Timer(seconds, os.remove, [self.lock])
+        t.start()
+        self.addCleanup(t.join)
+
+    def fixup(self):
+        """A fixup of the first commit under the second, ready to squash; HEAD."""
+        self.r.write("a.txt", "one fixed\n")
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-am", "fixup! feat: a and b")
+        return sh(self.r.root, "git", "rev-parse", "HEAD")
+
+    def squash(self):
+        checks.autosquash(self.r.root, self.r.target, sh(self.r.root, "git", "rev-parse", "HEAD^{tree}"))
+
+    def rebasing(self):
+        return os.path.isdir(os.path.join(self.r.root, ".git", "rebase-merge"))
+
+    def test_a_commit_waits_out_a_lock_held_for_a_moment(self):
+        rec = self.r.record()
+        self.r.write("a.txt", "one fixed\n")
+        stamp = checks.run(self.r.root, rec)
+        self.hold(0.3)
+        checks.commit_fixup(self.r.root, rec, stamp, self.r.target)
+        self.assertEqual(sh(self.r.root, "git", "log", "-1", "--format=%s"), "fixup! feat: a and b")
+
+    def test_a_squash_waits_out_a_lock_held_for_a_moment(self):
+        self.fixup()
+        self.hold(0.3)
+        self.squash()
+        self.assertEqual(sh(self.r.root, "git", "log", "--format=%s"), "feat: c\nfeat: a and b")
+
+    def test_a_squash_stopped_midway_by_a_lock_runs_again(self):
+        # The lock is taken once the rebase has started, so the step after meets it: the
+        # rebase stops there with no file in conflict.
+        self.r.hook("post-checkout", '#!/bin/sh\n[ -e "{log}.once" ] && exit 0\n'
+                    'touch "{log}.once" .git/index.lock\n'
+                    '(sleep 0.3; rm -f .git/index.lock) >/dev/null 2>&1 &\n')
+        self.fixup()
+        self.squash()
+        self.assertTrue(os.path.exists(self.r.log + ".once"))
+        self.assertEqual(sh(self.r.root, "git", "log", "--format=%s"), "feat: c\nfeat: a and b")
+        self.assertFalse(self.rebasing())
+
+    def test_a_read_on_a_private_index_never_writes_the_real_one(self):
+        self.r.write("a.txt", "one\n")       # the same text, newer stats: git refreshes them
+        self.r.write("b.txt", "two changed\n")
+        index = os.path.join(self.r.root, ".git", "index")
+        with open(index, "rb") as fh:
+            was = fh.read()
+        diff = ["git", "-C", self.r.root, "diff", "--no-color", "HEAD"]
+        with checks.private_index(self.r.root):
+            seen = subprocess.run(diff, capture_output=True, text=True).stdout
+        with open(index, "rb") as fh:
+            self.assertEqual(fh.read(), was)
+        self.assertNotIn("GIT_INDEX_FILE", os.environ)
+        self.assertEqual(seen, sh(self.r.root, *diff) + "\n")
+
+    def test_a_lock_held_throughout_is_said_plainly_and_leaves_the_branch_as_it_was(self):
+        head = self.fixup()
+        open(self.lock, "w").close()
+        try:
+            with self.assertRaises(checks.Stop) as e:
+                self.squash()
+        finally:
+            os.remove(self.lock)
+        self.assertIn("another git process kept the repository's index locked", str(e.exception))
+        self.assertNotIn("conflict", str(e.exception))
+        self.assertFalse(self.rebasing())
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "HEAD"), head)
 
 
 class TestFixupTargets(Case):

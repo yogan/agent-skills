@@ -74,6 +74,8 @@ if _REPO_ROOT not in sys.path:
 
 from lib import change as change_of, checks, code_view, critical_manifest, diffsize, fix_refs, focus, hunk, judge, note_view, posted, press, tab, ui  # noqa: E402
 from lib.ui import analysis_heading  # noqa: E402
+# Imported by name: how every git command runs, not the push machinery a test stands in for.
+from lib.checks import private_index, retry_locked  # noqa: E402
 from lib.hunk import diff_stat  # noqa: E402
 from lib.cli import iid_option  # noqa: E402
 from lib.gitlab import (
@@ -692,9 +694,10 @@ def render_change(text, path=None):
 def _git(*args):
     """git stdout, or None for anything that goes wrong — a missing object, no repo, a
     file git cannot decode. `quote` must degrade to "no code shown", never crash: it is
-    the view the whole flow runs through."""
+    the view the whole flow runs through. A command that needs the index lock waits out
+    another process holding it (`retry_locked`)."""
     try:
-        r = run(["git", *args])
+        r = retry_locked(lambda: run(["git", *args]))
     except (OSError, UnicodeDecodeError):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -2901,9 +2904,12 @@ _WORKING = {}
 
 
 def working_diff():
-    """`git diff HEAD` of the checkout, once per run: the fix in progress, if any."""
+    """`git diff HEAD` of the checkout, once per run: the fix in progress, if any. Read on a
+    copy of the index (`private_index`), so the cards and the sidebar asking for it
+    never hold the lock a push of the same checkout needs."""
     if "diff" not in _WORKING:
-        _WORKING["diff"] = _git("diff", "--no-color", "HEAD") or ""
+        with private_index("."):
+            _WORKING["diff"] = _git("diff", "--no-color", "HEAD") or ""
     return _WORKING["diff"]
 
 
@@ -3124,7 +3130,8 @@ def restore_aside(state, iid, t):
     # The prefixes said, whatever the user's `diff.noprefix`: `git apply` takes the default.
     patch = _git("diff", "--binary", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
                  f"{ref}/before", f"{ref}/after")
-    if not patch or run(["git", "apply", "--3way", "-"], input=patch).returncode != 0:
+    if not patch or retry_locked(
+            lambda: run(["git", "apply", "--3way", "-"], input=patch)).returncode != 0:
         _git("restore", "--source=HEAD", "--staged", "--worktree", "--", ":/")
         t.pop("aside", None)
         return False
@@ -5208,9 +5215,12 @@ def main():
         if args.fix:
             # A fix a push committed and has not pushed yet: from where that push started.
             start = committed_from(t)
-            diff = (_git("diff", "--no-color", start) or "") if start else working_diff()
-            files = [[f, a, r] for f, a, r in diff_stat(diff)]
-            v = code_view.fix_view(root, x, files, args.file, start or "HEAD")
+            # Every diff here reads the files on disk: on a copy of the index, as
+            # `working_diff` does, so the sidebar asking never holds a push's lock.
+            with private_index(root or "."):
+                diff = (_git("diff", "--no-color", start) or "") if start else working_diff()
+                files = [[f, a, r] for f, a, r in diff_stat(diff)]
+                v = code_view.fix_view(root, x, files, args.file, start or "HEAD")
             if v:
                 v["mode"] = "fix"
         else:

@@ -21,6 +21,7 @@ the real hooks as well and found nothing the early run missed; until then, a pus
 The record lives in the repository's git folder: never committed, shared by every worktree of
 the clone, gone with it.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -55,9 +56,74 @@ class Behind(Stop):
     gets the push through is taking them in (`take_in`), never pushing again."""
 
 
+# Another process reading the same checkout (an editor's `git status`, a sidebar's `git diff`)
+# may hold the index lock for a moment, to save the file stats it refreshed. A command that
+# needs the lock then fails at once rather than wait, with these words. Waited out briefly,
+# such a lock is gone; one that outlasts the waits is said as what it is.
+_LOCKED = ("index.lock': File exists", "Another git process seems to be running")
+LOCK_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)    # seconds between tries, about 1.5s in all
+
+LOCKED = ("another git process kept the repository's index locked (`.git/index.lock`) "
+          "throughout")
+
+
+def index_locked(r):
+    """Whether a failed git command failed only because another process held the index lock."""
+    return r.returncode != 0 and any(s in (r.stdout or "") + (r.stderr or "") for s in _LOCKED)
+
+
+def retry_locked(call):
+    """`call()`'s result (a CompletedProcess), tried again while it fails on the index lock
+    alone: such a command took the lock first, so it changed nothing and can simply run again.
+    Any other failure is returned as it is."""
+    for wait in LOCK_WAITS:
+        r = call()
+        if not index_locked(r):
+            return r
+        time.sleep(wait)
+    return call()
+
+
 def git(root, *args, env=None, stdin=None):
-    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
-                          env=env, input=stdin)
+    """`git -C root <args>`, waiting out another process's index lock (`retry_locked`). Not
+    for a command that runs many steps, each taking the lock (a rebase, a cherry-pick of a
+    range): one stopped on it has done some of them, and its caller undoes those first."""
+    def call():
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                              env=env, input=stdin)
+    steps = args and args[0] in ("rebase", "cherry-pick") and not {"--abort", "--quit"} & set(args)
+    return call() if steps else retry_locked(call)
+
+
+@contextlib.contextmanager
+def private_index(root):
+    """Inside it, git commands this process runs use a copy of `root`'s index. A porcelain
+    read (`git diff`, `git status`) saves the file stats it refreshed into the index, taking
+    its lock for that moment, even with GIT_OPTIONAL_LOCKS=0; on a copy it never takes the
+    real one, so it cannot make a rebase or a commit of the same checkout stop. What it reads
+    is the same: the copy holds the same entries. Sets GIT_INDEX_FILE in os.environ, so it
+    is for a single-threaded reader, never around a command that writes."""
+    index = _out(root, "rev-parse", "--git-path", "index")
+    index = index and os.path.abspath(_path(root, index))
+    if not index or not os.path.exists(index):
+        yield
+        return
+    was = os.environ.get("GIT_INDEX_FILE")
+    with tempfile.TemporaryDirectory(prefix="index-") as d:
+        tmp = os.path.join(d, "index")
+        try:
+            shutil.copy(index, tmp)
+        except OSError:
+            yield
+            return
+        os.environ["GIT_INDEX_FILE"] = tmp
+        try:
+            yield
+        finally:
+            if was is None:
+                os.environ.pop("GIT_INDEX_FILE", None)
+            else:
+                os.environ["GIT_INDEX_FILE"] = was
 
 
 def _out(root, *args):
@@ -649,6 +715,29 @@ def _conflict(root):
     return what + (f" (in {', '.join(files)})" if files else "")
 
 
+STEP_WAITS = (0.1, 0.3, 0.6)    # seconds between runs of a command of many steps
+
+
+def _rebasing(root):
+    return os.path.isdir(_path(root, _out(root, "rev-parse", "--git-path", "rebase-merge") or ""))
+
+
+def _steps(root, args, env, undo):
+    """Run a git command of many steps that each take the index lock (a rebase, a cherry-pick
+    of a range). Another process's lock stops it on whatever step meets it, with no file in
+    conflict, and what the stop leaves reads as a conflict that is not there. So a stop on the
+    lock is undone (`undo`: true once the repository is as before the command) and the
+    command run again from the start, once the lock had a moment to go. Its result where it
+    ran or stopped on anything else; None where the lock outlasted every run, or the undo."""
+    for wait in (*STEP_WAITS, None):
+        r = git(root, *args, env=env)
+        if not index_locked(r) or _out(root, "ls-files", "--unmerged"):
+            return r
+        if not undo() or wait is None:
+            return None
+        time.sleep(wait)
+
+
 def autosquash(root, target, tree):
     """Squash the fixups into their commits. The tree must come out as `tree`."""
     base = f"{target}^" if _out(root, "rev-parse", "--verify", "--quiet", f"{target}^") else "--root"
@@ -660,8 +749,14 @@ def autosquash(root, target, tree):
                    "squashing the fixup in would flatten them into copies; the fixup commit is "
                    "made, nothing is pushed: squash it in by hand (`git rebase -i --autosquash "
                    "--rebase-merges`) and push yourself, or rebase the branch instead of merging")
-    env ={**_clean_env(), "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"}
-    r = git(root, "rebase", "-i", "--autosquash", base, env=env)
+    env = {**_clean_env(), "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"}
+    r = _steps(root, ["rebase", "-i", "--autosquash", base], env,
+               lambda: not _rebasing(root) or git(root, "rebase", "--abort").returncode == 0)
+    if r is None:
+        left = ("; the rebase it stopped is still under way: `git rebase --abort` once the "
+                "lock is gone" if _rebasing(root) else "")
+        raise Stop(f"{LOCKED}, so squashing the fixup in could not run{left}; the fixup "
+                   "commit is made, nothing is pushed: press again")
     if r.returncode != 0:
         why = _conflict(root)
         git(root, "rebase", "--abort")
@@ -731,11 +826,16 @@ def take_in(root, before, want=None):
     # A commit whose change the fix already makes (a suggestion the reviewer applied that
     # the author made by hand as well) comes out empty: dropped, as it adds nothing, where
     # git would otherwise stop on it.
-    r = git(root, "cherry-pick", "--allow-empty", "--empty=drop", f"{before}..{theirs}",
-            env=_clean_env())
-    if r.returncode != 0:
+    def undo():
         git(root, "cherry-pick", "--abort")
-        git(root, "reset", "--quiet", "--hard", head)
+        return git(root, "reset", "--quiet", "--hard", head).returncode == 0
+    r = _steps(root, ["cherry-pick", "--allow-empty", "--empty=drop", f"{before}..{theirs}"],
+               _clean_env(), undo)
+    if r is None:
+        raise Stop(f"{LOCKED}, so {up}'s commits could not be put on top of the fix's; "
+                   "nothing is pushed: press again")
+    if r.returncode != 0:
+        undo()
         raise Stop(f"{up}'s commits do not apply on top of the fix's; nothing is pushed:\n"
                    f"{(r.stdout + r.stderr).strip()[-2000:]}")
     return theirs
