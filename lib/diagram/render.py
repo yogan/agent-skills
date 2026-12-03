@@ -48,7 +48,7 @@ from .gates import size as size_gate
 # d2 version this recipe was measured against. Several behaviours it relies on are
 # undocumented (the table property coupling, the missing intrinsic size, the 1.3x header
 # scale), so a version bump is a reason to re-run the gates, not a routine upgrade.
-PINNED_VERSION = "0.9.0"
+PINNED_VERSION = "0.10.1"
 
 # d2's own callout paint, matched verbatim. Plain white with a grey hairline: invisible
 # against a dark page and too timid against a light one. Tagging it `d2-callout` at the
@@ -215,6 +215,29 @@ def compile_source(source, pad=8, binary="d2", layers=None, edges=None):
             svg = handle.read()
     if "<svg" not in svg:
         raise RenderError(f"d2 produced no <svg> element\n--- source ---\n{source}")
+    return _drop_crossing_gaps(svg)
+
+
+# d2's crossing gaps (new in 0.10): where two routes cross, the one behind is wrapped in a group
+# masked by a mask of its own, which cuts a short gap around the crossing.
+_GAP_WRAP = re.compile(r'<g mask="url\(#[^)"]*-cg\d+\)">(<path\b[^>]*/>)</g>')
+_GAP_MASK = re.compile(r'<mask id="[^"]*-cg\d+"[^>]*>.*?</mask>', re.S)
+
+
+def _drop_crossing_gaps(svg):
+    """Take d2's crossing gaps out again, leaving each route as a bare `<path>`.
+
+    Everything after the compile is built on a route being a bare path with its label straight
+    after it: `edgelabel` pairs the two by adjacency, and a wrapped route's label is never
+    moved off a foreign line. And `route` moves lines after d2 has drawn them, which would
+    leave a gap cut where the line no longer is. Whether a gap at a crossing is worth having
+    is a choice of its own, made against those two first.
+
+    Raises if a gap survives in a form not recognised here, rather than letting it through.
+    """
+    svg = _GAP_MASK.sub("", _GAP_WRAP.sub(r"\1", svg))
+    if re.search(r'-cg\d+[")]', svg):
+        raise RenderError("d2 cut a crossing gap in a form this recipe does not recognise")
     return svg
 
 

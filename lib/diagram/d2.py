@@ -275,8 +275,7 @@ def _prelude(background=None):
       paints an opaque theme-coloured rect over the whole canvas, which shows up as a white
       slab behind the drawing in dark mode. Do NOT try to fix that afterwards by stripping
       the rect from the SVG: it breaks the `<mask>` elements d2 uses for table headers (they
-      render as black slabs) and d2 writes `<rect …></rect>`, so naive removal also
-      unbalances the XML.
+      render as black slabs).
     * **as a standalone image** it must be PAINTED, because there is no page behind it. Left
       transparent, a dark-themed drawing is composited onto whatever the viewer uses —
       white, in Preview and every browser — and the muted greys of the edge labels lose

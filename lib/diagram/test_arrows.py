@@ -33,10 +33,10 @@ def svg(paths, holes=()):
     """One SVG: `paths` as (d, marker attribute), `holes` as (x, y, w, h) mask rectangles."""
     body = "".join(CONN.format(d=d, marker=marker) for d, marker in paths)
     rects = "".join(f'<rect x="{r[0]}" y="{r[1]}" width="{r[2]}" height="{r[3]}" '
-                    f'fill="black"></rect>\n' for r in holes)
+                    f'fill="black"/>\n' for r in holes)
     return (f'<svg viewBox="0 0 800 800" width="800" height="800">{body}'
             f'<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="800">\n'
-            f'<rect x="0" y="0" width="800" height="800" fill="white"></rect>\n'
+            f'<rect x="0" y="0" width="800" height="800" fill="white"/>\n'
             f"{rects}</mask></svg>")
 
 

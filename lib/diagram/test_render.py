@@ -77,6 +77,37 @@ class TestNamespaceIds(unittest.TestCase):
         self.assertNotIn('id="two-arrow"', one)
 
 
+class TestDropCrossingGaps(unittest.TestCase):
+    """d2 0.10's crossing gaps, in the markup it writes them in."""
+
+    ROUTE = ('<path d="M 0 10 L 100 10" class="connection" mask="url(#d2-1)"/>')
+    LABEL = '<text x="50" y="15" class="text-italic">owns</text>'
+    LABEL_MASK = ('<mask id="d2-1" x="0" y="0" width="100" height="100">'
+                  '<rect x="0" y="0" width="100" height="100" fill="white"/></mask>')
+    MASKS = (LABEL_MASK +
+             '<mask id="d2-1-cg4" x="0" y="0" width="100" height="100">'
+             '<rect x="0" y="0" width="100" height="100" fill="white"/>'
+             '<rect x="40" y="5" width="8" height="10" fill="black"/></mask>')
+
+    def test_a_gapped_route_comes_back_as_a_bare_path_beside_its_label(self):
+        svg = (f'<svg><g class="e"><g mask="url(#d2-1-cg4)">{self.ROUTE}</g>{self.LABEL}</g>'
+               f"{self.MASKS}</svg>")
+        out = render._drop_crossing_gaps(svg)
+        self.assertIn(self.ROUTE + self.LABEL, out)
+        self.assertNotIn("-cg4", out)
+        self.assertIn('<mask id="d2-1"', out, "the label mask is not a crossing gap")
+
+    def test_a_drawing_without_gaps_is_left_alone(self):
+        svg = f'<svg><g class="e">{self.ROUTE}{self.LABEL}</g>{self.LABEL_MASK}</svg>'
+        self.assertEqual(render._drop_crossing_gaps(svg), svg)
+
+    def test_a_gap_in_an_unknown_form_is_refused(self):
+        svg = (f'<svg><g mask="url(#d2-1-cg4)" opacity="1">{self.ROUTE}</g>'
+               f"{self.MASKS}</svg>")
+        with self.assertRaises(render.RenderError):
+            render._drop_crossing_gaps(svg)
+
+
 class TestCalloutRetarget(unittest.TestCase):
     """d2 paints the callout plain white with a grey hairline and offers no styling hook,
     so its colours are retargeted by matching that exact attribute pair."""
@@ -421,7 +452,7 @@ class TestToolchain(unittest.TestCase):
 
     def test_the_pinned_version_is_recorded(self):
         """The recipe leans on undocumented behaviour, so the version is part of it."""
-        self.assertEqual(render.PINNED_VERSION, "0.9.0")
+        self.assertEqual(render.PINNED_VERSION, "0.10.1")
 
 
 

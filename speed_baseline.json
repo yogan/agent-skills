@@ -2,13 +2,13 @@
   "machine": {
     "arch": "arm64",
     "cores": 12,
-    "d2": "0.9.0",
-    "node": "v26.8.2",
-    "python": "3.14.7",
+    "d2": "0.10.1",
+    "node": "v26.14.0",
+    "python": "3.15.2",
     "system": "Darwin",
     "workers": 12
   },
-  "recorded": "2026-09-14",
+  "recorded": "2026-12-03",
   "scenarios": {
     "clipping_gate": {
       "batches": 1,
@@ -16,42 +16,42 @@
       "core_usage": 0.083,
       "launches": 1,
       "pages": 5,
-      "seconds": 0.64
+      "seconds": 0.74
     },
     "corpus": {
-      "batches": 28,
-      "compiles": 92,
-      "core_usage": 0.28,
+      "batches": 27,
+      "compiles": 91,
+      "core_usage": 0.227,
       "launches": 5,
-      "pages": 92,
-      "seconds": 9.49
+      "pages": 91,
+      "seconds": 6.57
     },
     "launch_floor": {
-      "seconds": 0.731
+      "seconds": 0.876
     },
     "one_figure": {
       "batches": 3,
       "compiles": 10,
-      "core_usage": 0.115,
+      "core_usage": 0.094,
       "launches": 1,
       "pages": 10,
-      "seconds": 1.16
+      "seconds": 1.22
     },
     "page_cost": {
-      "seconds": 0.0263
+      "seconds": 0.0245
     },
     "pages_per_launch": {
-      "value": 27.8
+      "value": 35.8
     },
     "ten_drawings": {
-      "batches": 14,
-      "compiles": 68,
-      "core_usage": 0.218,
+      "batches": 13,
+      "compiles": 64,
+      "core_usage": 0.112,
       "launches": 1,
-      "pages": 14,
-      "seconds": 4.19
+      "pages": 13,
+      "seconds": 2.78
     }
   },
-  "summary": "A box that a change merely ADDED can now be marked with the accent and named once in the legend, instead of buying a callout to say so. It applies where colour is free to carry it: the architecture figure, whose role colours say what a box is, and the ER, where every table is a store. It does NOT apply to the class figure, whose four role colours stand in for a distinction of the author's \u2014 a fifth colour meaning would compete with four the reader still has to be told, so that one keeps its callout and gains the legend it was missing. So two of the reference corpus's seven notes are gone. Read the counts, not the seconds: the engine did not get faster at placing a callout, the corpus stopped asking it to place two of them, and a real document gets the same saving for the same reason.",
-  "why": "A box marked new may be explained by a legend entry rather than a note. The validator accepts either, refuses both being absent so the accent can never ship unexplained, and refuses the accent outright on a drawing whose legend already explains a role colour. A class diagram painting its types more than one colour with no legend is now advised on, since role names on a set of types never explain themselves."
+  "summary": "d2 0.10.1",
+  "why": "Homebrew moved d2 to 0.10.1; the renderer now pins it"
 }

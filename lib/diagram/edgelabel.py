@@ -124,8 +124,9 @@ FOREIGN_CLEARANCE = 14
 ROUND = (1, 4, 1, 1, 8, 4, 4)
 
 _ROOT = re.compile(r"<svg\b[^>]*>")
+# d2 0.10 writes the rect self-closing; the explicit close tag is how this module writes its own.
 _MASK_RECT = re.compile(r'<rect x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" '
-                        r'height="([\d.]+)" fill="black">\s*</rect>')
+                        r'height="([\d.]+)" fill="black"\s*(?:/>|>\s*</rect>)')
 # The holes this module cuts itself, as opposed to the ones d2 cut for its edge labels. Tagged
 # so `_MASK_RECT` cannot read one back as a label's box, and so a re-run can clear them first.
 _GAP_RECT = re.compile(r'<rect [^>]*data-gap="title">\s*</rect>\s*')
@@ -243,22 +244,30 @@ def _shape_boxes(svg, body_start):
     subsets: a LABEL has to keep off all three, while a ROUTE crosses a container by design.
     Reading the geometry twice under two names is how the two answers would drift apart.
 
-    `body_start` is where the drawing begins, so the `<mask>` block's own rectangles — which
-    are label boxes, handled separately — and the root's transparent backdrop are not read as
-    geometry.
+    `body_start` is where the drawing begins, so the root's transparent backdrop is not read as
+    geometry. The `<mask>` block is skipped wherever it stands: its rectangles are the canvas
+    and the label holes, handled separately, and d2 puts the block after the drawing, so no
+    starting offset can exclude it. Skipping it by position rather than by how its tags are
+    spelled is deliberate: d2 0.10 began writing them self-closing, the same as a node's, and
+    every label hole became a box that every arrow through its own label "crossed".
     """
+    masks = [m.span() for m in MASK.finditer(svg, body_start)]
+
+    def drawn(match):
+        return not any(start <= match.start() < end for start, end in masks)
+
     out = []
     for match in _RECT.finditer(svg, body_start):
-        if 'fill="transparent"' in match.group(0):
+        if 'fill="transparent"' in match.group(0) or not drawn(match):
             continue
         x, y, w, h = (float(g) for g in match.group(1, 2, 3, 4))
         out.append((Box((x, y, x + w, y + h)), _kind(match.group(0))))
     for match in _POLY.finditer(svg, body_start):
         pts = pairs(match.group(1))
-        if pts and "connection" not in match.group(0):
+        if pts and "connection" not in match.group(0) and drawn(match):
             out.append((_bounds(pts), _kind(match.group(0))))
     for match in _PATH.finditer(svg, body_start):
-        if "connection" in match.group(0) or "Z" not in match.group(1):
+        if "connection" in match.group(0) or "Z" not in match.group(1) or not drawn(match):
             continue
         pts = points(match.group(1))
         if pts:

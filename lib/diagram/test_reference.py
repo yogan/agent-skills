@@ -66,7 +66,7 @@ MEASURED = {
     # which is what decides that trade and used to decide it the other way.
     #
     # 491 under d2 0.8.2, whose canvas stopped at the drawing and left a callout to hang off
-    # it — the premise `place.py` was written against. 0.9.0's canvas encloses the callout, so
+    # it — the premise `place.py` was written against. the canvas since 0.9.0 encloses the callout, so
     # an anchor that overhangs now costs page instead of being cut: this figure is 53px
     # taller than the same drawing with its notes removed. The pin moves by 4px, which is
     # all that is left once the anchor the pass already picked is paid for.
@@ -102,7 +102,7 @@ MEASURED = {
     # on one line now and the figure is 31px wider for it.
     #
     # 257 under d2 0.8.2, whose canvas stopped at the drawing and left a callout to hang off
-    # it — the premise `place.py` was written against. 0.9.0's canvas encloses the callout, so
+    # it — the premise `place.py` was written against. the canvas since 0.9.0 encloses the callout, so
     # an anchor that overhangs now costs page instead of being cut: this figure is 53px
     # taller than the same drawing with its notes removed. The pin moves by 3px, which is
     # all that is left once the anchor the pass already picked is paid for.
@@ -115,12 +115,12 @@ MEASURED = {
     # thing for nothing, so the 40px come back and this is the 450 it was before.
     #
     # 498 wide under d2 0.8.2, whose canvas stopped at the drawing and left a callout to hang off
-    # it — the premise `place.py` was written against. 0.9.0's canvas encloses the callout, so
+    # it — the premise `place.py` was written against. the canvas since 0.9.0 encloses the callout, so
     # an anchor that overhangs now costs page instead of being cut: this figure is 98px
     # wider than the same drawing with its notes removed. The pin moves by 11px, which is
     # all that is left once the anchor the pass already picked is paid for.
     #
-    # 98px of this width is the callout, which hangs off the side where 0.9.0's canvas
+    # 98px of this width is the callout, which hangs off the side where d2's canvas
     # stretches to hold it: the same five types marked with the accent instead measure 411
     # wide, and `examples.CLASS_PREFERRED` is that drawing, rendered beside this one by
     # `TestTheSameTypesDrawnBothWays`. The 98px are spent deliberately — this figure paints
@@ -152,7 +152,7 @@ MEASURED = {
     # `sequence` above, and the reason both moved at once.
     #
     # 277 under d2 0.8.2, whose canvas stopped at the drawing and left a callout to hang off
-    # it — the premise `place.py` was written against. 0.9.0's canvas encloses the callout, so
+    # it — the premise `place.py` was written against. the canvas since 0.9.0 encloses the callout, so
     # an anchor that overhangs now costs page instead of being cut: this figure is 53px
     # taller than the same drawing with its notes removed. The pin moves by 4px, which is
     # all that is left once the anchor the pass already picked is paid for.

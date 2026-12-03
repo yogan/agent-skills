@@ -36,14 +36,14 @@ def svg(conns, holes, canvas=(0, 0, 400, 400), shapes="", box=None):
     x, y, w, h = canvas
     body = "".join(CONN.format(d=d, x=cx, y=by, text=t) for d, cx, by, t in conns)
     rects = "".join(f'<rect x="{r[0]:f}" y="{r[1]:f}" width="{r[2]:g}" height="{r[3]:g}" '
-                    f'fill="black"></rect>\n' for r in holes)
+                    f'fill="black"/>\n' for r in holes)
     view = box or canvas
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view[0]} {view[1]} '
             f'{view[2]} {view[3]}" width="{view[2]}" height="{view[3]}">'
             f"{shapes}{body}"
             f'<mask id="m" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{w}" '
             f'height="{h}">\n<rect x="{x}" y="{y}" width="{w}" height="{h}" '
-            f'fill="white"></rect>\n{rects}</mask></svg>')
+            f'fill="white"/>\n{rects}</mask></svg>')
 
 
 def moved(out):
