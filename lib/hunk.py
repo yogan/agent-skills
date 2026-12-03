@@ -973,6 +973,14 @@ def drop_note(session_id, note_id):
     return rc == 0
 
 
+def navigate_note(session_id, note_id):
+    """Move the window to note `note_id` (the hunk it is on, scrolled to it). True if it did."""
+    if not note_id:
+        return False
+    rc, _ = _run(["hunk", "session", "navigate", session_id, "--comment", note_id, "--json"])
+    return rc == 0
+
+
 def show_view(args, expect_stat, name, cwd, owner=None, sleep=None):
     """Put `hunk <args>` in this agent's view window; return (session_id, where), or None to
     mean "show the diff inline instead".

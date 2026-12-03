@@ -4016,10 +4016,11 @@ def numbers_path(ctx, iid):
         if ctx and iid is not None else None
 
 
-def note_card(ctx, iid, e, load, ref, topic):
+def note_card(ctx, iid, e, load, ref, topic, window=None):
     """`card_md`'s card of the thread `e` (`hunk.exchanges`), written with the window holding
     `load` (a commit range of the review's worktree): the `key`, `ref`, `topic` and `hunk`
-    the store and the manifest take (`note_view.cards_view`)."""
+    the store and the manifest take (`note_view.cards_view`), and `window`, the Hunk session
+    the thread is still in, for one of an open window alone."""
     head = e["root"]
     wt = get_worktree(ctx["slug"], iid)
     source = shown_source(ctx, iid, load, head["side"], head["file"])
@@ -4027,7 +4028,7 @@ def note_card(ctx, iid, e, load, ref, topic):
                                 *(note_view.range_of(load) or (None, None)), head["side"],
                                 head["file"], head["line"], head.get("end"), source)
     return {"key": head["id"], "ref": ref, "topic": topic or None, "notes": e["notes"],
-            "hunk": lines}
+            "hunk": lines, **({"window": window} if window else {})}
 
 
 def viewer_notes(ctx, iid, tid=None, current=None, names=(), extra=None):
@@ -4077,7 +4078,7 @@ def viewer_notes(ctx, iid, tid=None, current=None, names=(), extra=None):
     last = last_shown(iid)
     closed = note_view.numbered(nums, hunk.waiting(u["closed"]) if closed_mine else [])
     if ui.drawn():
-        live = [note_card(ctx, iid, e, shows.get("load"), str(e["number"]), u["topic"])
+        live = [note_card(ctx, iid, e, shows.get("load"), str(e["number"]), u["topic"], sid)
                 for e in waiting]
         handed = [*(note_card(ctx, iid, e, e["root"].get("load"), str(e["number"]),
                               e["root"].get("topic")) for e in kept),
@@ -4273,7 +4274,7 @@ def reply_note(number, text, replace=False, ctx=None, iid=None, extra=None):
                None) if ui.drawn() and ctx else None
     if not now:
         return out + hunk.replaced(took_back)
-    card = note_card(ctx, iid, now, shows.get("load"), ref, shows.get("topic"))
+    card = note_card(ctx, iid, now, shows.get("load"), ref, shows.get("topic"), sid)
     said = note_view.answered(ref, hunk.replaced(took_back))
     return f"{said}\n{note_view.cards_view(None, [card], [], extra)}"
 

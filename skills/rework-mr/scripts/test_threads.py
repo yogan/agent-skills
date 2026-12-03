@@ -5787,13 +5787,15 @@ class TestNoteCards(unittest.TestCase):
         self.assertNotIn("> is this the fix?", out)
         self.assertEqual(hunk.call_args.args[:3], ("/repo", "HEAD", None))   # the working diff
         m = manifest_of(out)
-        self.assertEqual(m["notes"], [{"key": "w:1", "ref": "1", "topic": "t1",
+        # Each card names the window its thread is in, and the script that reaches it there.
+        self.assertEqual(m["notes"], [{"key": "w:1", "ref": "1", "topic": "t1", "window": "w1",
                                        "first": f"{T.note_view.ICON} #1 · `a.py:3` · t1"}])
+        self.assertTrue(m["note_window"].endswith("/lib/note_window.py"), m["note_window"])
         self.assertEqual(m["review"], {"iid": 3})
         self.assertNotIn("topic", m)
         out = self.notes("t2")
-        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]],
-                         [("v:1", "v2"), ("v:2", "v3")])
+        self.assertEqual([(n["key"], n["ref"], n["window"]) for n in manifest_of(out)["notes"]],
+                         [("v:1", "v2", "v1"), ("v:2", "v3", "v1")])
         self.assertEqual(hunk.call_args.args[:3], ("/repo", "aaa", "bbb"))  # the pushed fix
 
     def test_an_answered_thread_the_person_wrote_back_in_shows_every_part(self):
@@ -5813,6 +5815,9 @@ class TestNoteCards(unittest.TestCase):
         out = self.notes("t1")
         self.assertIn(f"{T.note_view.ICON} #1 · `a.py:3` · t1", out)
         self.assertIn("**Agent:**\nyes, and the cap", out)
+        # No window holds it any more: nothing to show it in.
+        self.assertNotIn("window", manifest_of(out)["notes"][0])
+        self.assertNotIn("note_window", manifest_of(out))
         kept = T.note_view.handed(T.handed_path("/repo"), "1")
         self.assertEqual(([n["id"] for n in kept["notes"]], kept["topic"]), (["w:1", "a:1", "w:2"], "t1"))
         T.remember_work("/repo", "t1")                         # a window opened anew
@@ -5824,8 +5829,8 @@ class TestNoteCards(unittest.TestCase):
         self.assertEqual(said, T.note_view.answered("1"))
         self.assertIn("**You:**\nis this the fix?\n\n**Agent:**\nYes, it caps the retries.", card)
         m = manifest_of(out)
-        self.assertEqual((m["first"], [(n["key"], n["ref"]) for n in m["notes"]]),
-                         (f"{T.note_view.ICON} #1 · `a.py:3` · t1", [("w:1", "1")]))
+        self.assertEqual((m["first"], [(n["key"], n["ref"], n["window"]) for n in m["notes"]]),
+                         (f"{T.note_view.ICON} #1 · `a.py:3` · t1", [("w:1", "1", "w1")]))
 
     def closed(self):
         """t1's window closed with its thread handed over: kept as #1."""

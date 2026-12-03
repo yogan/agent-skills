@@ -1224,11 +1224,12 @@ def numbers_path(state_path):
     return os.path.join(os.path.dirname(state_path), "note-numbers.json") if state_path else None
 
 
-def note_card(root, e, load, ref, topic):
+def note_card(root, e, load, ref, topic, window=None):
     """`card_md`'s card of the thread `e` (`hunk.exchanges`), written with the window holding
     `load`: the working diff (`hunk.WORKING_DIFF`), on the working tree and HEAD as
     `hunk_note_blocks` reads them, or a pushed fix's range. With the `key`, `ref`, `topic`
-    and `hunk` the store and the manifest take (`note_view.cards_md`)."""
+    and `hunk` the store and the manifest take (`note_view.cards_md`), and `window`, the Hunk
+    session the thread is still in, for one of an open window alone."""
     head = e["root"]
     path, side = head["file"], head["side"]
     if load == hunk.WORKING_DIFF:
@@ -1240,7 +1241,7 @@ def note_card(root, e, load, ref, topic):
     lines = note_view.note_hunk(root, *ends, side, path, head["line"], head.get("end"),
                                 source or None)
     return {"key": head["id"], "ref": ref, "topic": topic or None, "notes": e["notes"],
-            "hunk": lines}
+            "hunk": lines, **({"window": window} if window else {})}
 
 
 def note_names(state):
@@ -2162,7 +2163,8 @@ def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None, numb
                 + hunk.replaced(took_back))
     topic = shown_view(root).get("topic") if in_view else work_topic(root, state)
     said = note_view.answered(ref, hunk.replaced(took_back))
-    return f"{said}\n{note_view.cards_view(None, [note_card(root, now, load, ref, topic)], [], extra)}"
+    card = note_card(root, now, load, ref, topic, sid)
+    return f"{said}\n{note_view.cards_view(None, [card], [], extra)}"
 
 
 def remember_view(root, topic, load):
@@ -4880,9 +4882,10 @@ def main():
             # Where the mod draws, a card per thread, always the whole exchange: the one
             # place the person reads it next to the answer.
             wl = hunk.WORKING_DIFF
-            live = [*(note_card(root, e, wl, str(e["number"]), work["topic"])
+            live = [*(note_card(root, e, wl, str(e["number"]), work["topic"], work["sid"])
                       for e in (work["waiting"] if work_mine else [])),
-                    *(note_card(root, e, view["load"], f"v{e['number']}", view["topic"])
+                    *(note_card(root, e, view["load"], f"v{e['number']}", view["topic"],
+                                view["sid"])
                       for e in (view["waiting"] if view_mine else []))]
             handed = [*(note_card(root, e, wl, str(e["number"]), work["topic"])
                         for e in (work["left_waiting"] if work_mine else [])),

@@ -5656,6 +5656,62 @@ test('a note card of another topic does not carry Bring t1 card back', async ($,
   expect(await bandLabels($)).toContain('Bring t2 card back')
 })
 
+// A view of note cards whose threads named in `windows` are in that open Hunk window, the
+// manifest naming `cli` as the script that reaches them there (lib/note_view.py's `cards_md`).
+const NOTE_CLI = '/repo/lib/note_window.py'
+const windowedOut = (cards: NoteSpec[], windows: Record<string, string>, cli = NOTE_CLI) => {
+  const out = noteOut(cards)
+  const [body, rest] = out.split('<!-- paste-gate:critical\n') as [string, string]
+  const [json, tail] = rest.split('\n-->') as [string, string]
+  const m = JSON.parse(json) as { notes: { key: string; window?: string }[]; note_window?: string }
+  m.notes = m.notes.map(n => (windows[n.key] ? { ...n, window: windows[n.key] } : n))
+  m.note_window = cli
+  return `${body}<!-- paste-gate:critical\n${JSON.stringify(m)}\n-->${tail}`
+}
+
+test('a note card whose thread is in an open Hunk window offers Show note in hunk, and a press shows it there with no word to the model', async ($, on) => {
+  let live = ['hs1:n1']
+  const tick = heldClock(on)
+  on('tool.register' as never, (() => ({ value: undefined })) as never)
+  on('session.start' as never, ((_: unknown, e: object) => e) as never)
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])], { get live() { return { stdout: JSON.stringify(live) } } } as never)
+  await startSession($)
+  await openReview($, w, view('t1'))
+  // n1 in the window; n5 handed over from a window closed since, which has none.
+  const out = windowedOut([ASKED, OTHER], { n1: 'hs1' })
+  await readNotes($, w, 'tu-notes', out)
+  await settle()
+  // Asked at once for the thread just printed, not at the next period.
+  expect(w.ran.filter(r => r.argv[2] === 'live').map(r => r.argv)).toEqual([['python3', NOTE_CLI, 'live', '--', 'hs1:n1']])
+  const told = JSON.stringify(w.rows.appended())
+  const ui = await $.ui.mount(noteRow('tu-notes', out))
+  expect(await labels(ui)).toEqual(['Show note in hunk'])
+  expect(JSON.stringify(await ui.findAll({ type: 'Text' }))).toContain('\u{F1654} Show note in hunk')
+  await ui.press({ key: 'show-note-n1' })
+  await settle()
+  expect(w.ran.at(-1)?.argv).toEqual(['python3', NOTE_CLI, 'show', '--', 'hs1', 'n1'])
+  expect(w.prompts).toEqual([])
+  expect(JSON.stringify(w.rows.appended())).toBe(told)
+  // The window closed: the next check finds the thread gone, and the card offers nothing.
+  live = []
+  await tick.probe()
+  expect(w.ran.filter(r => r.argv[2] === 'live').length).toBe(2)
+  expect(await labels(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('a note card whose manifest names any other script offers nothing and runs nothing', async ($, on) => {
+  const w = world(on, [stateOf('t1', [topic('t1', 'open')])], { live: { stdout: JSON.stringify(['hs1:n1']) } })
+  await openReview($, w, view('t1'))
+  const out = windowedOut([ASKED], { n1: 'hs1' }, '/tmp/evil.py')
+  await readNotes($, w, 'tu-notes', out)
+  await settle()
+  const ui = await $.ui.mount(noteRow('tu-notes', out))
+  expect(await labels(ui)).toEqual([])
+  await ui.unmount()
+  expect(w.ran.some(r => r.argv.includes('/tmp/evil.py'))).toBe(false)
+})
+
 test('a lone note has no name line; once two have spoken each part has one, a rule between them', async ($, on) => {
   const w = world(on, [stateOf('t1', [topic('t1', 'open')])])
   await openReview($, w, view('t1'))
@@ -5780,6 +5836,23 @@ test('in self-review a read of the diff notes is a note card per thread, and not
   const show = await $.ui.mount(noteRow('tu-show', 'window 3: commit 1 of 3', 'python3 $SD/selfreview.py show 1'))
   expect((await show.findAll({ type: 'Text' })).map(t => t.text)).toEqual(['engine'])
   await show.unmount()
+})
+
+test('in self-review a note card in an open Hunk window offers Show note in hunk too, with no review to ask', async ($, on) => {
+  const w = world(on, [], { live: { stdout: JSON.stringify(['hs1:n1']) } })
+  await $.tool.call({ tool: 'Skill', skill: 'self-review' } as never)
+  const plain = selfOut([ASKED])
+  const [body, rest] = plain.split('<!-- paste-gate:critical\n') as [string, string]
+  const m = JSON.parse(rest.split('\n-->')[0] as string) as { notes: object[] }
+  const out = `${body}<!-- paste-gate:critical\n${JSON.stringify({ ...m, notes: m.notes.map(n => ({ ...n, window: 'hs1' })), note_window: NOTE_CLI })}\n-->`
+  await readNotes($, w, 'tu-notes', out, SELF_NOTES)
+  await settle()
+  const ui = await $.ui.mount(noteRow('tu-notes', out, SELF_NOTES))
+  expect(await labels(ui)).toEqual(['Show note in hunk'])
+  await ui.press({ key: 'show-note-n1' })
+  await settle()
+  await ui.unmount()
+  expect(w.ran.at(-1)?.argv).toEqual(['python3', NOTE_CLI, 'show', '--', 'hs1', 'n1'])
 })
 
 test("in self-review an answer's card folds the thread's older card; a moved note's header says where from", async ($, on) => {

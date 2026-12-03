@@ -331,9 +331,13 @@ declare module 'claude-code' {
       'card-turn': Shaped<Record<string, number>>
       // A model's card drawn again in its place with its topic as it is now, or note cards
       // whose call's output was thrown away, by its id.
-      redrawn: Shaped<Record<string, { text: string; topic?: string; draft?: string; notes?: { key: string; ref?: string | null; first: string; topic?: string | null }[] }>>
+      redrawn: Shaped<Record<string, { text: string; topic?: string; draft?: string; notes?: { key: string; ref?: string | null; first: string; topic?: string | null; window?: string; cli?: string }[] }>>
       // The cards Bring tN card back placed anew at the chat's end, by id.
       moved: Shaped<string[]>
+      // Note cards' threads in an open Hunk window, `<window>:<key>`, each with the script
+      // that reaches it (lib/note_window.py); and whether each is still there.
+      'note-windows': Shaped<Record<string, string>>
+      'live-notes': Shaped<Record<string, boolean>>
       // A draft's Copy reading "Copied!", by its topic; the topics told where to paste one.
       copied: Shaped<string | null>
       'copy-told': Shaped<string[]>

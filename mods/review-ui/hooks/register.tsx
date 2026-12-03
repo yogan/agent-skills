@@ -66,6 +66,14 @@ const redrawn = atom({ plugin: 'review-ui', key: 'redrawn' } as const, {} as Rec
 const moved = atom({ plugin: 'review-ui', key: 'moved' } as const, [] as string[], { shape: 'moved-1' })
 // How many cards both keep, the newest: an older card is folded to its title line by then.
 const CARDS_KEPT = 30
+// The threads of note cards printed from an open Hunk window, as `<window>:<key>` (the Hunk
+// session, the id of the thread's first note), each with the script that reaches it there
+// (lib/note_window.py); and of those, whether the thread is still in its window, as the
+// last check (`probeNotes`) found. One the check has not answered for yet is not.
+const noteWindows = atom({ plugin: 'review-ui', key: 'note-windows' } as const, {} as Record<string, string>, { shape: 'note-windows-1' })
+const liveNotes = atom({ plugin: 'review-ui', key: 'live-notes' } as const, {} as Record<string, boolean>, { shape: 'live-notes-1' })
+// How many threads `noteWindows` keeps, the newest: a card holds a few at most.
+const NOTE_WINDOWS_KEPT = 2 * CARDS_KEPT
 const busy = atom({ plugin: 'review-ui', key: 'busy' } as const, null as string | null, { shape: 'busy-1' })
 const panel = atom({ plugin: 'review-ui', key: 'panel' } as const, false, { shape: 'panel-1' })
 // The sidebar's groups the person folded (true) or unfolded (false); one not in it is as
@@ -462,6 +470,76 @@ const probeHunk = async ($: EngineInterface) => {
   }
 }
 
+// Whether each note card's thread is still in its Hunk window (`noteWindows`), for the
+// card's Show note in hunk, on the viewer check's clock (`HUNK_PROBE_MS`) and backing off
+// as it does (`probeHunk`): asked less often once nothing changed for `HUNK_IDLE_MS`, tmux
+// alone asked in the periods between, a window closed meanwhile asked for at once. Not tied
+// to a review: self-review's note cards have one too. `isNow`: a thread just printed, asked
+// for at once, past the back-off.
+let isProbingNotes = false
+let isNotesAgain = false
+let notesSeen = ''
+let notesChangedAt = 0
+let notesPeriods = 0
+let notesWindowCount: number | null = null
+const probeNotes = async ($: EngineInterface, isNow = false): Promise<void> => {
+  if (isProbingNotes) {
+    isNotesAgain = isNotesAgain || isNow
+    return
+  }
+  const windows = await read($, noteWindows)
+  const pairs = Object.keys(windows)
+  if (pairs.length === 0) return
+  const now = await $.clock.now()
+  const seen = JSON.stringify([pairs, await read($, liveNotes)])
+  if (seen !== notesSeen) { notesSeen = seen; notesChangedAt = now; notesPeriods = 0 }
+  notesPeriods += 1
+  const isIdle = !isNow && now - notesChangedAt > HUNK_IDLE_MS && notesPeriods % HUNK_IDLE_EVERY !== 0
+  isProbingNotes = true
+  try {
+    const n = await ownWindows($)
+    const isSame = n === null || notesWindowCount === null || n === notesWindowCount
+    if (n !== null) notesWindowCount = n
+    if (!(isIdle && isSame)) await askNotes($, windows)
+  } catch {
+    // the next period asks again
+  } finally {
+    isProbingNotes = false
+  }
+  if (isNotesAgain) {
+    isNotesAgain = false
+    await probeNotes($, true)
+  }
+}
+
+// Each note-window script asked which of its threads are still in their window, and the
+// answer put in `liveNotes` where it changed. Throws where one could not be asked: not asked
+// is not "gone", and the last answer stands until one comes.
+const askNotes = async ($: EngineInterface, windows: Record<string, string>) => {
+  const pairs = Object.keys(windows)
+  const live = new Set<string>()
+  for (const cli of new Set(Object.values(windows))) {
+    const asked = pairs.filter(p => windows[p] === cli)
+    const out = await $.process.run(['python3', cli, 'live', '--', ...asked], { timeoutMs: 8_000 })
+    if (out.exitCode !== 0) throw new Error(`${cli} live: ${lastLine(out.stderr)}`)
+    const got = JSON.parse(out.stdout) as unknown
+    if (!Array.isArray(got)) throw new Error(`${cli} live: not a list`)
+    for (const k of got) if (typeof k === 'string') live.add(k)
+  }
+  const next = Object.fromEntries(pairs.map(p => [p, live.has(p)]))
+  if (JSON.stringify(next) !== JSON.stringify(await read($, liveNotes))) await update($, liveNotes, () => next)
+}
+
+// The window a note card's thread is in, brought to the front on the thread, for its Show
+// note in hunk. Nothing to the model: the person only looks.
+const showNote = async ($: EngineInterface, n: NoteEntry) => {
+  if (!n.window || !n.cli) return
+  const out = await $.process.run(['python3', n.cli, 'show', '--', n.window, n.key], { timeoutMs: 8_000 })
+  if (out.exitCode === 0) return
+  $.ui.toast(lastLine(out.stderr) || 'The Hunk window could not show that note')
+  void probeNotes($, true)
+}
+
 // How many tmux windows this session's own (lib/hunk.py marks each Hunk window it opens with
 // the session's id), or null where tmux could not say. One tmux call, no Hunk and no script.
 const ownWindows = async ($: EngineInterface): Promise<number | null> => {
@@ -811,6 +889,21 @@ const noteCard = async ($: EngineInterface, id: string, topic: string | undefine
   }))
   const n = await read($, turns)
   await update($, cardTurn, m => Object.fromEntries([...Object.entries(m), [id, n]].slice(-CARDS_KEPT)))
+  await keepNoteWindows($, notes)
+}
+
+// The threads of a note card that sit in an open window, kept for the check
+// (`probeNotes`), which is run at once for one not known yet: its card offers Show note in
+// hunk only once the check found it there.
+const keepNoteWindows = async ($: EngineInterface, notes: readonly NoteEntry[]) => {
+  const got = notes.flatMap(n => (n.window && n.cli ? [[`${n.window}:${n.key}`, n.cli] as const] : []))
+  if (got.length === 0) return
+  const known = await read($, noteWindows)
+  const isNew = got.some(([k]) => !(k in known))
+  await update($, noteWindows, m => Object.fromEntries([
+    ...Object.entries(m).filter(([k]) => !got.some(([g]) => g === k)), ...got,
+  ].slice(-NOTE_WINDOWS_KEPT)))
+  if (isNew) void probeNotes($, true)
 }
 
 // The current topic's card, drawn again where it stands, from the topic as it is now: news
@@ -2246,7 +2339,8 @@ const noteRule = (columns: number | undefined) => '─'.repeat(Math.max(1, (colu
 // over each, and the rule between two. A thread one person wrote alone needs no names.
 // The step's buttons stay on the topic's card. The one exception is the way back to it, Bring
 // tN card back, on the thread of the current topic that `noteHost` picks, while the topic's
-// card is off screen and nothing runs: the person is reading the note there.
+// card is off screen and nothing runs: the person is reading the note there. A thread still in
+// its Hunk window (`liveNotes`) offers Show note in hunk, which puts the window on it.
 const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], text: string, id: string, notes: readonly NoteEntry[]) => {
   const { Box, Button, Code, Text } = $.ui.resolve(e)
   const { Link } = $.ui.resolve(e) as ReturnType<EngineInterface['ui']['resolve']> & { Link: (p: { href: string; label?: string }) => JSX.Element }
@@ -2258,6 +2352,11 @@ const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['
   const away = s && r && isIdle ? await cardAway($, e.surface, r) : null
   const host = away && r ? await noteHost($, e.surface, r) : null
   const back = s && away && host?.id === id ? bringBackChip($, { Box, Button, Text }, s, away) : null
+  const live = await read($, liveNotes)
+  const showChip = (n: NoteEntry | undefined) => (n?.window && n.cli && live[`${n.window}:${n.key}`]
+    ? drawChip({ Box, Button, Text }, { key: `show-note-${n.key}`, label: 'Show note in hunk', press: { kind: 'sync' } },
+      () => { void showNote($, n) })
+    : null)
   const rule = noteRule((e as { viewport?: { columns?: number } }).viewport?.columns)
   // Each card set apart from the one above it, as the chat sets its rows apart.
   return (
@@ -2271,6 +2370,8 @@ const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['
           )
         }
         const isOne = new Set(c.parts.map(p => p.who)).size <= 1
+        const show = showChip(notes.find(n => n.key === c.key))
+        const isBack = !!back && host?.key === c.key
         return (
           <Box key={`note-${c.key}`} borderStyle="round" borderColor={NOTE_BORDER} paddingX={1} flexDirection="column" width="100%">
             <Text>
@@ -2290,8 +2391,13 @@ const drawNoteCards = async ($: EngineInterface, e: Parameters<EngineInterface['
                 {drawParts($, e, p.md, `${id}-${c.key}-${j}`, false, null, people)}
               </Box>
             ))}
-            {back && host?.key === c.key && (
-              <Box key={`note-back-${c.key}`} flexDirection="row" justifyContent="flex-end" marginTop={1} width="100%">{back}</Box>
+            {/* What the card offers on its own at the left; the way back to the topic's card
+                apart at the right end, as a card's way on is. */}
+            {(show || isBack) && (
+              <Box key={`note-chips-${c.key}`} flexDirection="row" marginTop={1} width="100%">
+                <Box flexDirection="row" columnGap={1} flexGrow={1}>{show}</Box>
+                <Box flexDirection="row" flexShrink={0}>{isBack && back}</Box>
+              </Box>
             )}
           </Box>
         )
@@ -2644,7 +2750,7 @@ export const register: Register = on => {
     const tick = Number(await $.env.get('REVIEW_UI_TICK_MS'))
     if (tick > 0) tickMs = tick
     $.clock.every(tickMs, () => { void check($) })
-    $.clock.every(HUNK_PROBE_MS, () => { void probeHunk($) })
+    $.clock.every(HUNK_PROBE_MS, () => { void probeHunk($); void probeNotes($) })
     await $.tool.register({
       name: SHOW_TOPIC,
       // The argument is spelled out here too: Claude Code may list the tool by name alone

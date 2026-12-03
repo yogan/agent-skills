@@ -251,6 +251,10 @@ def card_md(exchange, hunk_lines, ref=None, topic=None, is_user=hunk.from_user, 
     return "\n".join(out)
 
 
+# The note card's way into its window (`cards_md`), run by the mod.
+NOTE_WINDOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "note_window.py")
+
+
 def cards_md(cards, extra=None):
     """Note cards (`card_md`'s text, each with the `key` of its thread's first note, its `ref`
     and `topic`) as one view: one after another, then the manifest that names each card by its
@@ -261,11 +265,18 @@ def cards_md(cards, extra=None):
     research, and a note waits for the person whatever topic is current.
 
     Also left for the mod beside the session's mark (`ui.record_card`), so the person gets
-    the cards even where the model throws the command's output away."""
+    the cards even where the model throws the command's output away.
+
+    A card of a thread still in an open window carries that window's `window` (its Hunk
+    session id), and the manifest then names `note_window.py`, which the mod runs to tell
+    whether the thread is still there and to show it there. One handed over from a closed
+    window has none."""
     notes = [{"key": c["key"], "ref": c.get("ref"), "first": c["md"].splitlines()[0].strip(),
-              "topic": c.get("topic")} for c in cards]
+              "topic": c.get("topic"), **({"window": c["window"]} if c.get("window") else {})}
+             for c in cards]
+    more = {"note_window": NOTE_WINDOW} if any(n.get("window") for n in notes) else {}
     view = critical_manifest.with_manifest("\n\n".join(c["md"] for c in cards),
-                                           extra={**(extra or {}), "notes": notes})
+                                           extra={**(extra or {}), **more, "notes": notes})
     if cards:
         ui.record_card(view)
     return view
@@ -274,7 +285,8 @@ def cards_md(cards, extra=None):
 def cards_view(store, live, handed, extra=None, is_user=hunk.from_user):
     """The view a skill's notes command prints where the mod draws: a note card per thread
     (`card_md`), each a dict of `key`, `ref`, `topic`, `notes` and `hunk`, and optionally
-    `label`. Those of a window still open (`live`) are answered there by number; those
+    `label` and `window`. Those of a window still open (`live`) are answered there by number,
+    each with that window's `window` (`cards_md`); those
     `handed` over whole from one closed since are kept at `store` (`hand_over`), so an answer
     still goes into their card. `is_user` tells whose each note is (`hunk.exchanges`)."""
     if handed and store:

@@ -676,6 +676,12 @@ REVIEW_NOTES = [
             NO_DOT,
             # Answered, nothing waits on it any more.
             Expect(r"Read hunk notes", region="screen", absent=True, wait=30),
+            # The thread is still in its window, so its card leads there: a real `navigate
+            # --comment` against the open window, which the toast would report failing.
+            Expect(button("Show note in hunk"), region="main", wait=15),
+            press("Show note in hunk", region="main"),
+            Expect(r"could not show", region="screen", absent=True, wait=3),
+            Expect(HUNK_ANSWER, window=HUNK),
 ]
 
 # The self-review checkout (fixture.py's `build_self_review`): its one commit in the viewer, a

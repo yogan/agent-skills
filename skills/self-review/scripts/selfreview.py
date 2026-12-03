@@ -661,17 +661,19 @@ def moved_from(head):
     return m.group(1) if m else None
 
 
-def note_card(repo, e, shows, is_work, cwd=None):
+def note_card(repo, e, shows, is_work, cwd=None, window=None):
     """The note card (`note_view.card_md`) of the exchange `e`, on the piece the window
     showed (`shows`, as `piece_source` takes it): the change it sits on, the commit against
-    its parent or the uncommitted change against HEAD, in the `cards_view` entry's shape."""
+    its parent or the uncommitted change against HEAD, in the `cards_view` entry's shape;
+    `window`, the Hunk session the thread is still in, for one of an open window alone."""
     head = e["root"]
     side, path = head["side"], head["file"]
     before = ("HEAD" if is_work else f"{shows}^") if shows else None
     lines = note_view.note_hunk(repo, before, shows, side, path, head["line"], head.get("end"),
                                 piece_source(shows, is_work, side, path, cwd))
     return {"key": head["id"], "ref": str(e["number"]), "topic": None,
-            "label": moved_from(head), "notes": e["notes"], "hunk": lines}
+            "label": moved_from(head), "notes": e["notes"], "hunk": lines,
+            **({"window": window} if window else {})}
 
 
 def notes(cwd=None):
@@ -702,7 +704,7 @@ def notes(cwd=None):
         # Where the mod draws, a card per thread, always the whole exchange: the one place
         # the author reads it next to the answer. One handed over from a closed window is
         # kept, so its answer still goes into its card.
-        cards = [note_card(root(cwd), e, shows, is_work, cwd) for e in waiting]
+        cards = [note_card(root(cwd), e, shows, is_work, cwd, sid) for e in waiting]
         if cards:
             print(note_view.cards_view(handed_path(root(cwd)), cards if sid else [],
                                        [] if sid else cards, is_user=is_author))
@@ -786,7 +788,7 @@ def reply(ref, text, cwd=None, replace=False):
         return
     now = note_view.numbered(nums, [exchange_of(tid, after)])[0]
     card = note_card(repo, now, hunk.mark(sid, SHOWN),
-                     hunk.loaded_input(sid) == ("vcs", None), cwd)
+                     hunk.loaded_input(sid) == ("vcs", None), cwd, sid)
     print(note_view.answered(ref, hunk.replaced(took_back)))
     print(note_view.cards_view(None, [card], [], is_user=is_author))
 

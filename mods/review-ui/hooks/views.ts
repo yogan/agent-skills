@@ -85,9 +85,19 @@ export type Manifest = {
   // A view of diff notes (lib/note_view.py's `cards_md`): each card by the id of its
   // thread's first note (`key`), the number it is answered by, its header line and topic.
   notes?: NoteEntry[]
+  // Where a card's thread is in an open window: the script that reaches it (lib/note_window.py).
+  note_window?: string
 }
 
-export type NoteEntry = { key: string; ref?: string | null; first: string; topic?: string | null }
+// `window`: the Hunk session the thread is still in, for a card of an open window; `cli`, the
+// script that reaches it there (`noteWindowOf`), set beside it.
+export type NoteEntry = { key: string; ref?: string | null; first: string; topic?: string | null; window?: string; cli?: string }
+
+// The manifest's way into a note's window, taken only where it is that script: the mod runs
+// it, and a view can be printed by anything that writes a manifest. Self-review gives the mod
+// no script of its own to check it against, so the file's place in the repo is the check.
+export const noteWindowOf = (path: unknown): string | undefined =>
+  typeof path === 'string' && path.startsWith('/') && path.endsWith('/lib/note_window.py') && !path.includes('/../') ? path : undefined
 
 // `own`: the person's own comment the view is about (findings.py's `own`), by its discussion id.
 export type View = { text: string; topic?: string; step?: string; draft?: string; face?: string; own?: string; notes?: NoteEntry[] }
@@ -211,7 +221,10 @@ const oneView = (stdout: string): View | undefined => {
   text = text.trim()
   if (!text) return undefined
   // Diff notes have no topic of their own to be research for: the person sees them always.
-  if (manifest.notes?.length) return { text, notes: manifest.notes }
+  if (manifest.notes?.length) {
+    const cli = noteWindowOf(manifest.note_window)
+    return { text, notes: manifest.notes.map(n => (n.window && cli ? { ...n, cli } : n)) }
+  }
   if (manifest?.own) return { text, own: manifest.own }
   if (!manifest?.topic) return { text }
   return { text, topic: manifest.topic, ...(manifest.step ? { step: manifest.step } : {}), ...(manifest.draft ? { draft: manifest.draft } : {}), ...(manifest.face ? { face: manifest.face } : {}) }

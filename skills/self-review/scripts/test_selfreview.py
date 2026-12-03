@@ -919,7 +919,8 @@ class TestNoteCards(ClosedWindowRig):
                       "**Agent:**\nbecause\n\n**You:**\nrename it", said)
         self.assertEqual(manifest_of(said)["notes"],
                          [{"key": "user:1", "ref": "1", "first": f"{S.note_view.ICON} #1 · "
-                           "`f.txt:2`", "topic": None}])
+                           "`f.txt:2`", "topic": None, "window": "s1"}])
+        self.assertTrue(manifest_of(said)["note_window"].endswith("/lib/note_window.py"))
 
     def test_a_moved_thread_stays_the_authors_and_says_where_it_moved_from(self):
         """A fix moved it: the viewer holds it as the agent's, labelled for the author."""
@@ -939,12 +940,14 @@ class TestNoteCards(ClosedWindowRig):
         self.assertTrue(said.startswith(S.note_view.answered("1") + "\n"), said)
         self.assertIn("**You:**\nrename it\n\n**Agent:**\nRenamed it.", said)
         self.assertEqual(manifest_of(said)["notes"][0]["key"], "user:1")
+        self.assertEqual(manifest_of(said)["notes"][0]["window"], "s1")
 
     def test_a_closed_windows_thread_takes_its_answer_into_its_card_alone(self):
         self.remember("1", self.sha)
         said, _ = self.run_cmd(S.notes)
         self.assertIn("answer each with `reply <number> TEXT`, which goes into its card", said)
         self.assertIn(f"{S.note_view.ICON} #1 · `f.txt:2`", said)
+        self.assertNotIn("window", manifest_of(said)["notes"][0])
         self.assertEqual(self.forgotten, ["/k/777.json"])
         self.kept = []
         said, refused = self.run_cmd(S.reply, "1", "Renamed it.")

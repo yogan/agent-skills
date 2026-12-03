@@ -5755,7 +5755,9 @@ class TestNoteCards(ViewerCase):
             "**You:**", "so should we remove it?"])
         self.assertEqual(nh.call_args.args[1:3], ("aaa", "bbb"))
         m = manifest_of(out)
-        self.assertEqual([(n["key"], n["ref"], n["topic"]) for n in m["notes"]], [("user:1", "1", "t2")])
+        self.assertEqual([(n["key"], n["ref"], n["topic"], n["window"]) for n in m["notes"]],
+                         [("user:1", "1", "t2", "s1")])
+        self.assertTrue(m["note_window"].endswith("/lib/note_window.py"), m["note_window"])
         self.assertEqual(m["review"]["skill"], "review-mr")
         self.assertNotIn("topic", m)
 
@@ -5768,6 +5770,7 @@ class TestNoteCards(ViewerCase):
                     patch.object(F.hunk, "forget_viewer_files", lambda paths: None):
                 out, _, _ = self.run_cli("notes")
             self.assertIn(f"{F.note_view.ICON} #1 · `src/basket.py:4`", out)
+            self.assertNotIn("window", manifest_of(out)["notes"][0])
             kept = F.note_view.handed(F.handed_path(1), "1")
             self.assertEqual([n["id"] for n in kept["notes"]], ["user:1", "mcp:1", "user:2"])
             w = FakeViewer(shows=self.shows())
@@ -5822,7 +5825,8 @@ class TestNoteCards(ViewerCase):
         said, card = out.split("\n", 1)
         self.assertEqual(said, F.note_view.answered("1"))
         self.assertIn("**You:**\nso should we remove it?\n\n**Agent:**\nNo: the order is kept.", card)
-        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:1", "1")])
+        self.assertEqual([(n["key"], n["ref"], n["window"]) for n in manifest_of(out)["notes"]],
+                         [("user:1", "1", "s1")])
 
     def test_an_answer_to_a_kept_thread_goes_into_its_card_the_window_open_or_not(self):
         F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",

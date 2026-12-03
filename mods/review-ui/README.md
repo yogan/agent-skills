@@ -18,7 +18,12 @@ How it fits together:
   A thread's newer card folds its older one to the header line, by the same rule, keyed by
   the thread's first note. Note cards carry none of the step's buttons: the topic's card
   keeps them. While that card is off screen, the newest note card of its topic on screen
-  carries the way back to it, Bring tN card back, in the band's place.
+  carries the way back to it, Bring tN card back, in the band's place. A card whose thread
+  is still in an open Hunk window offers Show note in hunk, in every skill: its manifest
+  names the window and `lib/note_window.py`, which the mod runs every few seconds (backing
+  off as the viewer check does) to see whether the thread is still there, and on a press to
+  put the window on it and bring it to the front. The mod runs no other script a manifest
+  names.
 - `self-review` takes the note cards alone: in a session that used it, the mod marks the
   session so `selfreview.py notes` and `reply` print note cards, and draws those. There is no
   merge request, so no band, sidebar, topic card or button ever comes up for it; its other
