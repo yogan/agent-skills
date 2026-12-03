@@ -84,7 +84,7 @@ def remember_piece(repo, target, shows, what):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump({"target": target, "shows": shows, "what": what}, fh)
     os.replace(tmp, path)
-    # A window's numbers start over: the diff notes kept from a closed one go.
+    # The diff notes kept from a closed window go: the window holds what is waiting now.
     note_view.clear_handed(handed_path(repo))
 
 
@@ -93,6 +93,14 @@ def handed_path(repo):
     review-ui mod draws (`note_view.hand_over`); None where the session cannot be told.
     Mirrors threads.py's `handed_path`."""
     return hunk.session_file(os.path.join(STATE_ROOT, "handed"), repo)
+
+
+def numbers_path(cwd=None):
+    """Where the diff notes of this agent's review of the repository at `cwd` keep their
+    numbers (`note_view.numbered`), for the run: `plan` starts it afresh. None where the
+    session cannot be told."""
+    return hunk.session_file(os.path.join(STATE_ROOT, "numbers"), root(cwd)) \
+        if hunk.owner_id() else None
 
 
 def remembered_piece(repo):
@@ -359,7 +367,8 @@ def move_notes(sid, before, old, new, files, cwd=None):
     """
     report = []
     hunk_cache, moves = {}, {}
-    for number, tid, _, _ in threads(before):
+    nums = numbers_path(cwd)
+    for number, tid, _, _ in threads(before, nums):
         thread = [n for n in before if n["id"] == tid or top_of(n, before) == tid]
         head = thread[0]
         if head["side"] != "new" or head["line"] is None:
@@ -375,9 +384,11 @@ def move_notes(sid, before, old, new, files, cwd=None):
         if how == "same" and path == head["file"]:
             continue
         where = f"{head['file']}:{span(head)}"
-        if not recreate(sid, on_file(thread, path), line, moved_label(head, how, path)):
+        copy = recreate(sid, on_file(thread, path), line, moved_label(head, how, path))
+        if not copy:
             report.append(f"#{number} {where} could not be moved; it is still on its old line")
             continue
+        note_view.keep_number(nums, tid, copy)
         still = {n["id"] for n in hunk.notes(sid) or []}
         for n in reversed(thread):
             if n["id"] in still:
@@ -414,8 +425,8 @@ def moved_label(head, how, path=None):
 
 def recreate(sid, thread, line, label):
     """Re-create `thread` (its first note, then its replies) on `line` of its file, the
-    first note labelled `label`. True when it is whole; a copy that cannot be completed is
-    removed again."""
+    first note labelled `label`. The copy's first note's id when it is whole, else None: a
+    copy that cannot be completed is removed again."""
     head = thread[0]
     made = []
     root_id = hunk.add_note(sid, head["file"], line, head["text"], label, side=head["side"])
@@ -435,10 +446,10 @@ def recreate(sid, thread, line, label):
             copy_of[n["id"]] = rid
             made.append(rid)
     if len(made) == len(thread):
-        return True
+        return root_id
     for nid in reversed(made):
         hunk.drop_note(sid, nid)
-    return False
+    return None
 
 
 def restore_notes(sid, kept, old, new, files, cwd=None):
@@ -454,7 +465,8 @@ def restore_notes(sid, kept, old, new, files, cwd=None):
     restored = 0
     gone = bool(old) and not known(old, cwd)
     old = None if gone else old
-    for number, tid, _, _ in threads(kept):
+    nums = numbers_path(cwd)
+    for number, tid, _, _ in threads(kept, nums):
         thread = [n for n in kept if n["id"] == tid or top_of(n, kept) == tid]
         head = thread[0]
         where = f"{head['file']}:{span(head)}"
@@ -467,10 +479,12 @@ def restore_notes(sid, kept, old, new, files, cwd=None):
             if path not in hunk_cache:
                 hunk_cache[path] = changes(old, new, path, cwd, was=head["file"])
             line, how = remap(hunk_cache[path], line, head["end"] or line)
-        if not show_unread(sid, path, cwd) \
-                or not recreate(sid, on_file(thread, path), line, moved_label(head, how, path)):
+        copy = show_unread(sid, path, cwd) \
+            and recreate(sid, on_file(thread, path), line, moved_label(head, how, path))
+        if not copy:
             lost.append((number, where, "the window refused it", thread))
             continue
+        note_view.keep_number(nums, tid, copy)
         restored += 1
         if how != "same" or path != head["file"]:
             report.append(f"#{number} {where} {said(how)}: moved to {to_where(head, path, line)}")
@@ -510,14 +524,14 @@ def is_author(n):
     return n["source"] == "user" or n.get("author", "").startswith(YOU)
 
 
-def threads(all_notes):
-    """[(number, root_id, location, waiting)] for every thread in the window, numbered from 1
-    in the order they were started (`hunk.exchanges`, the author's notes told by
-    `is_author`). `waiting` is what the author has written since the agent last answered in
-    it. A thread that `move_notes` re-created counts as started then, so after an amend the
-    numbers are read afresh."""
+def threads(all_notes, numbers=None):
+    """[(number, root_id, location, waiting)] for every thread in the window, in the order
+    they were started (`hunk.exchanges`, the author's notes told by `is_author`), each with
+    the number it keeps for the run at `numbers` (`numbers_path`; its window's, from 1, where
+    None). `waiting` is what the author has written since the agent last answered in it. A
+    thread that `move_notes` re-created keeps the number of the one it was made from."""
     out = []
-    for e in hunk.exchanges(all_notes, is_author):
+    for e in note_view.numbered(numbers, hunk.exchanges(all_notes, is_author)):
         head = e["root"]
         side = "" if head["side"] == "new" else " (removed line)"
         out.append((e["number"], head["id"], f"{head['file']}:{head['line']}{side}",
@@ -525,15 +539,16 @@ def threads(all_notes):
     return out
 
 
-def open_threads(all_notes):
+def open_threads(all_notes, numbers=None):
     """The threads whose last word is the author's."""
-    return [t for t in threads(all_notes) if t[3]]
+    return [t for t in threads(all_notes, numbers) if t[3]]
 
 
-def resolve(ref, all_notes):
-    """The root id of the thread `ref` names: its number (`2` or `#2`), or the id of any
-    note in it, with or without the part up to its first colon. None if nothing matches."""
-    ts = threads(all_notes)
+def resolve(ref, all_notes, numbers=None):
+    """The root id of the thread `ref` names: its number (`2` or `#2`, as kept at `numbers`),
+    or the id of any note in it, with or without the part up to its first colon. None if
+    nothing matches."""
+    ts = threads(all_notes, numbers)
     num = ref.lstrip("#")
     if num.isdigit():
         return next((tid for n, tid, _, _ in ts if n == int(num)), None)
@@ -678,15 +693,16 @@ def notes(cwd=None):
               "window's copy" if ui.drawn() else
               "the author closed the window: answer these in the chat, where they are "
               "handed over once and then gone from the window's copy")
-    waiting = open_threads(got)
+    # Every thread numbered for the run, in the order they were started.
+    every = note_view.numbered(numbers_path(cwd), hunk.exchanges(got, is_author))
+    waiting = [e for e in every if e["waiting"]]
     if not waiting:
         print("no diff notes awaiting an answer")
     if ui.drawn():
         # Where the mod draws, a card per thread, always the whole exchange: the one place
         # the author reads it next to the answer. One handed over from a closed window is
         # kept, so its answer still goes into its card.
-        cards = [note_card(root(cwd), e, shows, is_work, cwd)
-                 for e in hunk.waiting(got, is_author)]
+        cards = [note_card(root(cwd), e, shows, is_work, cwd) for e in waiting]
         if cards:
             print(note_view.cards_view(handed_path(root(cwd)), cards if sid else [],
                                        [] if sid else cards, is_user=is_author))
@@ -698,7 +714,7 @@ def notes(cwd=None):
     # Open, the thread is in the window: its first words, then the author's since the last
     # answer. Closed, the chat is all that is left of it: the whole exchange.
     blocks = []
-    for e in hunk.waiting(got, is_author):
+    for e in waiting:
         head = e["root"]
         source = piece_source(shows, is_work, head["side"], head["file"], cwd)
         blocks.append(note_view.exchange_md(e, source, whole=not sid,
@@ -741,9 +757,10 @@ def reply(ref, text, cwd=None, replace=False):
     got = hunk.notes(sid)
     if got is None:
         die("the Hunk window did not answer; nothing was posted")
-    tid = resolve(ref, got)
+    nums = numbers_path(cwd)
+    tid = resolve(ref, got, nums)
     if tid is None:
-        listed = ", ".join(f"#{n} {where}" for n, _, where, _ in threads(got)) or "none"
+        listed = ", ".join(f"#{n} {where}" for n, _, where, _ in threads(got, nums)) or "none"
         die(f"no diff note {ref} in the window; its diff notes: {listed}")
     e = exchange_of(tid, got)
     if replace and not hunk.last_answer(e, is_author):
@@ -766,7 +783,7 @@ def reply(ref, text, cwd=None, replace=False):
         die(f"the reply to {ref} cannot be found in the window after posting it")
     print(f"answered {ref}{hunk.replaced(took_back)}")
     if repo:
-        now = exchange_of(tid, after)
+        now = note_view.numbered(nums, [exchange_of(tid, after)])[0]
         card = note_card(repo, now, hunk.mark(sid, SHOWN),
                          hunk.loaded_input(sid) == ("vcs", None), cwd)
         print(note_view.cards_view(None, [card], [], is_user=is_author))
@@ -793,7 +810,8 @@ def point(path, line, text, side="new", cwd=None):
         die(f"{path}:{line} cannot carry a note: it is not a line this piece's diff shows "
             "(or not a file in it). Name that place in the chat instead.")
     after = hunk.notes(sid)
-    found = next((t for t in threads(after or []) if t[1] == nid), None)
+    found = next((t for t in threads(after or [], numbers_path(cwd)) if t[1] == nid),
+                 None)
     if not found:
         die(f"the note on {path}:{line} cannot be found in the window after posting it")
     print(f"pointed out #{found[0]} {found[2]}")
@@ -887,6 +905,12 @@ def close(cwd=None):
 
 
 def plan(cwd=None):
+    """What there is to review; a run starts here, so its diff notes are numbered from 1
+    again (`numbers_path`). Another session's, left behind, go once they are old."""
+    nums = numbers_path(cwd)
+    if nums:
+        hunk.prune_session_files(os.path.dirname(nums))
+    note_view.forget_numbers(nums)
     print(f"base: {base(cwd)[:8]} (merge-base with {default_base(cwd)})")
     cs = commits(cwd)
     for i, (sha, subject) in enumerate(cs, 1):

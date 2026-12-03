@@ -5588,7 +5588,9 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
         self.state = {"topics": [{"id": "t1"}, {"id": "t2"}]}
         mock.patch.object(T, "current_topic", return_value="t1").start()
         mock.patch.object(T, "step_of", return_value="plan").start()
-        mock.patch.object(T, "local_state", return_value=("/state", self.state)).start()
+        # The MR's state folder, where its threads keep their numbers (`numbers_path`).
+        self.state_path = os.path.join(folder.name, "g-p--mr3", "topics.json")
+        mock.patch.object(T, "local_state", return_value=(self.state_path, self.state)).start()
 
     def notes(self, *argv):
         with mock.patch.object(sys, "argv", ["threads.py", "hunk-notes", *argv]), \
@@ -5622,11 +5624,11 @@ class TestNotesHoldTheirTopic(unittest.TestCase):
         self.reply("1")
         self.assertEqual(T.hunk_window(self.state)["by_topic"], {"t2": 2})
         self.assertEqual([n["id"] for n in self.windows["w1"]], ["w:1", "a:1"])          # it stays
-        out = self.notes("t2")
-        self.assertIn("#v1 `q.ts:2`", out)
-        self.assertIn("#v2 `q.ts:4`", out)
-        self.reply("v1")
+        out = self.notes("t2")                          # one count for both windows
+        self.assertIn("#v2 `q.ts:2`", out)
+        self.assertIn("#v3 `q.ts:4`", out)
         self.reply("v2")
+        self.reply("v3")
         self.assertEqual(T.hunk_window(self.state)["by_topic"], {})
 
     def test_a_topic_with_notes_waiting_refuses_until_they_are_answered(self):
@@ -5791,7 +5793,7 @@ class TestNoteCards(unittest.TestCase):
         self.assertNotIn("topic", m)
         out = self.notes("t2")
         self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]],
-                         [("v:1", "v1"), ("v:2", "v2")])
+                         [("v:1", "v2"), ("v:2", "v3")])
         self.assertEqual(hunk.call_args.args[:3], ("/repo", "aaa", "bbb"))  # the pushed fix
 
     def test_an_answered_thread_the_person_wrote_back_in_shows_every_part(self):
@@ -5847,14 +5849,34 @@ class TestNoteCards(unittest.TestCase):
         self.assertEqual([n["text"] for n in T.note_view.handed(T.handed_path("/repo"), "1")["notes"]],
                          ["is this the fix?", "Yes, it caps them."])
 
-    def test_a_thread_kept_from_a_fix_the_window_moved_on_from_takes_a_free_number_and_its_answer(self):
+    def test_a_window_opened_after_a_hand_over_goes_on_from_its_number(self):
+        T.hunk.find_view.return_value = None
+        self.closed()                                          # w:1 handed over as #1
+        T.remember_work("/repo", "t1")                         # a window opened anew
+        T.hunk.find_session.return_value = "w2"
+        self.windows["w2"] = [hnote("w:9", "and this?")]
+        self.assertIn(f"{T.note_view.ICON} #2 · `a.py:3` · t1", self.notes("t1"))
+        self.assertTrue(self.reply("2", "Yes.").startswith("answered #2 under the note on a.py:3"))
+        self.assertEqual(self.windows["w2"][-1]["text"], "Yes.")
+
+    def test_a_new_session_on_the_mr_goes_on_from_the_last_number(self):
+        self.notes("t1")                                       # w:1 #1, v:1 #2, v:2 #3
+        T.hunk.owner_id.return_value = "next"                  # another session, its own window
+        T.hunk.find_view.return_value = None
+        T.hunk.find_session.return_value = "w2"
+        T.remember_work("/repo", "t1")
+        self.windows["w2"] = [hnote("w:9", "and this?")]
+        self.assertIn(f"{T.note_view.ICON} #4 · `a.py:3` · t1", self.notes("t1"))
+        self.assertTrue(self.reply("4", "Yes.").startswith("answered #4 under the note on a.py:3"))
+
+    def test_a_thread_kept_from_a_fix_the_window_moved_on_from_takes_the_next_number_and_its_answer(self):
         T.hunk.keep_moved_notes(T.moved_view_path("/repo"), "t2", ["diff", "old..fix"],
                                 [hnote("m:1", "why here?", "q.ts", 7)])
         out = self.notes("t2")
         self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]],
-                         [("v:1", "v1"), ("v:2", "v2"), ("m:1", "v3")])
-        out = self.reply("v3", "Because the cache is there.")
-        self.assertTrue(out.startswith("answered #v3 in its card"))
+                         [("v:1", "v2"), ("v:2", "v3"), ("m:1", "v4")])
+        out = self.reply("v4", "Because the cache is there.")
+        self.assertTrue(out.startswith("answered #v4 in its card"))
         self.assertIn("**You:**\nwhy here?\n\n**Agent:**\nBecause the cache is there.", out)
         self.assertEqual(len(self.windows["v1"]), 2)                   # nothing went into the window
 

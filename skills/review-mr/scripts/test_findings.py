@@ -5775,7 +5775,37 @@ class TestNoteCards(ViewerCase):
                 F.mark_shown("s1", 1, "t2", ["diff", "aaa..bbb"], "text")      # a window anew
             self.assertIsNone(F.note_view.handed(F.handed_path(1), "1"))
 
-    def test_a_kept_thread_takes_a_number_the_open_window_does_not_hold(self):
+    def test_a_window_opened_after_a_hand_over_goes_on_from_its_number(self):
+        with patch.object(F.hunk, "owner_id", lambda: "me"):
+            F.hunk.mark_open(F.viewer_record_dir(), "mr1")
+            with patch.object(F, "viewer_window", lambda: None), \
+                    patch.object(F.hunk, "installed", lambda: True), \
+                    patch.object(F.hunk, "closed_viewer_threads", lambda repo, tag: (["/k/7.json"], list(self.THREAD))), \
+                    patch.object(F.hunk, "forget_viewer_files", lambda paths: None):
+                self.run_cli("notes")                                       # handed over as #1
+            w = FakeViewer(shows=self.shows())
+            with w.patches():
+                F.mark_shown("s1", 1, "t2", ["diff", "aaa..bbb"], "text")      # a window anew
+            w.notes.append(FakeViewer.note("user:9", "user", "and this?"))
+            with w.patches(), patch.object(F.note_view, "note_hunk", return_value=None):
+                out, _, _ = self.run_cli("notes", "t2")
+                self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:9", "2")])
+                out, _, _ = self.run_cli("reply", "2", "Yes.")
+            self.assertTrue(out.startswith("answered #2 under the note on src/basket.py:4"))
+            self.assertEqual(w.notes[-1]["text"], "Yes.")
+
+    def test_a_new_session_on_the_mr_goes_on_from_the_last_number(self):
+        w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")], shows=self.shows())
+        with w.patches(), patch.object(F.hunk, "owner_id", lambda: "me"):
+            self.run_cli("notes")                                           # #1
+        later = FakeViewer([FakeViewer.note("user:9", "user", "and this?")], shows=self.shows())
+        with later.patches(), patch.object(F.hunk, "owner_id", lambda: "next"):
+            out, _, _ = self.run_cli("notes")
+            self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(out)["notes"]], [("user:9", "2")])
+            out, _, _ = self.run_cli("reply", "2", "Yes.")
+        self.assertTrue(out.startswith("answered #2 under the note on src/basket.py:4"))
+
+    def test_a_kept_thread_takes_the_next_number(self):
         F.save(F.kept_notes_path(self.CTX, 1), [{**FakeViewer.note("user:0", "user", "this went?", file="src/cart.py",
                                                                     line=9, side="old"), "topic": "t2"}])
         w = FakeViewer([FakeViewer.note("user:1", "user", "why a list here?")], shows=self.shows())

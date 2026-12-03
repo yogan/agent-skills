@@ -1216,6 +1216,14 @@ def handed_path(root):
     return hunk.session_file(os.path.join(STATE_ROOT, "handed"), root)
 
 
+def numbers_path(state_path):
+    """Where the note threads of the MR whose state is at `state_path` keep their numbers
+    (`note_view.numbered`), both windows' from the one count: with its review state, so a
+    later session on the MR goes on from the last. None without a state. Mirrors
+    findings.py's."""
+    return os.path.join(os.path.dirname(state_path), "note-numbers.json") if state_path else None
+
+
 def note_card(root, e, load, ref, topic):
     """`card_md`'s card of the thread `e` (`hunk.exchanges`), written with the window holding
     `load`: the working diff (`hunk.WORKING_DIFF`), on the working tree and HEAD as
@@ -2101,11 +2109,11 @@ def close_work_window(root, sid):
     return True
 
 
-def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None):
+def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None, numbers=None):
     """`hunk-reply`: answer the thread `ref` (`hunk-notes`' number: `<n>` in the working-diff
-    window, `v<n>` in the view window) under the note it answers (`hunk.answer`), in its
-    window; the line saying so. `replace` takes the agent's last answer there back. Mirrors
-    findings.py's `reply_note`.
+    window, `v<n>` in the view window, as kept at `numbers`, `numbers_path`) under the note it
+    answers (`hunk.answer`), in its window; the line saying so. `replace` takes the agent's
+    last answer there back. Mirrors findings.py's `reply_note`.
 
     Where the mod draws, the thread's note card follows the line, the answer in it, read back
     from the window; and a thread handed over from a window closed since (`handed_path`)
@@ -2119,8 +2127,8 @@ def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None):
         sid = found[0] if found else None
     else:
         sid = (root and owner and hunk.installed() and hunk.find_session(root, owner)) or None
-    # A thread handed over from a closed window: kept, while the mod draws, under a number
-    # no open window holds (`note_view.hand_over`).
+    # A thread handed over from a closed window: kept, while the mod draws, under its number
+    # (`note_view.hand_over`).
     is_handed = ui.drawn() and note_view.handed(handed_path(root), ref)
     if not sid and is_handed:
         return note_view.answer_in_card(handed_path(root), ref, text, replace, extra) or die(
@@ -2130,7 +2138,8 @@ def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None):
     got = hunk.notes(sid)
     if got is None:
         die("the Hunk window did not answer; nothing was posted")
-    e = next((e for e in hunk.exchanges(got) if num.isdigit() and e["number"] == int(num)), None)
+    e = next((e for e in note_view.numbered(numbers, hunk.exchanges(got))
+              if num.isdigit() and e["number"] == int(num)), None)
     if not e and is_handed:
         return note_view.answer_in_card(handed_path(root), ref, text, replace, extra) or die(
             f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")
@@ -2157,8 +2166,8 @@ def reply_in_viewer(root, ref, text, replace=False, extra=None, state=None):
 
 
 def remember_view(root, topic, load):
-    """The view window now shows `load` (a pushed fix's range) for `topic`. A window's numbers
-    start over: the threads kept from a closed one (`handed_path`) go."""
+    """The view window now shows `load` (a pushed fix's range) for `topic`. The threads kept
+    from a closed one (`handed_path`) go."""
     note_view.clear_handed(handed_path(root))
     hunk.mark_open(VIEW_DIR, root)
     path = hunk.session_file(VIEW_DIR, root)
@@ -2253,8 +2262,7 @@ def work_topic_path(root):
 def remember_work(root, topic):
     """The working-diff window now shows `topic`'s fix: the notes written in it, and those it
     leaves once closed, are that topic's. Until `forget_work`, the state reads its notes
-    (`notes_may_wait`). Its numbers start over: the threads kept from a closed window
-    (`handed_path`) go."""
+    (`notes_may_wait`). The threads kept from a closed window (`handed_path`) go."""
     note_view.clear_handed(handed_path(root))
     path = work_topic_path(root)
     if path:
@@ -4848,6 +4856,16 @@ def main():
         work, view = u["work"], u["view"]
         work_mine, view_mine = mine(work["topic"]), mine(view["topic"])
         moved = [e for e in u["moved_waiting"] if mine(e["root"].get("topic"))]
+        # Numbered for good, both windows from one count (`numbers_path`): every thread, the
+        # working-diff window's first, each window's in the order they were started there.
+        nums = numbers_path(_path)
+        note_view.numbered(nums, [*hunk.exchanges(work["live"]), *work["left_waiting"],
+                                  *hunk.exchanges(view["live"]), *view["closed_waiting"], *moved])
+        work = {**work, **{k: note_view.numbered(nums, work[k])
+                           for k in ("waiting", "left_waiting")}}
+        view = {**view, **{k: note_view.numbered(nums, view[k])
+                           for k in ("waiting", "closed_waiting")}}
+        moved = note_view.numbered(nums, moved)
         # A window still open holds its threads: each is numbered there for `hunk-reply`, and
         # stays. One closed since hands its waiting threads over whole, once: the chat is all
         # that is left of them.
@@ -4872,11 +4890,9 @@ def main():
                                   e["root"].get("topic")) for e in moved),
                       *(note_card(root, e, view["load"], f"v{e['number']}", view["topic"])
                         for e in (view["closed_waiting"] if view_mine else []))]
-            taken = ([str(e["number"]) for e in hunk.exchanges(work["live"])] if work["sid"] else []) + \
-                ([f"v{e['number']}" for e in hunk.exchanges(view["live"])] if view["sid"] else [])
             if live or handed:
                 extra = {"review": review_of(state)} if state else {}
-                print(note_view.cards_view(handed_path(root), live, handed, extra, taken))
+                print(note_view.cards_view(handed_path(root), live, handed, extra))
                 print(note_view.names_line(note_names(state)))
         elif blocks:
             print(critical_manifest.with_manifest(note_view.notes_md(blocks)))
@@ -4906,9 +4922,10 @@ def main():
         text = args.text if args.text != "-" else sys.stdin.read()
         if not text.strip():
             die("nothing to answer with")
-        _path, state = local_state(args.iid) if ui.drawn() else (None, None)
+        path, state = local_state(args.iid)
         print(reply_in_viewer(root, args.number, text.strip(), args.replace,
-                              {"review": review_of(state)} if state else {}, state))
+                              {"review": review_of(state)} if state and ui.drawn() else {},
+                              state, numbers_path(path)))
         return
 
     if cmd == "hunk-window":

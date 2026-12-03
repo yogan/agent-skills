@@ -17,6 +17,7 @@ import subprocess
 
 from lib import critical_manifest, hunk, ui
 from lib.fences import fence, lang_for
+from lib.mr_common import held
 from lib.snippet import MAX_BACKTRACK, open_construct
 
 # The note's icon, as the card's Read hunk notes press draws it (md-note_text_outline). It
@@ -270,25 +271,92 @@ def cards_md(cards, extra=None):
     return view
 
 
-def cards_view(store, live, handed, extra=None, taken=(), is_user=hunk.from_user):
+def cards_view(store, live, handed, extra=None, is_user=hunk.from_user):
     """The view a skill's notes command prints where the mod draws: a note card per thread
     (`card_md`), each a dict of `key`, `ref`, `topic`, `notes` and `hunk`, and optionally
     `label`. Those of a window still open (`live`) are answered there by number; those
     `handed` over whole from one closed since are kept at `store` (`hand_over`), so an answer
-    still goes into their card, by a number no open window holds (`taken`). `is_user` tells
-    whose each note is (`hunk.exchanges`)."""
+    still goes into their card. `is_user` tells whose each note is (`hunk.exchanges`)."""
     if handed and store:
-        handed = hand_over(store, handed, taken)
+        handed = hand_over(store, handed)
     cards = [{**c, "md": card_md(hunk.exchanges(c["notes"], is_user)[0], c["hunk"], c["ref"],
                                  c["topic"], is_user, c.get("label"))}
              for c in [*live, *handed]]
     return cards_md(cards, extra)
 
 
+# A thread's number, for good: the one it is answered by (`reply`) and the one its card in
+# the chat shows. A window numbers its threads from 1 (`hunk.exchanges`), so a second window,
+# or one opened after the first was closed, would give a new thread a number an older card
+# in the chat still shows, and an answer by that number would go to the wrong thread. Each
+# skill keeps the numbers it gave out instead, as long as its cards can still be answered:
+# the MR skills with the MR's review state, across sessions; self-review for one run.
+
+def _numbers(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    got = data.get("numbers") if isinstance(data, dict) else None
+    return {k: v for k, v in got.items() if isinstance(v, int)} if isinstance(got, dict) else {}
+
+
+def _renumber(path, change):
+    """`change` the {root note id: number} kept at `path` (it says whether it changed any),
+    read and written back under the file's lock, so two runs at once each see the other's
+    numbers; the numbers as they are now."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with held(path):
+        got = _numbers(path)
+        if change(got):
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"numbers": got}, fh, indent=2)
+            os.replace(tmp, path)
+    return got
+
+
+def numbered(path, exchanges):
+    """`exchanges` (`hunk.exchanges`), each with the number its thread keeps at `path` in
+    place of its window's: one numbered before keeps it, a new one gets the next after the
+    highest given out, in the order they come. Unchanged where `path` is None (the session
+    cannot be told): its window's numbers, then."""
+    if not path or not exchanges:
+        return exchanges
+
+    def add(got):
+        new = [e["root"]["id"] for e in exchanges if e["root"]["id"] not in got]
+        for i, key in enumerate(dict.fromkeys(new), max(got.values(), default=0) + 1):
+            got[key] = i
+        return bool(new)
+    got = _renumber(path, add)
+    return [{**e, "number": got[e["root"]["id"]]} for e in exchanges]
+
+
+def keep_number(path, was, now):
+    """The thread whose first note is `now` keeps the number of the one `was`: the same
+    thread, written anew where the window cannot move a note (`numbered`)."""
+    if not path:
+        return
+
+    def carry(got):
+        if was not in got or got.get(now) == got[was]:
+            return False
+        got[now] = got[was]
+        return True
+    _renumber(path, carry)
+
+
+def forget_numbers(path):
+    """The numbers kept at `path` go: the next thread is #1 again (`numbered`)."""
+    hunk.forget_notes(path or "")
+
+
 # The threads handed over from a Hunk window the person closed, kept where the mod draws so
 # an answer can go into the thread's card when no window can take it. One file per skill
-# session (`hunk.session_file`), cleared whenever the skill opens a window anew: a window's
-# numbers start over there, and a number kept from before would answer the wrong thread.
+# session (`hunk.session_file`), cleared whenever the skill opens a window anew. A thread's
+# number is its own for good (`numbered`), so a kept one is told by it from every other.
 
 def _handed(path):
     try:
@@ -308,38 +376,20 @@ def _keep_handed(path, threads):
     os.replace(tmp, path)
 
 
-def _ref_parts(ref):
-    m = re.match(r"^(\D*)(\d+)$", str(ref or ""))
-    return (m.group(1), int(m.group(2))) if m else ("", 0)
-
-
-def hand_over(path, entries, taken=()):
+def hand_over(path, entries):
     """Keep `entries` at `path`, each a thread handed over whole: `key` (its first note's
-    id), `ref` (its number in the window it was written in), `notes` (all of it, oldest
-    first), `topic`, `hunk` (`note_hunk`). The entries, each with the number it is answered
-    by now: its window's, unless another thread kept here or in `taken` (a window still open)
-    has it, else the next free one after them. A thread kept already keeps its number."""
+    id), `ref` (its number, `numbered`), `notes` (all of it, oldest first), `topic`, `hunk`
+    (`note_hunk`). A thread kept already is brought up to date. The entries as kept."""
     kept = _handed(path)
     by_key = {t["key"]: t for t in kept}
-    out = []
     for e in entries:
-        old = by_key.get(e["key"])
-        if old:
-            old.update({**e, "ref": old["ref"]})
-            out.append(old)
-            continue
-        used = {str(t["ref"]) for t in kept} | {str(r) for r in taken}
-        ref = str(e.get("ref") or "")
-        if not ref or ref in used:
-            prefix = _ref_parts(ref)[0]
-            top = max([_ref_parts(r)[1] for r in used if _ref_parts(r)[0] == prefix] + [0])
-            ref = f"{prefix}{top + 1}"
-        t = {**e, "ref": ref}
-        kept.append(t)
-        by_key[t["key"]] = t
-        out.append(t)
+        if e["key"] in by_key:
+            by_key[e["key"]].update(e)
+        else:
+            kept.append(dict(e))
+            by_key[e["key"]] = kept[-1]
     _keep_handed(path, kept)
-    return out
+    return [by_key[e["key"]] for e in entries]
 
 
 def handed(path, ref):
@@ -391,5 +441,5 @@ def answer_in_card(path, ref, text, replace=False, extra=None, is_user=hunk.from
 
 
 def clear_handed(path):
-    """The kept threads go: a window opens anew, and its numbers start over."""
+    """The kept threads go: a window opens anew."""
     hunk.forget_notes(path or "")

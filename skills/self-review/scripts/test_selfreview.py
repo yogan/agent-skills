@@ -27,6 +27,8 @@ os.environ["REVIEW_UI_DRAWN"] = "0"
 
 import selfreview as S  # noqa: E402
 
+NUMBERS_PATH = S.numbers_path       # `setUpModule` stands it in for all but its own tests
+
 
 def setUpModule():
     """Never read the notes the keep-notes Hunk extension saved on this machine, which would
@@ -44,6 +46,11 @@ def setUpModule():
     fmt = patch.object(S.hunk, "formatted_dir", lambda: os.path.join(state.name, "fmt"))
     fmt.start()
     unittest.addModuleCleanup(fmt.stop)
+    # Each diff note by its window's number, whichever session runs this: a test of the
+    # numbers kept for the run gives them a file of its own (`TestNumbersForTheRun`).
+    nums = patch.object(S, "numbers_path", lambda cwd=None: None)
+    nums.start()
+    unittest.addModuleCleanup(nums.stop)
 
 
 def sh(*args, cwd):
@@ -966,6 +973,43 @@ class TestNoteCards(ClosedWindowRig):
         self.assertNotIn("**You:**", said)
         self.assertIn("> rename it", said)
         self.assertEqual(answered, "answered 1\n")
+
+
+class TestNumbersForTheRun(ClosedWindowRig):
+    """A diff note's number is its own for the run: a thread in a later window goes on from
+    the last number given, and the next run starts at #1 again."""
+
+    open_window = TestNoteCards.open_window
+
+    def setUp(self):
+        super().setUp()
+        for p in (patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}),
+                  patch.object(S, "numbers_path", NUMBERS_PATH)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.sha = S.commits(self.clone)[0][0]
+
+    NEW = parsed(note("user:9", "user", "and this?", line=2, at="9"))
+
+    def test_a_window_after_a_hand_over_goes_on_from_its_number(self):
+        self.remember("1", self.sha)
+        self.assertIn(f"{S.note_view.ICON} #1 · `f.txt:2`", self.run_cmd(S.notes)[0])
+        self.kept = []
+        self.open_window(self.NEW)
+        said, _ = self.run_cmd(S.notes)
+        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(said)["notes"]], [("user:9", "2")])
+        said, refused = self.run_cmd(S.reply, "2", "Yes.")
+        self.assertFalse(refused, said)
+        self.assertEqual(self.live[-1]["text"], "Yes.")
+
+    def test_a_new_run_starts_at_one(self):
+        self.open_window(self.THREAD)
+        self.run_cmd(S.notes)                                          # user:1 is #1
+        self.open_window(self.NEW)
+        self.assertIn("#2", self.run_cmd(S.notes)[0])
+        self.run_cmd(S.plan)                                           # the next run
+        said, _ = self.run_cmd(S.notes)
+        self.assertEqual([(n["key"], n["ref"]) for n in manifest_of(said)["notes"]], [("user:9", "1")])
 
 
 class TestPoint(unittest.TestCase):

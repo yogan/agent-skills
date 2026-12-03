@@ -3952,8 +3952,7 @@ def keep_viewer_notes(ctx, iid, topic, notes, load=None):
 
 def mark_shown(sid, iid, tid, args, text):
     """Record on the window that it now shows `args` for topic `tid`, holding the diff
-    `text`. Its numbers start over: the threads kept from a closed window (`handed_path`)
-    go."""
+    `text`. The threads kept from a closed window (`handed_path`) go."""
     note_view.clear_handed(handed_path(iid))
     hunk.mark_open(viewer_record_dir(), f"mr{iid}")
     # What it shows, beside the window's own mark: once the user closed it, its notes are
@@ -4009,6 +4008,14 @@ def handed_path(iid):
     return hunk.session_file(os.path.join(viewer_record_dir(), "handed"), f"mr{iid}")
 
 
+def numbers_path(ctx, iid):
+    """Where MR `iid`'s note threads keep their numbers (`note_view.numbered`): with its
+    review state, so a later session on the MR goes on from the last. None without an MR.
+    Mirrors threads.py's."""
+    return state_file(STATE_ROOT, ctx["slug"], iid, "note-numbers.json", False) \
+        if ctx and iid is not None else None
+
+
 def note_card(ctx, iid, e, load, ref, topic):
     """`card_md`'s card of the thread `e` (`hunk.exchanges`), written with the window holding
     `load` (a commit range of the review's worktree): the `key`, `ref`, `topic` and `hunk`
@@ -4055,24 +4062,28 @@ def viewer_notes(ctx, iid, tid=None, current=None, names=(), extra=None):
             e, shown_source(ctx, iid, load, head["side"], head["file"]), whole=whole,
             number=None if whole else e["number"], label=label)
     in_window = mine(u["topic"])
+    # Every thread in the window numbered first, in the order they were started there.
+    nums = numbers_path(ctx, iid)
+    note_view.numbered(nums, hunk.exchanges(u["live"]))
+    waiting = note_view.numbered(nums, u["waiting"] if in_window else [])
     blocks = [block(e, shows.get("load"), tref(u["topic"]) if u["topic"] else "?", False)
-              for e in (u["waiting"] if in_window else [])]
-    kept = [e for e in hunk.waiting(u["kept"]) if mine(e["root"].get("topic"))]
+              for e in waiting]
+    kept = note_view.numbered(nums, [e for e in hunk.waiting(u["kept"])
+                                     if mine(e["root"].get("topic"))])
     blocks += [block(e, e["root"].get("load"),
                      tref(e["root"]["topic"]) if e["root"].get("topic") else "", True)
                for e in kept]
     closed_mine = mine(u["closed_topic"])
     last = last_shown(iid)
-    closed = hunk.waiting(u["closed"]) if closed_mine else []
+    closed = note_view.numbered(nums, hunk.waiting(u["closed"]) if closed_mine else [])
     if ui.drawn():
         live = [note_card(ctx, iid, e, shows.get("load"), str(e["number"]), u["topic"])
-                for e in (u["waiting"] if in_window else [])]
+                for e in waiting]
         handed = [*(note_card(ctx, iid, e, e["root"].get("load"), str(e["number"]),
                               e["root"].get("topic")) for e in kept),
                   *(note_card(ctx, iid, e, last.get("load"), str(e["number"]), u["closed_topic"])
                     for e in closed)]
-        taken = [str(e["number"]) for e in hunk.exchanges(u["live"])] if sid else []
-        blocks = [note_view.cards_view(handed_path(iid), live, handed, extra, taken)] \
+        blocks = [note_view.cards_view(handed_path(iid), live, handed, extra)] \
             if live or handed else []
     else:
         blocks += [block(e, last.get("load"),
@@ -4242,7 +4253,8 @@ def reply_note(number, text, replace=False, ctx=None, iid=None, extra=None):
     got = hunk.notes(sid)
     if got is None:
         die("the Hunk window did not answer; nothing was posted")
-    e = next((e for e in hunk.exchanges(got) if ref.isdigit() and e["number"] == int(ref)), None)
+    e = next((e for e in note_view.numbered(numbers_path(ctx, iid), hunk.exchanges(got))
+              if ref.isdigit() and e["number"] == int(ref)), None)
     if not e and is_handed:
         return note_view.answer_in_card(handed_path(iid), ref, text, replace, extra) or die(
             f"#{ref} holds no answer of yours since the user last wrote: nothing to replace")

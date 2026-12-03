@@ -227,15 +227,13 @@ class TestHanded(unittest.TestCase):
         return {"key": key, "ref": ref, "notes": notes or [note(key, f"note {key}")],
                 "topic": "t1", "hunk": None}
 
-    def test_a_thread_keeps_its_window_number_unless_taken_then_takes_the_next_free(self):
-        got = note_view.hand_over(self.path, [self.entry("n1", "1"), self.entry("n2", "2")])
-        self.assertEqual([t["ref"] for t in got], ["1", "2"])
-        later = note_view.hand_over(self.path, [self.entry("n3", "1"), self.entry("n4", "v1")],
-                                    taken=["v1"])
-        self.assertEqual([t["ref"] for t in later], ["3", "v2"])
-        again = note_view.hand_over(self.path, [self.entry("n1", "5")])
-        self.assertEqual(again[0]["ref"], "1")
-        self.assertEqual(note_view.handed(self.path, "#3")["key"], "n3")
+    def test_a_thread_is_kept_by_its_number_and_brought_up_to_date(self):
+        got = note_view.hand_over(self.path, [self.entry("n1", "1"), self.entry("n2", "v2")])
+        self.assertEqual([t["ref"] for t in got], ["1", "v2"])
+        later = note_view.hand_over(self.path, [self.entry("n1", "1", [note("n1", "edited")])])
+        self.assertEqual(later[0]["notes"][0]["text"], "edited")
+        self.assertEqual(note_view.handed(self.path, "#v2")["key"], "n2")
+        self.assertEqual(len(json.load(open(self.path))["threads"]), 2)
         self.assertIsNone(note_view.handed(self.path, "9"))
 
     def test_an_answer_goes_under_the_person_s_last_note_and_replace_takes_the_last_back(self):
@@ -263,6 +261,52 @@ class TestHanded(unittest.TestCase):
         note_view.clear_handed(self.path)
         self.assertIsNone(note_view.handed(self.path, "1"))
         self.assertFalse(os.path.exists(self.path))
+
+
+class TestNumbered(unittest.TestCase):
+    """A thread's number, kept for good: no two threads ever show the same one."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp(prefix="test-note-view-numbers-")
+        self.addCleanup(subprocess.run, ["rm", "-rf", d])
+        self.path = os.path.join(d, "mr1", "note-numbers.json")
+
+    @staticmethod
+    def window(*ids):
+        return [{"number": i, "root": {"id": key}, "notes": [], "waiting": []}
+                for i, key in enumerate(ids, 1)]
+
+    def numbers(self, *ids):
+        return [e["number"] for e in note_view.numbered(self.path, self.window(*ids))]
+
+    def test_new_threads_take_the_next_numbers_in_the_order_they_come(self):
+        self.assertEqual(self.numbers("a", "b"), [1, 2])
+
+    def test_a_thread_keeps_its_number_wherever_it_is_listed(self):
+        self.numbers("a", "b")
+        self.assertEqual(self.numbers("b", "a"), [2, 1])
+
+    def test_a_second_window_goes_on_from_the_first(self):
+        self.numbers("a", "b")
+        self.assertEqual(self.numbers("c"), [3])          # its window numbers it 1
+
+    def test_a_file_a_previous_session_left_goes_on(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as fh:
+            json.dump({"numbers": {"old": 4}}, fh)
+        self.assertEqual(self.numbers("old", "new"), [4, 5])
+
+    def test_a_copy_keeps_the_number_of_the_thread_it_was_made_from(self):
+        self.numbers("a", "b")
+        note_view.keep_number(self.path, "a", "a2")
+        self.assertEqual(self.numbers("b", "a2", "c"), [2, 1, 3])
+
+    def test_forgotten_they_start_from_one_and_without_a_path_the_window_s_stay(self):
+        self.numbers("a", "b")
+        note_view.forget_numbers(self.path)
+        self.assertEqual(self.numbers("c"), [1])
+        self.assertEqual([e["number"] for e in note_view.numbered(None, self.window("x", "y"))],
+                         [1, 2])
 
 
 if __name__ == "__main__":
