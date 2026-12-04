@@ -613,9 +613,10 @@ READ_NOTES = "Read hunk notes (1)"
 # A short sentence in its place is allowed, so only the dot itself is looked for.
 NO_DOT = Expect(r"^[ \t]*(?:⏺[ \t]*)?·[ \t]*$", absent=True)
 # No Hunk window holds the scenario's checkout any more: the person closed it, or the skill did.
+# A window the skill closes leaves Hunk's list a moment later, longer with other runs beside it.
 NO_HUNK_WINDOW = Check("hunk session list --json | python3 -c 'import json,os,sys; r=os.path.realpath(\".\"); "
                        "print(sum(s.get(\"repoRoot\") == r for s in json.load(sys.stdin)[\"sessions\"]))'",
-                       r"^0$")
+                       r"^0$", wait=15)
 
 # MR !3's t1 fixed, a question on the fix in the diff viewer, answered there and in its card
 # before the push; then one on the pushed fix, in a window the person closes before the answer.
