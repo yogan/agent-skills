@@ -40,8 +40,10 @@ def live(pairs):
 
 
 def show(sid, key):
-    """The window on note `key`, in front. False where Hunk could not navigate to it."""
-    if not hunk.navigate_note(sid, key):
+    """The window on note `key`, in front: at the place the window reports for it now, as a
+    note can move with its line. False where the note is gone or Hunk could not go there."""
+    n = next((n for n in hunk.notes(sid) or [] if n["id"] == key), None)
+    if not n or not hunk.navigate_to(sid, n["file"], n["side"], n["line"]):
         return False
     hunk.focus_window(sid)
     return True

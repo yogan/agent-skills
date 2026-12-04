@@ -23,8 +23,9 @@ class Viewer:
     the window does not answer); the viewer of `s1` in pane %4, this agent in pane %1 of tmux
     session $1, watched by client /dev/ttys007, another person's /dev/ttys001 in $0."""
 
-    def __init__(self, windows, navigates=True, keeps=()):
+    def __init__(self, windows, navigates=True, keeps=(), kept=()):
         self.windows, self.navigates, self.keeps, self.calls = windows, navigates, keeps, []
+        self.kept = list(kept)      # notes only the keep-notes extension's file holds
 
     def run(self, argv, timeout=None, stdin=None):
         self.calls.append(argv)
@@ -46,7 +47,8 @@ class Viewer:
 
     @contextlib.contextmanager
     def on(self):
-        with patch.object(hunk, "_run", self.run), patch.object(hunk, "_unlisted", lambda sid, listed: []), \
+        with patch.object(hunk, "_run", self.run), \
+                patch.object(hunk, "_unlisted", lambda sid, listed: [n for n in self.kept if n["id"] not in listed]), \
                 patch.dict(os.environ, {"TMUX_PANE": "%1"}):
             yield
 
@@ -72,19 +74,42 @@ class TestLive(unittest.TestCase):
 
 class TestShow(unittest.TestCase):
 
-    def test_the_window_goes_to_the_note_then_comes_to_the_front_for_this_agent_s_terminal(self):
-        v = Viewer({})
+    def navigated(self, v):
+        return [c for c in v.calls if c[:3] == ["hunk", "session", "navigate"]]
+
+    def test_the_window_goes_to_the_note_s_place_then_comes_to_the_front_for_this_agent_s_terminal(self):
+        v = Viewer({"s1": [comment("n1")]})
         with v.on():
             self.assertTrue(note_window.show("s1", "n1"))
-        self.assertEqual(v.calls[0], ["hunk", "session", "navigate", "s1", "--comment", "n1", "--json"])
+        # By its file and line, never `--comment`: Hunk knows only the agent's notes by id.
+        self.assertEqual(self.navigated(v), [["hunk", "session", "navigate", "s1", "--file", "a.py",
+                                              "--new-line", "3", "--json"]])
         tmux = [c for c in v.calls if c[0] == "tmux"]
         self.assertIn(["tmux", "select-window", "-t", "%4"], tmux)
         # Only the client that watches this agent's own session is switched.
         self.assertEqual([c for c in tmux if c[1] == "switch-client"],
                          [["tmux", "switch-client", "-c", "/dev/ttys007", "-t", "%4"]])
 
+    def test_a_person_s_note_only_the_extension_holds_is_found_by_its_place_on_the_old_side(self):
+        # As a live window answers: the person's note missing from `comment list`, the
+        # agent's answer under it there.
+        v = Viewer({"s1": [comment("mcp:1", parent="user:1", source="agent", author="agent")]},
+                   kept=[{"id": "user:1", "source": "user", "file": "b.py", "side": "old",
+                          "line": 7, "text": "gone?", "createdAt": "0"}])
+        with v.on():
+            self.assertTrue(note_window.show("s1", "user:1"))
+        self.assertEqual(self.navigated(v), [["hunk", "session", "navigate", "s1", "--file", "b.py",
+                                              "--old-line", "7", "--json"]])
+
+    def test_a_note_gone_from_the_window_is_not_gone_to(self):
+        v = Viewer({"s1": [comment("n2")]})
+        with v.on():
+            self.assertFalse(note_window.show("s1", "n1"))
+        self.assertEqual(self.navigated(v), [])
+        self.assertFalse([c for c in v.calls if c[0] == "tmux"])
+
     def test_a_note_hunk_cannot_go_to_leaves_the_window_where_it_is_and_says_so(self):
-        v = Viewer({}, navigates=False)
+        v = Viewer({"s1": [comment("n1")]}, navigates=False)
         err = io.StringIO()
         with v.on(), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
             note_window.main(["show", "--", "s1", "n1"])

@@ -658,6 +658,22 @@ REWORK_NOTES = [
             Expect(button('“Fixed” + resolve'), region="screen", wait=60),
 ]
 
+def hunk_to(path):
+    """A check that moves the Hunk window beside this claude to the first hunk of `path`, as a
+    person scrolling away would: the window is the one Hunk session whose terminal is a pane on
+    this scenario's tmux server (its `$TMUX`), told apart from other scenarios' windows by the
+    pane's tty, which no two servers share."""
+    return Check(
+        "python3 -c 'import json, subprocess as sp, sys; "
+        "run = lambda *a: sp.run(list(a), capture_output=True, text=True); "
+        "ttys = set(run(\"tmux\", \"list-panes\", \"-a\", \"-F\", \"#{pane_tty}\").stdout.split()); "
+        "ours = [s[\"sessionId\"] for s in json.loads(run(\"hunk\", \"session\", \"list\", \"--json\").stdout)[\"sessions\"] "
+        "if any(l.get(\"tty\") in ttys for l in (s.get(\"terminal\") or {}).get(\"locations\", []))]; "
+        "print(\"moved\", sum(run(\"hunk\", \"session\", \"navigate\", s, \"--file\", sys.argv[1], \"--hunk\", \"1\").returncode == 0 "
+        f"for s in ours))' {path}",
+        r"^moved 1$")
+
+
 # MR !2 waiting on its author, t1 fixed by Alice's push: the fix in the diff viewer from the
 # sidebar, a question on one of its lines, answered there and in its card.
 REVIEW_NOTES = [
@@ -676,11 +692,14 @@ REVIEW_NOTES = [
             NO_DOT,
             # Answered, nothing waits on it any more.
             Expect(r"Read hunk notes", region="screen", absent=True, wait=30),
-            # The thread is still in its window, so its card leads there: a real `navigate
-            # --comment` against the open window, which the toast would report failing.
+            # The thread is still in its window, so its card leads there. The window moved to
+            # another file first, so the note is out of view until the press brings it back:
+            # an absent toast proves nothing, as it may be gone before the screen is looked at.
             Expect(button("Show note in hunk"), region="main", wait=15),
+            hunk_to("src/routes/protected.tsx"),
+            Expect(r"Is one client per session", window=HUNK, absent=True),
             press("Show note in hunk", region="main"),
-            Expect(r"could not show", region="screen", absent=True, wait=3),
+            Expect(r"Is one client per session", window=HUNK, wait=15),
             Expect(HUNK_ANSWER, window=HUNK),
             # The answer is the last word, so the person can be done with it: the thread goes
             # from the window, and its card folds to its header line.

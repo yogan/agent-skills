@@ -973,11 +973,17 @@ def drop_note(session_id, note_id):
     return rc == 0
 
 
-def navigate_note(session_id, note_id):
-    """Move the window to note `note_id` (the hunk it is on, scrolled to it). True if it did."""
-    if not note_id:
+def navigate_to(session_id, path, side, line):
+    """Move the window to `line` of `path`, on `side` ("new" or "old"), as `notes` reports a
+    note's place. True if it did.
+
+    By place, never by a note's id: `navigate --comment` knows only the comments Hunk lists
+    live, the agent's, while a note the person typed is held by the keep-notes extension and
+    is "no live comment" to it."""
+    if not path or not line:
         return False
-    rc, _ = _run(["hunk", "session", "navigate", session_id, "--comment", note_id, "--json"])
+    rc, _ = _run(["hunk", "session", "navigate", session_id, "--file", path,
+                  "--old-line" if side == "old" else "--new-line", str(line), "--json"])
     return rc == 0
 
 
