@@ -94,6 +94,9 @@ Then start a new session. On Claude Code, for `review-mr` and `rework-mr`:
   claude plugin install review-ui@yogan-agent-skills
   ```
 
+  Its buttons and sidebar take clicks only in Claude Code's fullscreen interface: switch to it
+  with `/tui fullscreen`. In the classic one, clicks do not reach them.
+
 - **Without the mod, a `Stop` hook** that makes the model paste the skills' views instead of
   paraphrasing them. It is one symlink and one settings entry: [`hooks/README.md`](hooks/README.md).
   Where the mod is loaded, the hook stands down by itself.
