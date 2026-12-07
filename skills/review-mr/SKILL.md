@@ -41,7 +41,8 @@ one line ("Post + resolve on the card does both"). Never answer that you cannot 
 resolve: that reads as a dead end, and the press is one click away. Never offer that line
 unasked: a "press Post to post it" under a card is exactly the noise above. Where you would ask the
 question a button answers, end on your recommendation instead, or on what you just did. Show a
-topic with the `show_topic` tool where you have it, in place of `quote <t> --focus`.
+topic with the `show_topic` tool where you have it, called as `{"topic": "<t>"}`, in place of
+`quote <t> --focus`.
 
 **Card text is markdown, written to the person reading the card.** Whatever you store for a
 card to show (`--why`, `--text`) has every identifier, path, value and `file:line` in
@@ -758,7 +759,7 @@ card a press brings up carries one.
 
 A topic whose news could not be judged that way reaches you as the user's `Judge the news on
 <t>` prompt. Read the whole thread (`bodies <t>`) and the change since the comment (`diff <t>`), store the
-judgment, then show the topic (`show_topic`):
+judgment, then show the topic (`show_topic` with `{"topic": "<t>"}`):
 
 ```bash
 python3 $SD/findings.py verdict <t> settled --asked '<what the comment asked for>' --did '<what the author did>' --text '<why it holds>' --iid <n>
