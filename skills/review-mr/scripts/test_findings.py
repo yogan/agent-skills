@@ -1998,6 +1998,46 @@ class TestStateForTheMod(unittest.TestCase):
                 F.keep_author_fixes(state, wt, 7)
                 self.assertEqual([t["fix_kept"] for t in F.state_json(state)["topics"]], [False, False])
 
+    def test_a_push_force_pushed_away_before_the_worktree_fetched_is_fetched_by_hash(self):
+        """Bob pushed the topic's fix, then force-pushed a rewrite before the review fetched:
+        the fix's commit is on no branch, so no fetch of the MR's brought it, and the sidebar
+        had no Show in hunk for it. The remote still has it, as GitLab keeps every version."""
+        with tempfile.TemporaryDirectory() as root:
+            origin, wt = os.path.join(root, "origin"), os.path.join(root, "wt")
+
+            def git(repo, *a):
+                return subprocess.run(["git", "-C", repo, *a], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git(root, "init", "-q", origin)
+            for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false"),
+                         ("uploadpack.allowAnySHA1InWant", "true")):
+                git(origin, "config", k, v)
+            with open(os.path.join(origin, "a.ts"), "w") as fh:
+                fh.write("one\n")
+            git(origin, "add", ".")
+            git(origin, "commit", "-qm", "c")
+            before = git(origin, "rev-parse", "HEAD")
+            git(origin, "commit", "-q", "--allow-empty", "-m", "the author's fix")
+            after = git(origin, "rev-parse", "HEAD")
+            # Replaced on the branch, held by a ref of the remote's own, as GitLab's keep-around.
+            git(origin, "update-ref", "refs/keep-around/" + after, after)
+            git(origin, "reset", "-q", "--hard", before)
+            git(root, "clone", "-q", "file://" + origin, wt)  # only what a branch reaches
+            self.assertFalse(F.fix_refs.has_commit(wt, after))
+            state = new_state()
+            state["iid"] = 7
+            F.add_topic(state, summary="a", file="a.ts", line=1)
+            F.add_topic(state, summary="b", file="a.ts", line=1)
+            state["topics"][0]["pushed"] = {"from": before, "to": after, "at": "x"}
+            state["topics"][1]["pushed"] = {"from": before, "to": "0" * 40, "at": "x"}  # gone for good
+            with patch.object(F, "get_worktree", return_value=wt):
+                F.keep_author_fixes(state, wt, 7)
+                self.assertEqual([t["fix_kept"] for t in F.state_json(state)["topics"]], [True, False])
+                # A commit the remote does not have is asked for once, not on every check.
+                with patch.object(F.fix_refs, "fetch_missing") as fetch:
+                    F.keep_author_fixes(state, wt, 7)
+                fetch.assert_not_called()
+
     def test_a_push_that_came_with_a_rebase_is_kept_without_the_target_branch_s_changes(self):
         """Alice rebased onto main, which had moved by a docs change, and fixed the topic in
         the same push: the fix the sidebar lists and the viewer shows held the docs too."""

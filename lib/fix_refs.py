@@ -71,6 +71,21 @@ def rebased(repo, before, onto):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else before
 
 
+def fetch_missing(repo, shas, remote="origin"):
+    """Fetch by hash those of `shas` that `repo` lacks: a push the author replaced by a
+    force push before the repository fetched is in no branch any more, yet GitLab keeps
+    every version of an MR and serves its commits by hash. One fetch each, since one hash
+    the remote refuses fails a fetch of several. The ones still missing afterwards."""
+    missing = sorted({s for s in shas if s and not has_commit(repo, s)})
+    for s in missing:
+        try:
+            subprocess.run(["git", "-C", repo, "fetch", "--quiet", "--no-write-fetch-head", remote, s],
+                           capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            pass
+    return [s for s in missing if not has_commit(repo, s)]
+
+
 def keep(repo, skill, iid, tid, before, after, onto=None):
     """Keep `before` and `after` as the fix under key `tid` (a topic, or a topic's push); False where git does not have both
     (a commit never fetched, or already collected), and nothing is written then. `onto`:

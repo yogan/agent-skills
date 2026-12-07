@@ -4737,14 +4737,16 @@ def keep_author_fixes(state, wt, iid):
     """Each of the author's fixes to a topic kept in git (`lib/fix_refs.py`), one per push:
     the head before it and the head it made, which a force push would otherwise leave to
     `git gc`. Once the MR is merged or closed they all go. Where git does not have both
-    commits yet (the worktree not fetched since), nothing is kept, and the next fetch tries
-    again."""
+    commits, they are fetched by hash, each once per review (`fix_fetch_tried`): a push
+    the author replaced with a force push before the worktree fetched is in no branch the
+    fetch of the MR's brings. Where that fails too, nothing is kept."""
     if not (wt and os.path.isdir(wt)):
         return
     if (state.get("mr_status") or {}).get("state") in ("merged", "closed"):
         fix_refs.drop(wt, SKILL, iid)
         return
     have = fix_refs.kept(wt, SKILL, iid)
+    due = []
     for t in state["topics"]:
         for n, f in enumerate(fixes_of(t), 1):
             key = t["id"] if f.get("legacy") else fix_key(t, n)
@@ -4754,7 +4756,15 @@ def keep_author_fixes(state, wt, iid):
             # its base, a commit of its own: the same push, so not kept again. One kept whole
             # before its commits were told apart is kept again, as its commits.
             if not k or k[1] != end or (k[0] != start and not f.get("base")):
-                fix_refs.keep(wt, SKILL, iid, key, start, end, onto=f.get("base"))
+                due.append((key, start, end, f.get("base")))
+    tried = set(state.get("fix_fetch_tried") or [])
+    ask = {s for _, start, end, base in due for s in (start, end, base)
+           if s and s not in tried and not fix_refs.has_commit(wt, s)}
+    if ask:
+        fix_refs.fetch_missing(wt, ask)
+        state["fix_fetch_tried"] = sorted(tried | ask)
+    for key, start, end, base in due:
+        fix_refs.keep(wt, SKILL, iid, key, start, end, onto=base)
 
 
 def fix_ends(f):
