@@ -798,6 +798,13 @@ test('a bare URL in a thread box is a short link, never broken across rows', () 
   expect((kept[1] as { text: string }).text).toBe('`https://x.example/a` and [docs](https://x.example/b)')
 })
 
+test('a "!" written right before a bare URL stays text, so the link is no image', () => {
+  const url = 'https://gitlab.example/group/app/-/merge_requests/42/diffs?diff_id=7'
+  const textOf = (body: string) => (boxRowsOf([body], 80, (i, b) => `k:${i}:${b}`, () => false, b => b, 'ts')[1] as { text: string }).text
+  expect(textOf(`good catch!${url}`)).toBe(`good catch\\![!42\u00a0·\u00a0changes\u00a0󰏌](${url})`)
+  expect(textOf(`good catch!<${url}>`)).toBe(`good catch\\![!42\u00a0·\u00a0changes\u00a0󰏌](${url})`)
+})
+
 test('an attached image, as the scripts link it, stays one link with its label whole', () => {
   const image = '[\u{f02e9} login form on a phone](https://gitlab.example/group/app/uploads/0a1b2c/login.png)'
   const rows = boxRowsOf([`Was ich meine:\n\n${image}`], 24, (i, b) => `k:${i}:${b}`, () => false, b => b, 'ts')

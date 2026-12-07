@@ -347,15 +347,19 @@ export const urlLabel = (url: string): string => {
 // Bare URLs in a line of text as links with a short label; links already written as such,
 // and code, are left alone. Spaces in a label are kept from breaking it across rows.
 // The label ends on md-open_in_new, as every click here that leaves for the browser does.
+// A "!" written right before the URL ("good catch!https://\u2026") is escaped, or the link made
+// of it would read as an image, drawn as its label and its URL in brackets.
 const linkOf = (url: string): string => `[${urlLabel(url).replace(/ /g, '\u00a0')}\u00a0\u{f03cc}](${url})`
 const withLinks = (line: string): string =>
-  line.split(/(`[^`]*`|\[[^\]]*\]\([^)]*\)|<https?:\/\/[^>]+>)/).map((part, k) => {
+  line.split(/(`[^`]*`|\[[^\]]*\]\([^)]*\)|<https?:\/\/[^>]+>)/).reduce((out, part, k) => {
+    const bang = (text: string): string => text.replace(/(^|[^\\])!$/, '$1\\!')
     if (k % 2 === 1) {
       const auto = /^<(https?:\/\/[^>]+)>$/.exec(part)
-      return auto ? linkOf(auto[1] as string) : part
+      return auto ? bang(out) + linkOf(auto[1] as string) : out + part
     }
-    return part.replace(/https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/g, linkOf)
-  }).join('')
+    return out + part.replace(/(\\?!)?(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g,
+      (_, mark: string | undefined, url: string) => (mark ? '\\!' : '') + linkOf(url))
+  }, '')
 
 // How wide a line of markdown draws: a link as its label.
 const shownLength = (text: string): number => text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').length
