@@ -134,6 +134,7 @@ class TestStep(unittest.TestCase):
         sc = drive.Scenario("x", "x", cwd=None, steps=[], mods=["~/m"])
         cmd = drive.claude_command(sc, "haiku", verify=True, plugins=["/run/skills-plugin"])
         self.assertIn("--setting-sources project,local", cmd)
+        self.assertIn("--settings '{\"tui\": \"fullscreen\"}'", cmd)
         self.assertIn("--plugin-dir /run/skills-plugin", cmd)
         self.assertIn(f"--plugin-dir {os.path.expanduser('~/m')}", cmd)
         self.assertIn("--model haiku", cmd)
@@ -164,6 +165,7 @@ class TestStep(unittest.TestCase):
         sc = drive.Scenario("x", "x", cwd=None, steps=[], mods=["~/m"])
         cmd = drive.claude_command(sc, None, verify=False)
         self.assertNotIn("--setting-sources", cmd)
+        self.assertNotIn("--settings", cmd)
         self.assertNotIn("--plugin-dir", cmd)
         self.assertNotIn("--model", cmd)
 
@@ -402,22 +404,20 @@ class TestWait(unittest.TestCase):
 
 
 class TestLaunch(unittest.TestCase):
-    """A launch in claude's fallback interface is not one a scenario can run in."""
-    NOTE = ("Claude Code's fullscreen renderer didn't finish starting last time on this machine, "
-            "so this launch is using the classic renderer.")
+    """A launch in claude's classic interface is not one a scenario can run in."""
 
-    def pane(self, histories):
+    def pane(self, fullscreen):
         pane = mock.Mock()
-        pane.history.side_effect = histories
+        pane.is_fullscreen.side_effect = fullscreen
         return pane
 
     def test_a_fullscreen_launch_is_used_as_it_is(self):
         again = mock.Mock()
-        drive.ready_in_fullscreen(self.pane(["❯ "]), again)
+        drive.ready_in_fullscreen(self.pane([True]), again)
         again.assert_not_called()
 
-    def test_a_launch_in_the_fallback_interface_is_launched_again_and_says_so(self):
-        again, pane = mock.Mock(), self.pane([self.NOTE, "❯ "])
+    def test_a_launch_in_the_classic_interface_is_launched_again_and_says_so(self):
+        again, pane = mock.Mock(), self.pane([False, True])
         with mock.patch("builtins.print") as said:
             drive.ready_in_fullscreen(pane, again)
         again.assert_called_once()
@@ -426,7 +426,7 @@ class TestLaunch(unittest.TestCase):
 
     def test_the_fallback_twice_in_a_row_fails_the_run(self):
         with mock.patch("builtins.print"), self.assertRaises(drive.StepFailed):
-            drive.ready_in_fullscreen(self.pane([self.NOTE, self.NOTE]), mock.Mock())
+            drive.ready_in_fullscreen(self.pane([False, False]), mock.Mock())
 
 
 class TestShowcaseLaunch(unittest.TestCase):

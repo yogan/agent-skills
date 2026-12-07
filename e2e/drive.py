@@ -84,11 +84,12 @@ MISS_LOOK = 0.5     # seconds after a click in which a screen moved under it cou
 MISS_ROWS = 4       # rows above a button that must have moved with it for it to be the same one
 TURN_QUIET = 1.5    # seconds of unchanged screen after a turn before it counts as ended
 
-# What claude says at its start when it runs without its fullscreen interface for one launch,
-# because an earlier launch on this machine was ended before that had started (a killed
-# session is enough). The scenarios are written for the fullscreen one: the sidebar docks
-# nowhere else. It tries fullscreen again at the next launch, so the driver launches again.
-CLASSIC = "using the classic renderer"
+# The scenarios are written for claude's fullscreen interface: the sidebar docks nowhere else.
+# A verify run leaves the person's settings out, where fullscreen is usually switched on, so it
+# asks for it itself. claude still falls back to its classic interface for one launch after an
+# earlier launch on this machine was ended before fullscreen had started (a killed session is
+# enough), so the driver checks which one came up.
+FULLSCREEN = {"tui": "fullscreen"}
 
 # The demo's own rig, which a showcase runs on: its project (bootstrap.py's GROUP and PROJECT)
 # and the folder its checkouts are under (fixture.py's SRC), where a scenario's `cwd` names one.
@@ -560,6 +561,12 @@ class Pane:
             time.sleep(0.5)
         return now
 
+    def is_fullscreen(self):
+        """Whether claude draws on the terminal's alternate screen, as only its fullscreen
+        interface does. Asked of tmux, since claude says nothing when the classic interface is
+        simply its default."""
+        return self.tmux("display", "-p", "-t", self.target, "#{alternate_on}").strip() == "1"
+
     def history(self, ansi=False):
         return self.tmux("capture-pane", "-p", "-J", "-S", "-2000", "-t", self.target,
                     *(["-e"] if ansi else []))
@@ -859,7 +866,7 @@ def claude_command(sc, model, verify, plugins=(), mock=None, calls=None, state=N
     if model and not mock:
         argv += ["--model", model]
     if verify:
-        argv += ["--setting-sources", "project,local"]
+        argv += ["--setting-sources", "project,local", "--settings", json.dumps(FULLSCREEN)]
     if mock:
         # Exactly what the recording calls, and nothing asks: anything else is refused. Auto
         # mode would ask the model about each call, and the recording has no answer for that.
@@ -1196,16 +1203,15 @@ def save(pane, out, n, step):
 
 
 def ready_in_fullscreen(pane, launch_again):
-    """Wait for claude's prompt, in the interface the scenarios are written for: where it
-    says it came up without (CLASSIC), it is launched again, once, and the run says so."""
+    """Wait for claude's prompt, in the interface the scenarios are written for (FULLSCREEN):
+    where it came up without it, it is launched again, once, and the run says so."""
     pane.wait_ready()
-    if CLASSIC not in pane.history():
+    if pane.is_fullscreen():
         return
-    print("   claude came up without its fullscreen interface (an earlier launch was cut "
-          "short): launched again")
+    print("   claude came up without its fullscreen interface: launched again")
     launch_again()
     pane.wait_ready()
-    if CLASSIC in pane.history():
+    if not pane.is_fullscreen():
         raise StepFailed("claude runs without its fullscreen interface, twice in a row")
 
 
