@@ -120,6 +120,7 @@ from lib.fences import (LINK_ICON, SUGGESTION_INFO, YOU, block_lang, fence, sugg
                         card_text_args, diff_info, gitlab_note_body, lang_for, note_md, quoted_fence, segments, upload_links, uploads_at,
                         suggestion_diff, when_of)
 from lib.cli import iid_option  # noqa: E402
+from lib.diff_url import full_sha  # noqa: E402
 from lib.gitlab import (after_posting, api, api_post, approve, context, current_user, die, file_at, local_slug, mr_base,  # noqa: E402
                         remember_user, mr_head, mr_object, mr_status, mr_view, posted_but, versions, web_base)
 from lib.mr_common import (DEFAULT_LANG, LANG_GIVEAWAYS, MR_LEVEL, first_name, instant, people,  # noqa: E402
@@ -5968,6 +5969,10 @@ def main():
         for f in ("kind", "severity", "source", "summary", "file", "line",
                   "draft", "note", "ticket", "start-sha", "why"):
             v = getattr(args, f.replace("-", "_"))
+            if v is not None and f == "start-sha":
+                # The topic's diff link takes the full start SHA only: an abbreviated one,
+                # stored as given, made that link open an error page.
+                v = full_sha(v, lambda: versions(ctx, iid), get_worktree(ctx.get("slug") or "", iid))
             if v is not None:
                 t[fld.get(f, f)] = v
         if args.draft is not None:
@@ -6302,7 +6307,9 @@ def main():
                     f"(see `candidates`)")
             did = hits[0]
         keep_to_check(t)
-        attach_thread(state, t, did, ctx, iid, args.start_sha)
+        start = args.start_sha and full_sha(args.start_sha, lambda: versions(ctx, iid),
+                                            get_worktree(ctx.get("slug") or "", iid))
+        attach_thread(state, t, did, ctx, iid, start)
         save(path, state)
         print(f"{tref(args.topic)} ← {did}")
 

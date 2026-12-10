@@ -7,9 +7,11 @@ Run: `python3 lib/test_diff_url.py` (stdlib only).
 """
 import io
 import os
+import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -62,14 +64,49 @@ class TestUrl(unittest.TestCase):
                                "?diff_id=3&start_sha=middle")
 
     def test_uses_the_given_start_sha(self):
-        out = run_main(["url", "--start-sha", "captured-baseline"])
+        out = run_main(["url", "--start-sha", "c" * 40])
         self.assertEqual(out, "https://gitlab.example.com/g/p/-/merge_requests/9/diffs"
-                               "?diff_id=3&start_sha=captured-baseline")
+                               "?diff_id=3&start_sha=" + "c" * 40)
+
+    def test_an_abbreviated_start_sha_becomes_the_version_s_full_one(self):
+        """GitLab's diff link takes no abbreviated start_sha: one passed as given made the
+        `Fixed:` reply link to an error page."""
+        full = "58fdf46e" + "1" * 32
+        D.versions = lambda ctx, iid: [{"id": 3, "head_commit_sha": "a" * 40},
+                                       {"id": 2, "head_commit_sha": full, "base_commit_sha": "b" * 40}]
+        out = run_main(["url", "--start-sha", "58fdf46e"])
+        self.assertTrue(out.endswith("&start_sha=" + full), out)
+
+    def test_an_abbreviated_start_sha_no_version_has_is_looked_up_in_the_checkout(self):
+        full = "9" * 40
+        with mock.patch.object(D.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, full + "\n", "")) as git:
+            out = run_main(["url", "--start-sha", "9999999"])
+        self.assertTrue(out.endswith("&start_sha=" + full), out)
+        self.assertEqual(git.call_args[0][0][-1], "9999999^{commit}")
+
+    def test_an_abbreviated_start_sha_nothing_resolves_is_refused(self):
+        with mock.patch.object(D.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 1, "", "")), \
+                redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            run_main(["url", "--start-sha", "deadbee"])
+        self.assertIn("full 40-character SHA", err.getvalue())
+
+    def test_an_abbreviated_start_sha_two_versions_share_is_refused(self):
+        D.versions = lambda ctx, iid: [{"id": 3, "head_commit_sha": "abcd1" + "0" * 35},
+                                       {"id": 2, "head_commit_sha": "abcd2" + "0" * 35}]
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            run_main(["url", "--start-sha", "abcd"])
+        self.assertIn("ambiguous", err.getvalue())
+
+    def test_a_start_sha_that_is_no_sha_is_refused(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run_main(["url", "--start-sha", "HEAD~1"])
 
     def test_prefers_the_mr_web_url_over_the_reconstructed_one(self):
         D.mr_object = lambda ctx, iid: {
             "web_url": "https://on-prem.example.com/g/p/-/merge_requests/9"}
-        out = run_main(["url", "--start-sha", "x"])
+        out = run_main(["url", "--start-sha", "c" * 40])
         self.assertTrue(out.startswith("https://on-prem.example.com/g/p/-/merge_requests/9/diffs"))
 
     def test_dies_when_only_one_version_and_no_start_sha_given(self):

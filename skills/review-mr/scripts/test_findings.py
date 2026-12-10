@@ -2523,6 +2523,35 @@ class TestKindTheUserSet(unittest.TestCase):
         self.assertEqual((t["kind"], t["severity"], t.get("by_user")), ("issue", "high", None))
 
 
+class TestStartShaInFull(unittest.TestCase):
+    """A topic's start SHA feeds its diff link, and GitLab's link takes no abbreviated
+    `start_sha`: stored as given, an abbreviated one opened an error page."""
+
+    FULL = "58fdf46e" + "2" * 32
+
+    def call(self, *argv):
+        state = {"iid": 2, "threads": {}, "topics": [{"id": "t1", "thread_ids": []}]}
+        linked = {}
+        with patch.object(F, "resolve_state", return_value=(CTX, 2, "/s", state)), \
+                patch.object(F, "current_user"), patch.object(F, "save"), \
+                patch.object(F, "get_worktree", return_value=None), \
+                patch.object(F, "versions", return_value=[{"id": 7, "head_commit_sha": "a" * 40},
+                                                          {"id": 6, "head_commit_sha": self.FULL}]), \
+                patch.object(F, "attach_thread", lambda st, t, did, c, i, s=None: linked.update(start=s)), \
+                patch.object(sys, "argv", ["findings.py", *argv, "--iid", "2"]), \
+                redirect_stdout(io.StringIO()):
+            F.main()
+        return state["topics"][0], linked
+
+    def test_set_stores_an_abbreviated_start_sha_in_full(self):
+        t, _ = self.call("set", "t1", "--start-sha", "58FDF46E")
+        self.assertEqual(t["start_sha"], self.FULL)
+
+    def test_link_takes_an_abbreviated_start_sha_in_full(self):
+        _, linked = self.call("link", "t1", "d1", "--start-sha", "58fdf46e")
+        self.assertEqual(linked["start"], self.FULL)
+
+
 class TestWhereTheModDraws(unittest.TestCase):
     """lib/ui.py: in a session the review-ui mod draws, the views change for the person;
     everywhere else they stay byte for byte as they were."""

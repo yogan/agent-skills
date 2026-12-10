@@ -22,8 +22,51 @@ rework-mr keeps a thin diff-url.py shim so `$SD/diff-url.py` still works as its
 skill documents; review-mr reads the author's pushes through findings.py and has none.
 """
 import argparse
+import re
+import subprocess
 
 from lib.gitlab import context, die, mr_object, mr_view, versions, web_base
+
+_HEX = re.compile(r"[0-9a-f]{4,64}")
+
+
+def full_sha(sha, vs, root=None):
+    """`sha` as the full commit SHA a diff link needs: GitLab's `start_sha` takes no
+    abbreviation, and a link with one opens an error page instead of the fix. An abbreviated
+    SHA is looked up among the MR's versions (`vs`, the versions API's answer, or a callable
+    giving it, asked only for an abbreviated one), then in the checkout at `root`. Dies where
+    it names no commit, or more than one."""
+    s = (sha or "").strip().lower()
+    if not _HEX.fullmatch(s):
+        die(f"{sha!r} is not a commit SHA: pass the start commit's SHA "
+            "(`diff-url.py baseline` prints it)")
+    if len(s) in (40, 64):
+        return s
+    vs = vs() if callable(vs) else vs
+    known = {v.get(k) for v in vs or [] for k in ("head_commit_sha", "base_commit_sha", "start_commit_sha")}
+    hits = sorted(x for x in known if x and x.startswith(s))
+    if len(hits) > 1:
+        die(f"start SHA {sha} is ambiguous: it begins {', '.join(hits)}; pass the full SHA")
+    if hits:
+        return hits[0]
+    try:
+        r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{s}^{{commit}}"],
+                           cwd=root, capture_output=True, text=True)
+    except OSError:
+        r = None
+    if r and r.returncode == 0 and r.stdout.strip():
+        return r.stdout.strip()
+    die(f"start SHA {sha} is abbreviated and names no single commit of the MR's versions or "
+        "of this checkout: pass the full 40-character SHA (`diff-url.py baseline` prints it)")
+
+
+def full_url(url, vs, root=None):
+    """`url` with the `start_sha` of its diff link expanded to the full SHA (`full_sha`);
+    a URL with none comes back as it is."""
+    m = re.search(r"([?&]start_sha=)([^&#]*)", url or "")
+    if not m:
+        return url
+    return url[:m.start(2)] + full_sha(m.group(2), vs, root) + url[m.end(2):]
 
 
 def main():
@@ -47,7 +90,7 @@ def main():
         print(vs[0]["head_commit_sha"])
         return
 
-    start = args.start_sha
+    start = args.start_sha and full_sha(args.start_sha, vs)
     if not start:
         if len(vs) < 2:
             die("only one version exists — capture and pass --start-sha")

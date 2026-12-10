@@ -3755,6 +3755,9 @@ class TestPushFix(unittest.TestCase):
     def test_a_fix_pushed_with_another_topic_s_is_recorded_from_the_chat(self):
         """Told in the chat that t2 went out in t1's push, the agent stored the link alone:
         no push on t2, so its story line had no time and t1's did not name t2."""
+        new = "e" * 40                    # a real SHA: `set` refuses a link whose start is none
+        self.versions.return_value = [{"id": 7, "head_commit_sha": new}]
+        self.checks._out.side_effect = lambda root, *a: "HEADTREE" if a[-1] == "HEAD^{tree}" else new
         self.push()
         t2 = T.topic_for(self.state, "t2")
         self.set("t2", "--diff-url", self.t1["diff_url"])
@@ -3765,6 +3768,26 @@ class TestPushFix(unittest.TestCase):
         self.set("t2", "--pushed-with", "t1")
         self.assertEqual(t2["pushes"][0]["at"], self.t1["pushes"][0]["at"])
         self.assertEqual(t2["diff_url"], self.t1["diff_url"])
+
+    def test_an_abbreviated_start_sha_is_stored_in_full(self):
+        """The agent stored an abbreviated start SHA and the link built from it: GitLab's
+        diff link takes no abbreviation, so the posted `Fixed:` link opened an error page."""
+        full = "58fdf46e" + "2" * 32
+        self.versions.return_value = [{"id": 7, "head_commit_sha": "a" * 40},
+                                      {"id": 6, "head_commit_sha": full}]
+        self.set("t1", "--start-sha", "58fdf46e",
+                 "--diff-url", f"{self.ctx['web']}/-/merge_requests/1/diffs?diff_id=7&start_sha=58FDF46E")
+        self.assertEqual(self.t1["start_sha"], full)
+        self.assertEqual(self.t1["diff_url"],
+                         f"{self.ctx['web']}/-/merge_requests/1/diffs?diff_id=7&start_sha={full}")
+
+    def test_a_start_sha_that_names_no_single_commit_is_refused(self):
+        self.versions.return_value = [{"id": 7, "head_commit_sha": "abcd1" + "0" * 35},
+                                      {"id": 6, "head_commit_sha": "abcd2" + "0" * 35}]
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            self.set("t1", "--start-sha", "abcd")
+        self.assertIn("ambiguous", err.getvalue())
+        self.assertNotIn("start_sha", self.t1)
 
     def set(self, *argv):
         with mock.patch.object(sys, "argv", ["threads.py", "set", *argv]), redirect_stdout(io.StringIO()), \

@@ -78,6 +78,7 @@ from lib.ui import analysis_heading  # noqa: E402
 from lib.checks import private_index, retry_locked  # noqa: E402
 from lib.hunk import diff_stat  # noqa: E402
 from lib.cli import iid_option  # noqa: E402
+from lib.diff_url import full_sha, full_url  # noqa: E402
 from lib.gitlab import (
     after_posting,
     api,
@@ -5436,6 +5437,12 @@ def main():
                     t["reply_early"] = True
                 else:
                     t.pop("reply_early", None)
+            # A diff link takes the full start SHA only: an abbreviated one, stored as given,
+            # made the `Fixed:` reply link to an error page.
+            if f == "start-sha":
+                v = full_sha(v, lambda: versions(ctx, iid))
+            if f == "diff-url":
+                v = full_url(v, lambda: versions(ctx, iid))
             if f == "diff-url" and any(carry_pushed(state, iid, t, x, v) for x in state["topics"] if x is not t):
                 continue                        # another topic's push: now this one's too
             t[fld.get(f, f)] = v
