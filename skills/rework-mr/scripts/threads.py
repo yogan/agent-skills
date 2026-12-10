@@ -4011,7 +4011,11 @@ def handoff_brief(tid, fix, token, skip_hooks):
     flag = "--no-verify " if skip_hooks else ""
     steps = [f'`git commit {flag}-m "{x}"` for the new commit "{x}"' for x in fix.get("new") or []]
     steps += [f"`git commit {flag}--fixup={x.split()[0]}` for {x}" for x in fix.get("fixup") or []]
-    hooks = ("" if skip_hooks else " Let git run the repository's hooks on each commit: they "
+    # A session may refuse any command that skips git's hooks; committing with them is only
+    # slower, and the push still checks the messages.
+    hooks = (" Where `--no-verify` is refused, commit without it: the hooks then just run "
+             "again, and the hand-off still ends in this turn." if skip_hooks else
+             " Let git run the repository's hooks on each commit: they "
              "have not run for real on this repository's checks yet.")
     # What the press cannot commit itself, in the fix's own terms: it makes one fixup and
     # nothing else, and "more than one fixup commit" was said of a single new commit too.

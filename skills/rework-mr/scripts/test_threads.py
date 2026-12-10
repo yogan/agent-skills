@@ -4995,6 +4995,16 @@ class TestPushFixGit(unittest.TestCase):
         ends = T.fix_refs.kept(self.r.root, "rework-mr", 1)["t1/push1"]
         self.assertEqual([f for f, _a, _r in T.fix_refs.stat(self.r.root, ends)], ["c.txt"])
 
+    def test_a_hand_off_that_skips_the_hooks_says_to_commit_with_them_where_refused(self):
+        """A session hook refused every command with `--no-verify`, and the agent was left
+        to improvise its commits: the brief now says to commit with the hooks instead."""
+        fix = {"new": ["fix: the old helper"], "fixup": ["abc123 feat: a"]}
+        brief = T.handoff_brief("t1", fix, "tok", True)
+        self.assertIn('`git commit --no-verify -m "fix: the old helper"`', brief)
+        self.assertIn("Where `--no-verify` is refused, commit without it", brief)
+        brief = T.handoff_brief("t1", fix, "tok", False)
+        self.assertNotIn("--no-verify", brief)
+
     def test_a_new_commit_alone_is_pushed_as_one(self):
         stamp = self.fix(new=["fix: the old helper"])
         with self.assertRaisesRegex(T.Handoff, 'git commit -m "fix: the old helper"'):
