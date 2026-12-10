@@ -569,6 +569,60 @@ REREVIEW_PEERS = [
               for b in ("Next", "Reply…", "Follow up", "Wait for author")],
 ]
 
+# Alice's own thread, asking you (news.py's `author-asks`): its row by the start of its title,
+# which the mod's model call writes, and a check of what is in it on GitLab.
+ALICES = r" t6 Alice"
+ALICES_THREAD = ('glab api "projects/$P/merge_requests/5/discussions" | python3 -c \'import json,sys; '
+                 'd=[x for x in json.load(sys.stdin) if x["notes"][0].get("position",{}).get("new_path","")'
+                 '.endswith("DiscussionsList.tsx")][0]; d["notes"]=[n for n in d["notes"] if not n.get("system")]; '
+                 'print(len(d["notes"]), d["notes"][-1]["author"]["username"])\'')
+
+REREVIEW_AUTHOR = [
+            Prompt("/review-mr !5", timeout=600),
+            Panel(True),
+            Expect(r"Waiting for author", region="panel", wait=60),
+            # Alice asks you something in a thread of her own: judged as her question to you.
+            Check(f"{NEWS} author-asks", r"asked you"),
+            Expect(r"t6 Alice opened a new thread", region="panel", wait=180),
+            Expect(button("Open t6"), region="panel", wait=120),
+            press("Open t6", region="panel"),
+            Expect(current("t6"), region="panel", wait=30),
+            Expect(r"Alice's own thread, theirs to settle", region="main", wait=30),
+            Expect(button("Draft reply", "Reply…"), region="screen", wait=60),
+            Expect(r"another reviewer", region="main", absent=True),
+            # The agent drafts your reply from its recommendation, a reply to post, never resolve:
+            # the thread is hers to settle. Posted, as you.
+            press("Draft reply", turn=True, timeout=600),
+            Expect(r"Draft reply", region="main", wait=60),
+            Expect(button("Post", "Check my post"), region="screen", wait=60),
+            Expect(button("Post + resolve"), region="screen", absent=True),
+            press("Post"),
+            Check(ALICES_THREAD, r"^2 frank$", wait=SOON),
+            # Your word the last: hers to settle, waiting on nobody, with the other reviewers'.
+            Expect(r"You replied", region="main", wait=60),
+            Expect(r"2 topics wait on the author", region="panel", wait=30),
+            Expect(rf"Waiting for author *\n[^\n]* t1 [^\n]*\n[^\n]* t2 [^\n]*\n[^\n]*From other reviewers"
+                   rf"(?:\n[^\n]*)*?{ALICES}", region="panel"),
+            Click(ALICES, offset=1, region="panel"),
+            Expect(current("t6"), region="panel", wait=30),
+            Expect(r"theirs to settle", region="main", wait=30),
+            Expect(button("Close", "Reply…"), region="screen", wait=30),
+            *[Expect(button(b), region="screen", absent=True)
+              for b in ("Keep waiting", "Follow up", "Wait for author", "Draft reply")],
+            # She answers: the topic needs you again, its card saying who wrote, her comment in
+            # the sidebar's thread.
+            Check(f"{NEWS} author-answers", r"answered"),
+            Expect(button("Close", "Reply…", "Draft reply"), region="screen", wait=120),
+            Expect(r"Alice wrote after your reply", region="main"),
+            Expect(r"… \d+ earlier …", region="main", absent=True),
+            Expect(r"that settles it for me", region="panel"),
+            Expect(r"Verdict", region="screen", absent=True),
+            # She resolves it: closed by itself, and News says who did.
+            Check(f"{NEWS} author-resolve", r"resolved"),
+            Expect(r"Closed \(1\)", region="panel", wait=60),
+            Expect(r"t6 Alice resolved their thread", region="panel", wait=30),
+]
+
 REREVIEW_COMMITS = [
             Prompt("/review-mr !5", timeout=600),
             Panel(True),
@@ -823,6 +877,9 @@ SCENARIOS = [
     Scenario(
         "rereview-peers", "MR !5: other reviewers' threads, one card after another, and one closes by itself once resolved",
         REVIEW5, needs_rig=True, mods=[MOD], steps=REREVIEW_PEERS),
+    Scenario(
+        "rereview-author", "MR !5: the author asks you in a thread of their own, you reply, they answer and resolve it",
+        REVIEW5, needs_rig=True, mods=[MOD], steps=REREVIEW_AUTHOR),
     Scenario(
         "rereview-commits", "MR !5: Alice pushes a fix commit per thread on top, and each topic shows its own commit's files",
         REVIEW5, needs_rig=True, mods=[MOD], steps=REREVIEW_COMMITS),

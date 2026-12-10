@@ -231,6 +231,47 @@ class TestNews(unittest.TestCase):
         self.assertEqual(again.done, [])
         self.assertIn("`peer-resolve` ran before", out)
 
+    def alices(self, *later, resolved=False):
+        """Alice's own thread on !5, its later comments `later` as (user, body)."""
+        notes = [{"author": {"username": "author-bot"}, "resolved": resolved,
+                  "position": {"new_path": news.ASK["file"]}, "body": news.ASK["body"]}]
+        return {"id": "ALICE", "notes": notes + [{"author": {"username": u}, "body": b} for u, b in later]}
+
+    def test_author_asks_posts_alices_own_thread_once(self):
+        rig = Rig(self.build, {})
+        self.assertEqual(self.run_news(rig, "author-asks")[0], 0)
+        self.assertEqual(rig.done, [("post", news.ASK["file"])])
+        again = Rig(self.build, {}, [self.alices()])
+        code, out = self.run_news(again, "author-asks")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(again.done, [])
+        self.assertIn("`author-asks` ran before", out)
+
+    def test_author_answers_needs_her_thread_and_your_reply_in_it(self):
+        for threads, says in (([], "needs `author-asks` first"), ([self.alices()], "not replied")):
+            rig = Rig(self.build, {}, threads)
+            code, out = self.run_news(rig, "author-answers")
+            self.assertNotEqual(code, 0)
+            self.assertEqual(rig.done, [])
+            self.assertIn(says, out)
+        rig = Rig(self.build, {}, [self.alices(("frank", "Fine with me."))])
+        self.assertEqual(self.run_news(rig, "author-answers")[0], 0)
+        self.assertEqual(rig.done, [("reply", "ALICE")])
+        again = Rig(self.build, {}, [self.alices(("frank", "Fine with me."), ("author-bot", news.ASK_ANSWER))])
+        code, out = self.run_news(again, "author-answers")
+        self.assertNotEqual(code, 0)
+        self.assertIn("`author-answers` ran before", out)
+
+    def test_author_resolve_resolves_her_own_thread_once(self):
+        rig = Rig(self.build, {}, [self.alices()])
+        self.assertEqual(self.run_news(rig, "author-resolve")[0], 0)
+        self.assertEqual(rig.done, [("resolve", "ALICE", "author-bot")])
+        again = Rig(self.build, {}, [self.alices(resolved=True)])
+        code, out = self.run_news(again, "author-resolve")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(again.done, [])
+        self.assertIn("`author-resolve` ran before", out)
+
     def test_help_says_which_commands_exclude_each_other(self):
         code, out = self.run_news(Rig(self.build, {}), "help")
         self.assertEqual(code, 0)

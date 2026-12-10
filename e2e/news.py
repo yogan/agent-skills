@@ -41,6 +41,10 @@ MR !5, which you re-review beside two other reviewers; Alice is its author:
                                       # the comment's date and Bob's on the same line
                                       # (CommentsList.tsx), with no word in either thread
     python3 e2e/news.py peer-resolve  # Clara (peer-bot) resolves her own thread on dayjs.ts
+    python3 e2e/news.py author-asks     # Alice opens a thread of her own on the discussions
+                                        # list's column title (DiscussionsList.tsx), asking you
+    python3 e2e/news.py author-answers  # Alice thanks you for your reply in it
+    python3 e2e/news.py author-resolve  # Alice resolves it
 
 Which commands exclude each other:
 
@@ -51,8 +55,10 @@ Which commands exclude each other:
 - `more` and `doubt` go in either order; after `merge`, nothing on !3 does.
 - `suggest` changes a file no topic of !3 is about, so a fix pushed before or after it is
   still the fix; a push made after it stops until the commit is taken in.
+- `author-answers` and `author-resolve` need `author-asks` first, and `author-answers` a reply
+  of yours in that thread: her answer answers it.
 - Everything else goes in any order: `both` touches nothing the others do, nor do
-  `fixes-on-top` and `peer-resolve` each other's thread.
+  `fixes-on-top`, `peer-resolve` and Alice's own thread each other's.
 
 Every command checks everything first and only then changes anything, so a refused command
 leaves the rig as it was. Never resets anything; `fixture.py` (or `tmux-demo.sh --force`) is
@@ -565,6 +571,61 @@ def plan_peer_resolve():
                                "PUT", {}, user=p["user"]))]
 
 
+# Alice's own thread, asking you as her reviewer: on a line no other thread of !5 is on, so
+# it is the only one there, and a commit's files still say which threads it answers.
+ASK = {"file": fx.MR5_DISCUSSIONS, "needle": "title: 'Created',",
+       "body": ("@frank I shortened this column's title from \"Created At\" to \"Created\", now "
+                "that the cell says \"3 days ago\" and keeps the exact date on hover; the users "
+                "list does the same. Fine with you, or would you rather keep \"Created At\", as "
+                "the other tables have it?")}
+ASK_ANSWER = "Thanks, that settles it for me. I'll leave it as it is."
+
+
+def author_thread():
+    """Alice's own thread on ASK's file in !5, or None."""
+    return next((d for d in discussions(IID5)
+                 if (first_note(d).get("author") or {}).get("username") == "author-bot"
+                 and (first_note(d).get("position") or {}).get("new_path") == ASK["file"]), None)
+
+
+def asked(cmd):
+    """Alice's own thread, refused where `author-asks` has not posted it."""
+    d = author_thread()
+    if not d:
+        raise Refused(f"Alice has no thread of her own on {ASK['file']} in !{IID5}: `{cmd}` "
+                      "needs `author-asks` first.")
+    return d
+
+
+def plan_author_asks():
+    if author_thread():
+        raise Refused(f"Alice has a thread of her own on {ASK['file']} already: `author-asks` ran before.")
+    return [(f"!{IID5}: author-bot asked you in a thread of her own on {ASK['file']}",
+             lambda _s: fx.post_thread(IID5, "author-bot", ASK["file"], ASK["needle"], ASK["body"]))]
+
+
+def plan_author_answers():
+    """Alice answers your reply in her own thread: refused before you replied there."""
+    d = asked("author-answers")
+    if said(d, "author-bot", ASK_ANSWER):
+        raise Refused(f"Alice has answered in her thread on {ASK['file']} already: `author-answers` ran before.")
+    if not any((n.get("author") or {}).get("username") == "frank" for n in d.get("notes") or []):
+        raise Refused(f"you have not replied in Alice's thread on {ASK['file']}: her answer "
+                      "answers your reply.")
+    return [(f"!{IID5}: author-bot answered your reply in her thread on {ASK['file']}",
+             lambda _s: fx.reply(IID5, d["id"], "author-bot", ASK_ANSWER))]
+
+
+def plan_author_resolve():
+    d = asked("author-resolve")
+    if first_note(d).get("resolved"):
+        raise Refused(f"Alice's thread on {ASK['file']} is resolved already: `author-resolve` ran before.")
+    enc = fx.project_path_enc()
+    return [(f"!{IID5}: author-bot resolved her own thread on {ASK['file']}",
+             lambda _s: fx.api(f"projects/{enc}/merge_requests/{IID5}/discussions/{d['id']}?resolved=true",
+                               "PUT", {}, user="author-bot"))]
+
+
 # ---------------------------------------------------------------- the commands
 
 COMMANDS = {
@@ -574,6 +635,8 @@ COMMANDS = {
     "more": lambda: plan_more(MORE, "more"), "doubt": lambda: plan_more(DOUBT, "doubt"),
     "suggest": plan_suggest,
     "fixes-on-top": plan_fixes_on_top, "peer-resolve": plan_peer_resolve,
+    "author-asks": plan_author_asks, "author-answers": plan_author_answers,
+    "author-resolve": plan_author_resolve,
 }
 
 
