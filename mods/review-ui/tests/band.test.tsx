@@ -5169,6 +5169,22 @@ test('rework-mr: the merge pressed is followed to its end, and a failure offers 
   expect(endText('rework-mr', { state: 'closed' })).toBeUndefined()
 })
 
+test('rework-mr: on a merge train project the press adds the MR to the train, and the line says it is on it', () => {
+  const at = '2026-11-14T12:00:00Z'
+  const train = { merge_train: true }
+  expect(endText('rework-mr', { ...train, pipeline: { status: 'passed' } })).toEqual(['', 'Add to merge train'])
+  expect(endText('rework-mr', { ...train, pipeline: { status: 'running' } })).toEqual(['', 'Set to auto-merge'])
+  expect(endText('rework-mr', { ...train, merge: { how: 'train', at } })).toEqual(['Adding to the merge train…', null])
+  expect(endText('rework-mr', { ...train, merge: { how: 'train', at }, auto_merge: true, pipeline: { status: 'running' } }))
+    .toEqual(['Added to the merge train · merges when its train pipeline passes', null])
+  expect(endText('rework-mr', { ...train, merge: { how: 'auto', at }, auto_merge: true, pipeline: { status: 'running' } }))
+    .toEqual(['Auto-merge on · joins the merge train when the pipeline passes', null])
+  // Set on GitLab, not from the session: the pipeline says which of the two it is.
+  expect(endText('rework-mr', { ...train, auto_merge: true, pipeline: { status: 'passed' } }))
+    .toEqual(['Added to the merge train · merges when its train pipeline passes', null])
+  expect(isMergeWatched(ended('rework-mr', { ...train, merge: { how: 'train', at } }))).toBe(true)
+})
+
 test('the update check follows a merge pressed, and stops once GitLab merged it or refused', () => {
   const at = '2026-11-14T12:00:00Z'
   expect(isMergeWatched(ended('rework-mr', { merge: { how: 'merge', at } }))).toBe(true)

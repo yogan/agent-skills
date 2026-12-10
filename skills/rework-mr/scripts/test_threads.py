@@ -2043,6 +2043,14 @@ class TestTheMergeWatched(unittest.TestCase):
         T.watch_merge(state, {"state": "merged", "sha": "zzz"})
         self.assertIn("merge", state)
 
+    def test_an_mr_on_the_merge_train_keeps_it_until_the_train_drops_it(self):
+        state = {"merge": {"how": "train", "sha": "abc"}}
+        T.watch_merge(state, {"state": "opened", "sha": "abc", "auto_merge_enabled": True})
+        self.assertIn("merge", state)
+        T.watch_merge(state, {"state": "opened", "sha": "abc", "auto_merge_enabled": False})
+        self.assertNotIn("merge", state)
+
+
 class TestWhereTheModDraws(unittest.TestCase):
     """lib/ui.py, rework-mr's side: the shared state words, the opener without the table,
     and the state the review-ui panel reads."""

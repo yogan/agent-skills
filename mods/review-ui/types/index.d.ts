@@ -184,8 +184,10 @@ export type ReviewState = {
     merge_error?: string | null
     // The iid of the open MR whose branch this one targets: the MR below it in a stack.
     stacked_on?: number | null
+    // The project merges through a merge train: the press adds the MR to it.
+    merge_train?: boolean | null
     // rework-mr: the merge the user pressed for, until GitLab merged it or it no longer applies.
-    merge?: { how: 'merge' | 'auto'; at: string; sha?: string | null; error?: string | null } | null
+    merge?: { how: 'merge' | 'auto' | 'train'; at: string; sha?: string | null; error?: string | null } | null
   } | null
   // review-mr: what a merged or closed MR left: the topics still to see to, the drafts never
   // posted, and how many closed quietly.

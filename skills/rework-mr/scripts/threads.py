@@ -2604,7 +2604,8 @@ def cleanup_worktree(ctx, iid):
 
 
 def merge_mr(state, ctx, iid):
-    """The Done box's Merge, or Set to auto-merge while the pipeline runs: a person's press.
+    """The Done box's Merge, Set to auto-merge while the pipeline runs, or Add to merge train
+    on a project that merges through one: a person's press.
     Kept in `state["merge"]` (how, when, on which head, GitLab's refusal if any), which the
     box's last line is read from until the MR is merged."""
     how, why = merge(ctx, iid)
@@ -2618,13 +2619,15 @@ def merge_mr(state, ctx, iid):
 def watch_merge(state, mr):
     """The merge asked for, as the update check finds it: the reason GitLab gives where it
     failed afterwards; gone where it no longer applies (a push since, which the person
-    merges anew, or auto-merge taken off on GitLab), so the box offers the merge again."""
+    merges anew, or auto-merge taken off on GitLab), so the box offers the merge again.
+    An MR on a merge train counts as set to auto-merge: GitLab keeps that set while the MR
+    waits in the train, and takes it off once the train drops it."""
     m = state.get("merge")
     if not m or mr.get("state") != "opened":
         return
     if m.get("sha") and mr.get("sha") and m["sha"] != mr["sha"]:
         state.pop("merge")
-    elif m["how"] == "auto" and not m.get("error") and not (
+    elif m["how"] in ("auto", "train") and not m.get("error") and not (
             mr.get("merge_when_pipeline_succeeds") or mr.get("auto_merge_enabled")):
         state.pop("merge")
     elif mr.get("merge_error") and not m.get("error"):
@@ -5343,7 +5346,7 @@ def main():
         print(render_bodies(state))
     elif cmd == "cleanup-worktree":
         print(cleanup_worktree(ctx, iid))
-    elif cmd == "merge-mr":               # the mod's Merge / Set to auto-merge: a press only
+    elif cmd == "merge-mr":               # the mod's Merge / Set to auto-merge / Add to merge train: a press only
         if not press.claimed():
             die("merging is the user's press, on the Merge button in the sidebar's box; nothing "
                 "else merges or sets auto-merge. Leave it to them.")

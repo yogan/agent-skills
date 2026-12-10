@@ -336,7 +336,23 @@ def mr_status(ctx, iid, me=None, mr=None):
         "can_merge": (mr.get("user") or {}).get("can_merge"),
         "merge_error": mr.get("merge_error"),
         "stacked_on": stacked_on(ctx, mr) if mr.get("state") == "opened" else None,
+        # The project merges through a merge train: the press adds the MR to it, never
+        # merging it straight away.
+        "merge_train": merges_by_train(ctx) if mr.get("state") == "opened" else False,
     }
+
+
+def merges_by_train(ctx):
+    """Whether the project merges through a merge train, where GitLab refuses a plain merge
+    (`405 Method Not Allowed`) and merging means adding the MR to the train. A train needs
+    merged results pipelines as well; an instance without trains (the free edition) has
+    neither field, and a failed lookup counts as no train."""
+    r = run(["glab", "api", f"projects/{ctx['enc']}"])
+    try:
+        p = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
+    except json.JSONDecodeError:
+        p = {}
+    return isinstance(p, dict) and bool(p.get("merge_trains_enabled") and p.get("merge_pipelines_enabled"))
 
 
 def stacked_on(ctx, mr):
@@ -357,10 +373,11 @@ def stacked_on(ctx, mr):
 
 
 def merge(ctx, iid):
-    """Merge the MR now, or set it to auto-merge while its pipeline runs: a person's press.
-    Squash and branch deletion follow the MR's own settings, and the head it was asked on is
-    the one merged (a push in between makes GitLab refuse). `(how, None)`, `how` being
-    `merge` or `auto`, or `(how, GitLab's reason)` where it refused."""
+    """Merge the MR now, set it to auto-merge while its pipeline runs, or add it to the merge
+    train on a project that merges through one: a person's press. Squash and branch deletion
+    follow the MR's own settings, and the head it was asked on is the one merged (a push in
+    between makes GitLab refuse). `(how, None)`, `how` being `merge`, `auto` or `train`, or
+    `(how, GitLab's reason)` where it refused."""
     mr = mr_object(ctx, iid)
     is_auto = (pipeline_of(mr) or {}).get("status") == "running"
     below = stacked_on(ctx, mr)
@@ -368,14 +385,18 @@ def merge(ctx, iid):
         # The box offers no merge here; a press from a box drawn before the stack was seen
         # must not fold this MR into the one below either.
         return ("auto" if is_auto else "merge"), f"Stacked on !{below}: merge that first"
+    train = merges_by_train(ctx)
+    how = "auto" if is_auto else "train" if train else "merge"
     body = {"sha": mr.get("sha"), "squash": bool(mr.get("squash")),
             "should_remove_source_branch": bool(mr.get("force_remove_source_branch"))}
-    if is_auto:
+    if is_auto or train:
         # `auto_merge` from GitLab 17, `merge_when_pipeline_succeeds` before it: each ignores
-        # the other's.
+        # the other's. On a train project this is how the API adds the MR to the train, at
+        # once where its pipeline passed and once it passes otherwise, as GitLab's own Merge
+        # button does; without it GitLab refuses the merge.
         body.update(auto_merge=True, merge_when_pipeline_succeeds=True)
     _, why = api_try(f"projects/{ctx['enc']}/merge_requests/{iid}/merge", body, method="PUT")
-    return ("auto" if is_auto else "merge"), why and merge_refusal(mr, why)
+    return how, why and merge_refusal(mr, why, train)
 
 
 # What GitLab's `detailed_merge_status` says is missing, in the words the end of the MR uses
@@ -390,17 +411,21 @@ MERGE_MISSING = {
 }
 
 
-def merge_refusal(mr, why):
+def merge_refusal(mr, why, train=False):
     """Why GitLab refused to merge `mr`, as a person can act on it. Its refusal is often a bare
     HTTP status (a draft gets `405 Method Not Allowed`), while the MR's `detailed_merge_status`
     names the cause: that, in the words the end of the MR uses, where it is one of those;
     else GitLab's own message, or its status spaced where the message says no more than the
-    HTTP status."""
+    HTTP status. On a project that merges through a merge train (`train`), a bare status with
+    nothing else to name says that the train would not take it, which is where to look."""
     s = mr.get("detailed_merge_status") or ""
     if s in MERGE_MISSING:
         return MERGE_MISSING[s]
-    if s and s != "mergeable" and re.fullmatch(r"\d{3}(\s.*)?", why.strip()):
+    bare = re.fullmatch(r"\d{3}(\s.*)?", why.strip())
+    if s and s != "mergeable" and bare:
         return s[0].upper() + s[1:].replace("_", " ")
+    if train and bare:
+        return f"GitLab would not add it to the merge train ({why.strip()}): see the MR on GitLab"
     return why
 
 

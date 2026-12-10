@@ -361,6 +361,61 @@ class TestTheEndOfTheMr(unittest.TestCase):
         self.assertEqual(how, "auto")
         self.assertTrue(sent[0][2]["auto_merge"] and sent[0][2]["merge_when_pipeline_succeeds"])
 
+    def on_a_train(self, mr, refusal=None):
+        """`merged`, on a project that merges through a merge train."""
+        sent = []
+        project = {"merge_method": "ff", "only_allow_merge_if_pipeline_succeeds": True,
+                   "merge_pipelines_enabled": True, "merge_trains_enabled": True}
+
+        def fake_run(cmd, input=None):
+            if "-X" in cmd:
+                sent.append((cmd[cmd.index("-X") + 1], cmd[-3], json.loads(input)))
+                return fake_result(1, json.dumps({"message": refusal})) if refusal else fake_result(stdout="{}")
+            if cmd[2] == "projects/g%2Fp":
+                return fake_result(stdout=json.dumps(project))
+            return fake_result(stdout=json.dumps(mr))
+        G.run = fake_run
+        return G.merge({"enc": "g%2Fp"}, 3), sent
+
+    def test_a_train_project_adds_the_mr_to_the_train_whatever_its_pipeline(self):
+        """A plain merge on such a project was refused with `405 Method Not Allowed`."""
+        passed = {"sha": "abc", "detailed_merge_status": "mergeable", "head_pipeline": {"status": "success"}}
+        (how, why), sent = self.on_a_train(passed)
+        self.assertEqual((how, why), ("train", None))
+        self.assertTrue(sent[0][2]["auto_merge"] and sent[0][2]["merge_when_pipeline_succeeds"])
+        (how, _), sent = self.on_a_train({**passed, "head_pipeline": {"status": "running"}})
+        self.assertEqual(how, "auto")
+        self.assertTrue(sent[0][2]["auto_merge"])
+
+    def test_a_project_without_train_fields_is_no_train(self):
+        """The free edition has neither field; trains also need merged results pipelines."""
+        G.run = lambda cmd, input=None: fake_result(stdout='{"merge_method": "ff"}')
+        self.assertFalse(G.merges_by_train({"enc": "g%2Fp"}))
+        G.run = lambda cmd, input=None: fake_result(stdout='{"merge_trains_enabled": true}')
+        self.assertFalse(G.merges_by_train({"enc": "g%2Fp"}))
+        G.run = lambda cmd, input=None: fake_result(returncode=1)
+        self.assertFalse(G.merges_by_train({"enc": "g%2Fp"}))
+
+    def test_a_train_refusal_says_the_train_would_not_take_it(self):
+        mr = {"sha": "abc", "detailed_merge_status": "mergeable", "head_pipeline": {"status": "success"}}
+        (_, why), _ = self.on_a_train(mr, refusal="405 Method Not Allowed")
+        self.assertEqual(why, "GitLab would not add it to the merge train (405 Method Not Allowed): see the MR on GitLab")
+        # What the MR's own status names still comes first, and GitLab's words stand.
+        (_, why), _ = self.on_a_train({**mr, "detailed_merge_status": "need_rebase"}, refusal="405 Method Not Allowed")
+        self.assertEqual(why, "Needs a rebase")
+        (_, why), _ = self.on_a_train(mr, refusal="Branch cannot be merged")
+        self.assertEqual(why, "Branch cannot be merged")
+
+    def test_the_status_says_whether_the_project_merges_by_train(self):
+        def status(project, state="opened"):
+            G.run = lambda cmd, input=None: fake_result(stdout=json.dumps(
+                project if cmd[2] == "projects/g%2Fp" else [] if "?" in cmd[2] else {}))
+            return G.mr_status({"enc": "g%2Fp"}, 3, mr={"state": state, "iid": 3})["merge_train"]
+        train = {"merge_pipelines_enabled": True, "merge_trains_enabled": True}
+        self.assertTrue(status(train))
+        self.assertFalse(status({}))
+        self.assertFalse(status(train, "merged"))
+
     def test_a_refused_merge_says_gitlabs_reason(self):
         G.run = lambda cmd, input=None: (fake_result(1, '{"message":"Branch cannot be merged"}') if "-X" in cmd
                                          else fake_result(stdout='{"sha": "abc"}'))

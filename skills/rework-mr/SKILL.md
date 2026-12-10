@@ -434,12 +434,12 @@ is somebody else's truncated sentence tells the user nothing.
 ## The end of the MR (where cards are drawn)
 
 Once every topic is settled, the sidebar's box takes the MR to its end, each step the user's
-press: Merge (or Set to auto-merge while the pipeline runs) once the MR is approved — not
-while it is stacked on another open MR, whose branch it would merge into — then
-Clean up locally once it is merged, which removes the worktree or switches the main checkout
-back, and deletes this review's own state. **Never merge, set auto-merge or clean up
-yourself**, and never offer to. After a `Clean up locally` note the session is over: run
-nothing more in it. A failed pipeline or a failed merge comes to you as the user's prompt
+press: Merge (or Set to auto-merge while the pipeline runs, or Add to merge train where the
+project merges through one) once the MR is approved — not while it is stacked on another open
+MR, whose branch it would merge into — then Clean up locally once it is merged, which removes
+the worktree or switches the main checkout back, and deletes this review's own state. **Never
+merge, set auto-merge or clean up yourself**, and never offer to. After a `Clean up locally`
+note the session is over: run nothing more in it. A failed pipeline or a failed merge comes to you as the user's prompt
 asking for an analysis; the prompt says what to do. A fix for a failed pipeline goes the way
 a topic's fix goes: shown, checked, then folded as a fixup into the commit of the MR that
 broke it (`git commit --fixup=<sha>`, `git rebase --autosquash`), so every commit passes on

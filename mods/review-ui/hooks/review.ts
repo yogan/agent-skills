@@ -269,6 +269,7 @@ const ICON: Record<string, string> = {
   'My review is done': '\u{F0BE2}', // md-account_check_outline
   'Merge': '\u{F062D}', // md-source_merge
   'Set to auto-merge': '\u{F051F}', // md-timer_sand, the auto-merge mark's
+  'Add to merge train': '\u{F052C}', // md-train
   'Clean up locally': '\u{F00E2}', // md-broom
   'Approve MR': '\u{F0514}', // md-thumb_up_outline, the approval mark's
   'Analyze CI failure': '\u{F0EAF}', 'Analyze failed merge': '\u{F0EAF}', // md-text_box_search_outline
@@ -1072,16 +1073,27 @@ export const endOf = (review: ReviewState | null, settled: boolean): EndLine | u
   // GitLab retargets this one to the default branch and the merge is offered as usual.
   if (mr.stacked_on) return { text: `Stacked on !${mr.stacked_on} · merge that first`, tone: 'info' }
   // Set to auto-merge: what was pressed is on, and what it waits for, with the running
-  // pipeline's icon the title line carries. A wait, no warning: plain, not dim.
-  if (mr.auto_merge) return { text: 'Auto-merge on · merges when the pipeline passes', tone: 'busy', icon: INBOX_ICON['pipeline-running'] }
+  // pipeline's icon the title line carries. A wait, no warning: plain, not dim. On a project
+  // that merges through a merge train, auto-merge is the train: the MR is on it once its own
+  // pipeline passed, and joins it once it passes otherwise.
+  if (mr.auto_merge) {
+    const text = !mr.merge_train ? 'Auto-merge on · merges when the pipeline passes'
+      : (m ? m.how === 'auto' : mr.pipeline?.status === 'running') ? 'Auto-merge on · joins the merge train when the pipeline passes'
+      : 'Added to the merge train · merges when its train pipeline passes'
+    return { text, tone: 'busy', icon: INBOX_ICON['pipeline-running'] }
+  }
   if (m?.how === 'merge') return { text: 'Merging…', tone: 'busy' }
+  if (m?.how === 'train') return { text: 'Adding to the merge train…', tone: 'busy' }
   if (!isApproved(mr)) return { text: 'Waits for approval', tone: 'info' }
   if (mr.can_merge === false) return { text: 'You may not merge it', tone: 'info' }
   if (mr.pipeline?.status === 'running') {
     return { text: '', tone: 'info', button: { key: 'merge-mr', label: 'Set to auto-merge', press: { kind: 'merge-mr' }, isPrimary: true, isGood: true } }
   }
+  // On a merge train project GitLab merges nothing straight away: the press adds the MR to
+  // the train, and says so, as GitLab's button did before it was called Merge there too.
   if (mr.merge_status === 'mergeable') {
-    return { text: '', tone: 'info', button: { key: 'merge-mr', label: 'Merge', press: { kind: 'merge-mr' }, isPrimary: true, isGood: true } }
+    const label = mr.merge_train ? 'Add to merge train' : 'Merge'
+    return { text: '', tone: 'info', button: { key: 'merge-mr', label, press: { kind: 'merge-mr' }, isPrimary: true, isGood: true } }
   }
   const s = mr.merge_status ?? ''
   return s ? { text: MERGE_MISSING[s] ?? `${s[0]?.toUpperCase()}${s.slice(1).replaceAll('_', ' ')}`, tone: 'info' } : undefined
@@ -1114,7 +1126,7 @@ export const boxLookOf = (review: ReviewState | null, end: EndLine | undefined, 
 export const isMergeWatched = (review: ReviewState | null): boolean => {
   const mr = review?.mr
   return review?.skill === 'rework-mr' && mr?.state === 'opened' && !mr.merge?.error
-    && (mr.merge?.how === 'merge' || (!!mr.merge && !!mr.auto_merge))
+    && (mr.merge?.how === 'merge' || mr.merge?.how === 'train' || (!!mr.merge && !!mr.auto_merge))
 }
 
 // A status line as the band shows it: a sentence, so its first letter is a capital, except
