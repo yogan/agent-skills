@@ -475,6 +475,47 @@ class TestPush(Case):
         self.assertEqual(sh(other, "git", "rev-parse", "HEAD"),
                          sh(self.r.root, "git", "rev-parse", "origin/main"))
 
+    def fold_by_hand(self):
+        """A fix folded into the first commit by hand (fixup and autosquash), not pushed:
+        the remote holds the branch from before it, each commit with a rewritten copy here,
+        the first with a change its old version lacks."""
+        root = self.r.root
+        self.r.write("b.txt", "two folded\n")
+        sh(root, "git", "commit", "-q", "--no-verify", "-am", "fixup! feat: a and b")
+        sh(root, "git", "-c", "sequence.editor=true", "rebase", "-q", "-i", "--autosquash",
+           "--root")
+        self.assertEqual(sh(root, "git", "log", "--format=%s"), "feat: c\nfeat: a and b")
+
+    def test_the_branch_s_own_commits_from_before_a_fold_by_hand_are_pushed_over(self):
+        rec = self.r.record()
+        old = sh(self.r.root, "git", "rev-parse", "origin/main")
+        self.fold_by_hand()
+        stamp = self.fix(rec)
+        self.push(rec, stamp)
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "origin/main"),
+                         sh(self.r.root, "git", "rev-parse", "HEAD"))
+        self.assertEqual(sh(self.r.root, "git", "log", "--format=%s", "origin/main"),
+                         "feat: c\nfeat: a and b")
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "origin/main^{tree}"), stamp["tree"])
+        self.assertNotEqual(sh(self.r.root, "git", "rev-parse", "origin/main"), old)
+
+    def test_a_foreign_commit_on_top_of_the_branch_from_before_a_fold_still_stops_the_push(self):
+        rec = self.r.record()
+        self.fold_by_hand()
+        theirs = self.suggest_on_the_remote()
+        stamp = self.fix(rec)
+        with self.assertRaisesRegex(checks.Behind, '"Apply suggestion" by R'):
+            self.push(rec, stamp)
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "origin/main"), theirs)
+
+    def test_the_branch_s_own_commits_from_before_a_fold_are_never_taken_in(self):
+        self.fold_by_hand()
+        head = sh(self.r.root, "git", "rev-parse", "HEAD")
+        with self.assertRaisesRegex(checks.Stop, r"earlier versions of its own commits.*nothing "
+                                    r"is pushed"):
+            checks.take_in(self.r.root, head)
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "HEAD"), head)
+
     def test_a_branch_with_a_merge_after_the_fix_s_commit_is_not_flattened(self):
         root = self.r.root
         sh(root, "git", "checkout", "-q", "-b", "side", "HEAD^")

@@ -778,6 +778,24 @@ def only_rebased_copies(root, theirs, before):
     return merges.returncode == 0 and not merges.stdout.strip()
 
 
+def once_on_branch(root, theirs, branch):
+    """Whether `theirs` was once the local `branch` or in it: an ancestor of, or equal to, an
+    entry of its reflog, which is what `git push --force-if-includes` checks. Everything the
+    remote holds then is an earlier version of the branch's own commits (a fold, a reword or
+    a rebase made by hand since), and pushing over it loses nothing the author has not seen.
+    A commit the branch never had (a suggestion applied on GitLab) is never in its reflog.
+    False where the reflog is missing or cannot be read (a fresh clone, reflogs off)."""
+    seen = git(root, "log", "--walk-reflogs", "--format=%H", f"refs/heads/{branch}", "--")
+    shas = sorted(set(seen.stdout.split())) if seen.returncode == 0 else []
+    if not shas:
+        return False
+    # Empty where every commit `theirs` reaches, itself included, is reached from an entry.
+    # (`--not` on the command line does not reach what --stdin reads: each is negated there.)
+    r = git(root, "rev-list", "--max-count=1", theirs, "--stdin",
+            stdin="".join(f"^{s}\n" for s in shas))
+    return r.returncode == 0 and not r.stdout.strip()
+
+
 def upstream(root, want=None):
     """(branch, "remote/branch", remote, its branch there) of the branch checked out, its
     tracking ref fetched first: a guard that compares against what the remote held at the
@@ -813,10 +831,16 @@ def take_in(root, before, want=None):
     push rewrote it: a reviewer's suggestion applied on GitLab, say) on top of the branch
     rewritten, as they are, author and message kept: the push then carries them instead of
     overwriting them. Returns the upstream's head they came from. Raises Stop where the
-    upstream was not only added to, or a commit does not apply; the branch is as it was.
-    `want` as for `upstream`."""
-    _branch, up, _remote, _rbranch = upstream(root, want)
+    upstream was not only added to, holds only what was once on the branch, or a commit
+    does not apply; the branch is as it was. `want` as for `upstream`."""
+    branch, up, _remote, _rbranch = upstream(root, want)
     theirs = _out(root, "rev-parse", "@{u}")
+    # Earlier versions of the branch's own commits, from before a rewrite: taken in, they
+    # would put back on top what the rewrite replaced. The push goes over them instead.
+    if theirs and once_on_branch(root, theirs, branch) and lacking(root, theirs, before):
+        raise Stop(f"what {up} holds was all on your branch before it was rewritten, earlier "
+                   "versions of its own commits, and taking it in would put them back; nothing "
+                   "is pushed: Ack and push pushes over them")
     if not theirs or git(root, "merge-base", "--is-ancestor", before, theirs).returncode != 0:
         raise Stop(f"{up} was rewritten, not only added to: take in what it holds by hand; "
                    "nothing is pushed")
@@ -848,11 +872,17 @@ def push(root, record, before, want=None):
     `before` lacks."""
     branch, up, remote, rbranch = upstream(root, want)
     theirs = _out(root, "rev-parse", "@{u}")
-    # What --force-if-includes stands for, without the reflogs it reads: what the branch on
-    # the remote holds (a reviewer's applied suggestion, say) is in the branch rewritten, and
-    # the push replaces exactly that.
+    # What --force-if-includes stands for. First without the reflogs it reads: what the
+    # branch on the remote holds (a reviewer's applied suggestion, say) is in the branch
+    # rewritten, or only copies of its commits a rebase replaced, and the push replaces
+    # exactly that. Patch ids miss a commit a fix was folded into by hand, so the branch's
+    # own reflog is the second, positive evidence: what the remote holds was once on the
+    # branch here. It only ever lets a push through, never stops one, so a clone without
+    # that history (a fresh one) is judged by the first alone, and a commit the branch never
+    # had stops the push either way.
     if theirs and git(root, "merge-base", "--is-ancestor", theirs, before).returncode != 0 \
-            and not only_rebased_copies(root, theirs, before):
+            and not only_rebased_copies(root, theirs, before) \
+            and not once_on_branch(root, theirs, branch):
         # What to do about them is the caller's to say: a card offers its press for it.
         raise Behind(f"{up} has commits your branch does not, so nothing is pushed:\n"
                      + "\n".join(f"- {x}" for x in lacking(root, theirs, before)))
