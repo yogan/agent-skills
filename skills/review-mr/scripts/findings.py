@@ -411,6 +411,8 @@ def topic_status(state, t):
         return "draft"
     if t.get("follow_up") == "offer":           # your comment merged in: does the agent add?
         return "needs_ack"
+    if joined(state, t, thr):                    # someone else's thread the user wrote in
+        return joined_status(state, t, thr)
     if t.get("kind") == "praise":                # no ack loop: resolved ⇒ done
         return "acked" if all(x.get("resolved") for x in thr) else "open"
     ov = t.get("state")
@@ -455,6 +457,37 @@ def _watched(state, t, thr):
         return None
     thr = thr if thr is not None else [x for x in (state["threads"].get(i) for i in t["thread_ids"]) if x]
     return thr if thr and not any(x.get("you_spoke") for x in thr) else None
+
+
+def joined(state, t, thr=None):
+    """Whether `t` is another reviewer's thread, or the MR author's own, that the user has
+    written in, where the mod draws. It stays theirs, never the user's own comment: nothing
+    waits on the author and no answer is judged (`joined_status`)."""
+    if t.get("source") not in INBOUND or not ui.drawn():
+        return False
+    thr = thr if thr is not None else [x for x in (state["threads"].get(i) for i in t["thread_ids"]) if x]
+    return bool(thr) and any(x.get("you_spoke") for x in thr)
+
+
+def joined_status(state, t, thr):
+    """A joined thread's status (`joined`): closed by itself once resolved on GitLab, by
+    anyone; the user's while somebody else wrote after their last comment and their last
+    close here; else closed where they closed it, and open while their word is the last."""
+    if all(x.get("resolved") for x in thr):
+        return "acked"
+    if joined_news(state, t, thr):
+        return "needs_ack"
+    return "acked" if t.get("state") == "acked" else "open"
+
+
+def joined_news(state, t, thr):
+    """The comments of others in `t`'s threads since the user last wrote there or closed it
+    here, oldest first. A comment without a time counts as old."""
+    notes = [n for x in thr for n in x.get("notes") or []]
+    acts = [_ts(n.get("at")) for n in notes if n.get("mine")] + [_ts(t.get("acked_at"))]
+    last = max([m for m in acts if m], default=None)
+    return sorted((n for n in notes if not n.get("mine") and (m := _ts(n.get("at"))) is not None
+                   and (last is None or m > last)), key=lambda n: _ts(n.get("at")))
 
 
 def peer_waiting(state, t, thr=None):
@@ -548,13 +581,17 @@ def sync(state, live, ctx, iid):
     # reviewer edited away, say) would linger as stale truth. rework-mr's threads.py had the
     # inverse of this bug — an allowlist of fetched keys, so new fields never reached a
     # thread already in the state file — and this is the shape that cannot rot either way.
+    newly_resolved = []
     for tid, rec in live.items():
         if tid in state["threads"]:
             local = {k: v for k, v in state["threads"][tid].items()
                      if k in LOCAL_THREAD_FIELDS}
+            if rec.get("resolved") and not state["threads"][tid].get("resolved") and not rec.get("resolved_mine"):
+                newly_resolved.append(tid)
             state["threads"][tid] = {**rec, **local}
         else:
             state["threads"][tid] = rec
+    note_resolves(state, newly_resolved)
     for tid in state["threads"]:
         if tid not in live:                     # discussion deleted upstream
             state["threads"][tid]["resolved"] = True
@@ -584,6 +621,18 @@ def sync(state, live, ctx, iid):
             t["start_sha"] = state.get("last_reviewed_head")
             if not t["start_sha"] and ctx is not None and iid is not None:
                 t["start_sha"] = mr_head(ctx, iid)
+
+
+def note_resolves(state, tids):
+    """News of each thread in `tids`, just resolved by somebody else, that is on a joined
+    thread (`joined`): it closes by itself, so the News box says who resolved it, until the
+    user opens the next round. Mirrors threads.py's `resolves`."""
+    for tid in tids:
+        t = next((t for t in state["topics"] if tid in t["thread_ids"]), None)
+        x = state["threads"][tid]
+        if t and joined(state, t):
+            state.setdefault("resolves", []).append(
+                {"thread": tid, "by": x.get("resolved_by"), "at": x.get("resolved_at") or now_iso()})
 
 
 def adopt_inbound(state, ctx, iid):
@@ -1269,10 +1318,12 @@ def _draft_block(state, t, body, follow_up=False):
     loc = _loc(state, t, full=True)
     # A topic with no file:line is posted on the MR itself, so "thread on …" would name
     # nothing — say where it goes instead.
+    # A reply in somebody else's thread is a reply, never a follow-up of the user's own comment.
+    inbound = follow_up and (peer_waiting(state, t) or joined(state, t))
     if follow_up:
         where = (f"as a reply in the thread on `{loc}`" if loc
                  else f"as a reply in the {MR_LEVEL} thread")
-        kind = "follow-up reply"
+        kind = "reply" if inbound else "follow-up reply"
     else:
         where = (f"as a new thread on `{loc}`" if loc
                  else f"{MR_LEVEL}: post it on the MR, not on a diff line")
@@ -1280,7 +1331,7 @@ def _draft_block(state, t, body, follow_up=False):
     path, anchor = _draft_target(state, t, follow_up)
     # Where the mod draws, the heading names the draft alone, as every draft is headed in
     # both skills, and a Copy sits beside it; the language is the drafting prompt's to say.
-    head = (f"Draft {'follow-up' if follow_up else 'comment'}" if ui.drawn()
+    head = (f"Draft {'reply' if inbound else 'follow-up' if follow_up else 'comment'}" if ui.drawn()
             else f"Draft of {kind} to post ({state.get('lang') or DEFAULT_LANG})")
     return ["", ui.heading_md(ui.DRAFT_ICON, head),
             f"_{where[:1].upper()}{where[1:]}:_", "", render_draft(body, path, anchor, _suggestion_source(state, body, path))]
@@ -1367,6 +1418,45 @@ def _thread_context(state, x):
     return out
 
 
+def _topic_thread_context(state, t, x):
+    """The thread `x` of topic `t` as its card shows it (`_thread_context`); for a thread of
+    somebody else's that the user wrote in and that has news for them (`joined`), only the
+    comments since their last word there, which are what the card asks about."""
+    news = joined_news(state, t, [x]) if joined(state, t, [x]) else []
+    if not news:
+        return _thread_context(state, x)
+    f, ln, src = x.get("file"), x.get("line"), _comment_source(state, x)
+    earlier = len(x.get("notes") or []) - len(news)
+    out = ["", f"_… {earlier} earlier …_"] if earlier > 0 else []
+    for n in news:
+        out += ["", note_md(n.get("author"), n.get("body"), f, ln, src, compact=True, url=n.get("url"),
+                            when=when_of(n.get("at")))]
+    return out
+
+
+def joined_news_line(state, t, news):
+    """The story line of a joined thread's card with comments since the user's last word
+    (`joined_news`): who wrote, after the user's reply or their close, the newest comment's
+    time and link on it."""
+    names = list(dict.fromkeys(first_name(n.get("author")) or "Someone" for n in news))
+    who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
+    notes = [n for x in t["thread_ids"] for n in (state["threads"].get(x) or {}).get("notes") or []]
+    mine = max([m for n in notes if n.get("mine") and (m := _ts(n.get("at")))], default=None)
+    closed = _ts(t.get("acked_at"))
+    after = "after you closed it" if closed and (mine is None or closed > mine) else "after your reply"
+    last = news[-1]
+    return ui.step_md(ui.STATE_ICON["answered"], f"{who} {ui.said_md('wrote ' + after, last.get('url'))}",
+                      last.get("at"))
+
+
+def to_settle(state, t):
+    """Whose thread `t` is to settle, as its card's last step says it: another reviewer's by
+    name, the MR author's as their own."""
+    if t.get("source") == "author":
+        return f"{t.get('by') or first_name(state.get('author')) or 'The author'}'s own thread, theirs to settle"
+    return f"{t.get('by') or 'Its reviewer'}'s to settle"
+
+
 def _digest(lines):
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
@@ -1385,7 +1475,7 @@ def context_digest(state, tid):
         if not t["thread_ids"]:
             return _digest(_code_context(state, t))
         return _digest([ln for th in t["thread_ids"]
-                        for ln in _thread_context(state, state["threads"].get(th, {}))])
+                        for ln in _topic_thread_context(state, t, state["threads"].get(th, {}))])
 
 
 def posted_code(state, t):
@@ -1511,7 +1601,7 @@ def _render_quote(state, tid, refine=False):
     # verdict it was closed on and what closed it.
     v = t.get("verdict")
     if (ui.drawn() and v and v.get("says") != "wait" and not refine and t.get("closed")
-            and topic_status(state, t) == "acked"):
+            and topic_status(state, t) == "acked" and not joined(state, t)):
         return render_answered(state, t, summ, v)
     # Answered, judged, and followed up on: it waits on the author again, and its card still
     # says what was asked, what they did and the verdict on it, with the follow-up in the
@@ -1544,7 +1634,7 @@ def _render_quote(state, tid, refine=False):
         if x.get("url") and not ui.drawn():       # drawn: each comment links itself
             out.append(x["url"])
         if not refine:
-            ctx = _thread_context(state, x)
+            ctx = _topic_thread_context(state, t, x)
             shown += ctx
             out += ctx
         out.append("")
@@ -1559,7 +1649,10 @@ def _render_quote(state, tid, refine=False):
     # text for the original comment, long since posted.
     # Another reviewer's thread keeps its summary while the user watches it: one for their
     # information is acked from the start, and without it its card said nothing at all.
-    if t.get("why") and (topic_status(state, t) not in ("acked", "dropped") or peer_waiting(state, t)):
+    # Once the user wrote in it, what the agent made of it before is history: the comments
+    # since are what the card is about.
+    if t.get("why") and not joined(state, t) and (
+            topic_status(state, t) not in ("acked", "dropped") or peer_waiting(state, t)):
         # What the agent makes of it: its own finding, now on the user's merged comment, or
         # another reviewer's thread, judged when it came in.
         out += (["", ui.analysis_heading(), "", ui.without_recommendation(t["why"])]
@@ -1584,12 +1677,18 @@ def _render_quote(state, tid, refine=False):
     elif closing:
         # The latest thing that happened to the topic, last before any draft.
         out += ["", closing if ui.drawn() else f"_({closing})_"]
-    if peer_waiting(state, t):
-        # Another reviewer's thread, closed here or not, stays open on GitLab: whose it is to
-        # settle, as an own comment's story ends on whom it waits on.
+    news = joined_news(state, t, [x for x in (state["threads"].get(i) for i in t["thread_ids"]) if x]) \
+        if joined(state, t) and topic_status(state, t) == "needs_ack" else []
+    if news:
+        # Somebody else's thread with comments since the user's last word: who wrote, as a
+        # step of its story. The comments themselves are the sidebar's, which the card leaves
+        # them to while it shows the thread; without this line the card was a bare title.
+        out += ["", joined_news_line(state, t, news)]
+    if peer_waiting(state, t) or (joined(state, t) and topic_status(state, t) == "open"):
+        # Another reviewer's thread, or the MR author's own, closed here or not, stays open on
+        # GitLab: whose it is to settle, as an own comment's story ends on whom it waits on.
         # A step of its story: under the closing line where there is one.
-        out += ([] if closing else [""]) + [
-            ui.step_md(ui.STEP_WAITS_ICON, f"{t.get('by') or 'Its reviewer'}'s to settle")]
+        out += ([] if closing else [""]) + [ui.step_md(ui.STEP_WAITS_ICON, to_settle(state, t))]
     out += _draft_block(state, t, t.get("draft"), follow_up=True)
     return "\n".join(out).strip()
 
@@ -2598,7 +2697,7 @@ def waits_on_author(state, t):
     answer still stands."""
     v = t.get("verdict") or {}
     return v.get("says") == "wait" and v.get("on") == answer_mark(state, t) \
-        and not peer_resolved(state, t)
+        and not peer_resolved(state, t) and not joined(state, t)
 
 
 # What is wrong with an answer that does not settle its topic, as the verdict's heading
@@ -2635,7 +2734,7 @@ def verdict_of(state, t):
     """The agent's verdict on the author's answer to `t`, while that answer is the one
     standing: `{"says": "settled" | "more", "text": …}`, or None."""
     v = t.get("verdict")
-    if not (v and t["thread_ids"] and topic_status(state, t) == "needs_ack"):
+    if not (v and t["thread_ids"] and topic_status(state, t) == "needs_ack") or joined(state, t):
         return None
     return v if v.get("on") == answer_mark(state, t) else None
 
@@ -2651,7 +2750,8 @@ def needs_verdict(state):
             and (not (peer_view_of(state, t) or peer_closed(
                 t, [x for x in (state["threads"].get(i) for i in t["thread_ids"]) if x]))
                  if peer_waiting(state, t)
-                 else topic_status(state, t) == "needs_ack" and not verdict_of(state, t))]
+                 else topic_status(state, t) == "needs_ack" and not verdict_of(state, t)
+                 and not joined(state, t))]
 
 
 def current_topic(state):
@@ -2802,7 +2902,8 @@ def inbox_json(state, topics):
     proposals = [{"thread": p["thread"], "into": p["into"]} for p in state.get("proposals") or []]
     own = unsettled_own(state) if own_review_closed(state) else []
     times = ([x["news_at"] for x in fresh if x["news_at"]] + [p["at"] for p in pushes]
-             + [m["at"] for m in state.get("mr_news") or [] if m.get("at")])
+             + [m["at"] for m in state.get("mr_news") or [] if m.get("at")]
+             + [r["at"] for r in resolves_json(state) if r.get("at")])
     first = round_pick(state)
     return {
         "since": min(times) if times else None,
@@ -2815,13 +2916,33 @@ def inbox_json(state, topics):
         "pushes": [{**{k: p.get(k) for k in ("at", "stat", "rebase", "url", "same", "own", "onto")},
                     "topics": push_topics(state, p)} for p in pushes],
         "mr": state.get("mr_news") or [],
+        # A thread of somebody else's that the user wrote in, resolved since: closed by itself.
+        "resolves": resolves_json(state),
         "own": proposals, "matching": len(own),
-        "waiting": sum(1 for x in topics if x["status"] == "open"),
+        # Somebody else's thread with the user's word the last waits on nobody (`joined`).
+        "waiting": sum(1 for x in topics if x["status"] == "open" and not x.get("joined")),
         "first": first["id"] if first else None,
         # The sidebar's code is the worktree's; a push after the round opened is not in it.
         "newer_push": bool(state.get("worktree_head") and state.get("seen_head")
                            and state["worktree_head"] != state["seen_head"]),
     }
+
+
+def resolves_json(state):
+    """The News box's lines for the joined threads resolved since the last round
+    (`note_resolves`): the topic, who resolved it and when, and whose thread it was, said as
+    the line says it ("their thread", "Kim's thread"). One reopened on GitLab since is no
+    news."""
+    out = []
+    for r in state.get("resolves") or []:
+        t = next((t for t in state["topics"] if r["thread"] in t["thread_ids"]), None)
+        if not t or topic_status(state, t) != "acked":
+            continue
+        by = first_name(r.get("by")) or None
+        opener = t.get("by") or first_name((state["threads"].get(r["thread"]) or {}).get("author"))
+        whose = "their" if by and by == opener else f"{opener}'s" if opener else "its"
+        out.append({"id": t["id"], "by": by, "at": r.get("at"), "whose": f"{whose} thread"})
+    return out
 
 
 def _last_other(state, tid):
@@ -2895,6 +3016,14 @@ _ANSWER_FORMS = {
         "or one they would want to clarify (\"advice\": \"reply\"); its why then ends on a "
         "`**Recommendation:**` sentence saying why. Anything else is `fyi`. An item marked *give "
         "summary* also takes \"summary\": \"<an English one-liner naming its point>\"."),
+    "author": (
+        'The MR author\'s own thread on their merge request, addressed to the user as its '
+        'reviewer: {"view": "fyi" | "needs", "why": "<1-2 sentences: what it says or asks>"}. '
+        "`needs` when it asks the user something or wants their opinion (\"advice\": \"reply\"), "
+        "or repeats or contradicts one of their topics (\"advice\": \"merge\", \"into\": \"<that "
+        "topic's id>\"); its why then ends on a `**Recommendation:**` sentence saying what to "
+        "answer and why, the point itself and never a topic id such as t2, as the answer goes to GitLab. A note that only informs is `fyi`. An item marked *give summary* also "
+        "takes \"summary\": \"<an English one-liner naming its point>\"."),
     "own": (
         "A comment the user posted on GitLab themselves since the topics started: compare it with "
         "the topics by what it says (file and line are a hint, never the test). The same point "
@@ -2914,18 +3043,24 @@ def judge_prompt(state, ctx, iid, skip=()):
     if not (j["topics"] or j["own"]):
         return None
     author = first_name(state.get("author")) or "the author"
+    me = state.get("me")
+    # Who the user is on GitLab: a comment mentioning them is addressed to the user. After the
+    # prompt's opening, which a recorded call is told apart by (e2e/mock_model.py).
+    you = f" The user is @{me} on GitLab: a comment mentioning @{me} is addressed to the user." if me else ""
     out = [f"News arrived on GitLab merge request !{iid}, which the user is reviewing: {author} "
            "wrote the merge request, the user is its reviewer. Judge each item below, so that "
-           "its card carries your judgment when the user opens it.", "", judge.RULES, ""]
-    items, kinds = {}, {"answer": [], "peer": [], "own": []}
+           f"its card carries your judgment when the user opens it.{you}", "", judge.RULES, ""]
+    items, kinds = {}, {"answer": [], "peer": [], "author": [], "own": []}
     for tid in j["topics"]:
         t = topic_for(state, tid)
         items[tid] = answer_mark(state, t)
         name = t.get("summary") if t.get("summary") and not needs_title(state, t) else None
         if peer_waiting(state, t):
-            kinds["peer"].append(tid)
+            own = t.get("source") == "author"
+            kinds["author" if own else "peer"].append(tid)
             who = t.get("by") or "another reviewer"
-            out += [f"## {tid}: a thread by {who}, new or with new comments"
+            out += [(f"## {tid}: {author}'s own thread on their merge request, new or with new comments"
+                     if own else f"## {tid}: a thread by {who}, new or with new comments")
                     + ("" if name else " (*give summary*)"), "",
                     judge.fenced("thread", _whole_threads(state, t)), ""]
             continue
@@ -2959,7 +3094,7 @@ def judge_prompt(state, ctx, iid, skip=()):
         x = state["threads"].get(th) or {}
         out += [f"## {th}: a comment of the user's own at {_thread_loc(x) or MR_LEVEL}", "",
                 judge.fenced("comment", plain_text(x.get("body")) or ""), ""]
-    if kinds["peer"] or kinds["own"]:
+    if kinds["peer"] or kinds["author"] or kinds["own"]:
         out += ["## The user's topics, for comparison", ""] + [
             f"- {t['id']} ({topic_status(state, t)}): {t.get('summary') or ''}"
             for t in state["topics"] if topic_status(state, t) != "dropped"] + [""]
@@ -3076,6 +3211,8 @@ def state_json(state):
             # What a button that acts on the verdict hands the chat, which did not judge it.
             "verdict_text": (verdict_of(state, t) or {}).get("text"),
             "peer": peer_waiting(state, t),
+            # Somebody else's thread the user wrote in: never their own comment (`joined`).
+            "joined": joined(state, t),
             # Who opened it, where somebody other than the user did: whose it is to settle.
             "by": t.get("by"),
             "peer_view": ({k: v for k, v in peer_view_of(state, t).items() if k != "on"}
@@ -6148,6 +6285,7 @@ def main():
         move_worktree(state, ctx, iid)
         # The pushes stay News while a topic they touched is flagged new (`prune_pushes`).
         state["mr_news"] = []
+        state["resolves"] = []
         if args.topic:
             topic_for(state, args.topic) or die(f"no topic {args.topic}")
             focus_on(state, args.topic)

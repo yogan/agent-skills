@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { ReviewState } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import { inboxMark } from '../hooks/panel.ts'
-import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, proposePrompt, sentenceOf, untilOf } from '../hooks/review.ts'
+import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, proposePrompt, sentenceOf, untilOf, waitingOf } from '../hooks/review.ts'
 import { BAR_LOWER, BAR_UPPER, barPaint, type BarLook, type BarSpec } from '../hooks/sidebar.ts'
 
 // The test runtime's timer, which the engine's types leave out (a mod has no timers of its own).
@@ -20,7 +20,7 @@ const topic = (id: string, status: string, draft: string | null = null) => ({
   file: 'src/cache.ts', line: 17, posted: status !== 'draft', draft,
 })
 
-type Topic = Omit<ReturnType<typeof topic>, 'severity' | 'source'> & { severity: string | null; source: string | null; fix_kept?: boolean; follow_up?: string | null; verdict?: string | null; verdict_text?: string | null; resolved?: boolean; peer?: boolean; peer_view?: { says: string; advice: string; into?: string | null } | null; watching?: boolean; inbox?: string | null; news?: string[]; later?: number }
+type Topic = Omit<ReturnType<typeof topic>, 'severity' | 'source'> & { severity: string | null; source: string | null; by?: string | null; joined?: boolean; fix_kept?: boolean; follow_up?: string | null; verdict?: string | null; verdict_text?: string | null; resolved?: boolean; peer?: boolean; peer_view?: { says: string; advice: string; into?: string | null } | null; watching?: boolean; inbox?: string | null; news?: string[]; later?: number }
 
 const stateOf = (current: string | null, topics: Topic[], extra: object = {}) =>
   JSON.stringify({ skill: 'review-mr', iid: 42, title: 'Add a widget cache', current, topics, ...extra })
@@ -1447,10 +1447,74 @@ test("another reviewer's thread that needs you offers the agent's advice first; 
   const w = world(on, [stateOf('t6', [{ ...peer, peer_view: { says: 'needs' as const, advice: 'reply' as const } }])])
   await openReview($, w, view('t6'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Reply…', 'Close', 'Analyse', 'Show sidebar'])
+  expect(await labels(ui)).toEqual(['Draft reply', 'Reply…', 'Close', 'Analyse', 'Show sidebar'])
   await ui.press({ key: 'peer-next' })
   await ui.unmount()
   expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('leave --ack t6 --iid 42')
+})
+
+test("a thread that asks you something has the agent draft your reply from its recommendation, in the review's language", async ($, on) => {
+  const peer = { ...topic('t6', 'needs_ack'), source: 'peer', peer: true, peer_view: { says: 'needs' as const, advice: 'reply' as const } }
+  const w = world(on, [stateOf('t6', [peer], { lang: 'de' })])
+  await openReview($, w, view('t6'))
+  const ui = await mountStep($, 'terminal')
+  await ui.press({ key: 'draft-reply' })
+  await ui.unmount()
+  expect(w.prompts).toEqual(["Draft my reply in t6's thread from the recommendation on its card, written in de, and store it (`set t6 --draft '…'`), which shows it. It goes to the people on GitLab: never name a topic handle such as t2, say the point itself."])
+})
+
+test("the MR author's own thread is judged and analysed as their question to you, not another reviewer's", () => {
+  const own = { ...topic('t6', 'needs_ack'), source: 'author', by: 'Robin', peer: true } as Topic
+  const review = JSON.parse(stateOf('t6', [own], { author: 'Robin', judge: { topics: ['t6'], own: [] }, unjudged: ['t6'] })) as ReviewState
+  const judge = buttonsFor(review).find(b => b.key === 'judge')
+  expect(judge?.press).toEqual({ kind: 'ask', prompt: expect.stringMatching(/^Judge t6, Robin's own thread on their MR, addressed to me as its reviewer: /) })
+  const needs = { ...own, peer_view: { says: 'needs', advice: 'reply' } } as Topic
+  const analyse = buttonsFor(JSON.parse(stateOf('t6', [needs], { author: 'Robin' })) as ReviewState).find(b => b.key === 'explain')
+  expect(analyse?.press).toEqual({ kind: 'ask', prompt: expect.stringMatching(/^Analyse t6, Robin's own thread on their MR, addressed to me as its reviewer: /) })
+  expect(JSON.stringify(analyse?.press)).not.toContain("another reviewer's")
+})
+
+// Somebody else's thread the person wrote in: never their own comment.
+const joined = (status: string, draft: string | null = null) =>
+  ({ ...topic('t6', status, draft), source: 'author', by: 'Robin', joined: true }) as Topic
+
+test('a thread you wrote in with comments since your last offers Close first, Reply… and Draft reply, and Close marks it read', async ($, on) => {
+  const w = world(on, [stateOf('t6', [topic('t1', 'needs_ack'), joined('needs_ack')], { lang: 'de', in_round: true, round: ['t6', 't1'] })])
+  await openReview($, w, view('t6'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Close', 'Reply…', 'Draft reply', 'Show sidebar'])
+  await ui.press({ key: 'draft-reply' })
+  expect(w.prompts).toEqual(["Draft my reply in t6's thread to the comments since my last one, written in de, and store it (`set t6 --draft '…'`), which shows it. It goes to the people on GitLab: never name a topic handle such as t2, say the point itself."])
+  await ui.press({ key: 'peer-next' })
+  await ui.unmount()
+  expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('leave --ack t6 --iid 42')
+})
+
+test('a thread you wrote in with your word the last offers Close and Reply…, never the buttons of your own comment', () => {
+  const got = buttonsFor(JSON.parse(stateOf('t6', [joined('open')])) as ReviewState).map(b => b.label)
+  expect(got).toEqual(['Close', 'Reply…'])
+})
+
+test("a reply drafted in somebody else's thread is posted from its card, with no Keep waiting and no resolve: it is theirs to settle", () => {
+  for (const status of ['needs_ack', 'open']) {
+    const got = buttonsFor(JSON.parse(stateOf('t6', [joined(status, 'd1')])) as ReviewState).map(b => b.label)
+    expect(got).toEqual(['Post', 'Check my post', 'Next'])
+  }
+  const watched = { ...topic('t6', 'needs_ack', 'd1'), source: 'peer', peer: true, peer_view: { says: 'needs' as const, advice: 'reply' as const } }
+  expect(buttonsFor(JSON.parse(stateOf('t6', [watched])) as ReviewState).map(b => b.label)).toEqual(['Post', 'Check my post', 'Next'])
+})
+
+test("a thread you wrote in, your word the last, is counted as waiting on nobody", () => {
+  const review = JSON.parse(stateOf(null, [{ ...topic('t1', 'open'), state: 'waiting' }, { ...joined('open'), state: 'waiting' }])) as ReviewState
+  expect(waitingOf(review)).toEqual({ count: 1, who: 'the author' })
+})
+
+test("News says who resolved a thread you wrote in, and whose thread it was", () => {
+  const state = JSON.parse(stateOf(null, [{ ...joined('acked'), state: 'done' } as Topic], {
+    inbox: { since: null, replies: [], resolved: [], threads: [], pushes: [], own: [], matching: 0, waiting: 0, first: null, newer_push: false,
+      resolves: [{ id: 't6', by: 'Robin', at: '2026-11-05T11:05:00Z', whose: 'their thread' }] },
+  })) as ReviewState
+  expect(inboxOf(state)?.lines.map(l => [l.topic, l.what])).toEqual([['t6', 'Robin resolved their thread']])
 })
 
 test("another reviewer's thread that needs you goes on to the first of the others, marked read on the way", async ($, on) => {

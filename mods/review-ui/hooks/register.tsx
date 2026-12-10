@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { ReviewCard, ReviewHost, ReviewOutcome, ReviewJudging, ReviewNote, ReviewNotice, ReviewPlaced, ReviewSession, ReviewState } from '../types'
 import {
-  argsFor, boxLookOf, buttonsFor, notesOn, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, untilOf, waitingLine, waitingOf,
+  argsFor, boxLookOf, buttonsFor, notesOn, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, whoseThread, untilOf, waitingLine, waitingOf,
   type BandButton, type InboxLine,
 } from './review.ts'
 import {
@@ -2284,7 +2284,8 @@ const standing = (r: ReviewState | null, t: ReviewState['topics'][number] | unde
   const other = r?.skill === 'rework-mr' ? 'the reviewers' : r?.author ?? 'the author'
   // Another reviewer's thread, still open: closed for the person, never on GitLab, so
   // "Closed" read as resolved. It is its reviewer's to settle, named as the card names them.
-  const word = !t ? null : t.peer ? `${t.by ?? 'Its reviewer'}'s to settle`
+  const word = !t ? null : (t.peer || (t.joined && t.status === 'open')) && t.source === 'author' ? `${t.by ?? other}'s own thread, theirs to settle`
+    : t.peer || (t.joined && t.status === 'open') ? `${t.by ?? 'Its reviewer'}'s to settle`
     : t.state === 'waiting' || t.status === 'waiting' ? `Waiting for ${other}`
     : ['done', 'acked', 'wontfix'].includes(t.state ?? '') || t.status === 'done' ? 'Closed'
     : t.state === 'dropped' ? 'Dropped'
@@ -2690,7 +2691,7 @@ const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState
           await $.prompt.submit({ text: ownMergedPrompt(b.press.into) })
         }
         if (ok && b.press.kind === 'merge') {
-          await $.prompt.submit({ text: peerMergedPrompt(t, b.press.into) })
+          await $.prompt.submit({ text: peerMergedPrompt(t, b.press.into, ...(topic?.source === 'author' ? [whoseThread(r, topic)] : [])) })
         }
       }
     }
@@ -3060,7 +3061,7 @@ export const register: Register = on => {
     // it does that, as the card's own ✕. While the round has another topic, leaving would only
     // bring that one up, which is the card's Next; a fix not pushed holds its topic.
     const isLeavable = phase === 'topics' && r.current !== null && !isHeldTopic(currentTopic(r)) && !hasNext(r, r.current)
-      && (isOverMr || ['none', 'watch', 'waiting'].includes(stepOf(currentTopic(r))))
+      && (isOverMr || ['none', 'watch', 'waiting', 'joined-waiting'].includes(stepOf(currentTopic(r))))
     const leave = () => leaveTopic($, s)
     const sid = await $.session.id()
     const scrollAt = await read($, areaAt)

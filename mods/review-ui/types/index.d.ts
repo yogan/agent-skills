@@ -45,6 +45,9 @@ export type ReviewTopic = {
   peer_view?: { says: 'fyi' | 'needs'; advice: 'seen' | 'reply' | 'merge'; into?: string | null } | null
   // review-mr: another reviewer's thread the person watches and has not closed for themselves.
   watching?: boolean
+  // review-mr: somebody else's thread (another reviewer's, the MR author's own) the user wrote
+  // in: never their own comment, nothing waits on the author.
+  joined?: boolean
   // review-mr, where it stands in the inbox: news not opened (`new`), opened and not decided
   // (`yours`), another reviewer's thread listed for their information (`fyi`); null for a
   // topic that does not need the user.
@@ -109,7 +112,9 @@ export type ReviewInbox = {
   // rework-mr: who wrote last on each topic with news, by topic; and the threads a reviewer
   // resolved since the last round.
   by?: Record<string, string>
-  resolves?: { id: string; by?: string | null; at: string }[]
+  // review-mr: somebody else's thread the user wrote in, resolved since, and `whose` it was as
+  // the line says it ("their thread", "Kim's thread").
+  resolves?: { id: string; by?: string | null; at: string; whose?: string }[]
   threads: { id: string; by?: string | null; fyi?: boolean }[]
   // `same`: the code is as it was (commits rewritten); `own`: for a rebase, how many of the
   // MR's own files it changed (0: the MR's change is as it was).

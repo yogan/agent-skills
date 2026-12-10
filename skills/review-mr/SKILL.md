@@ -391,13 +391,23 @@ check notes them, a model call of its own matches them (as `propose` / `add --th
 the user answers each match with a press when their round reaches it.
 
 **Another reviewer's thread, or the MR author's own,** becomes a topic by itself on a sync;
-the mod's model call gives it a title and a view (see *Rounds and verdicts*). The user
-watches it: its card shows your stored view, `Next` goes on to the next of the other
+the mod's model call gives it a title and a view (see *Rounds and verdicts*). The MR author's
+own thread is their question or note to the user as its reviewer, never "another reviewer's".
+The user watches it: its card shows your stored view, `Next` goes on to the next of the other
 reviewers' threads (`Close` after the last; one you judged `needs` is marked read on the way),
 `Reply…` is theirs to write, and `Merge into tN` is there where you advised it. After that
 press, their prompt asks what the thread adds to tN: at most 2 lines, then re-judge tN's kind
-and severity (below). Resolved on GitLab, by anyone, a thread the user never wrote in closes by
-itself: no verdict, no ack. Once the user writes in it, it is their topic like any other.
+and severity (below). One you judged `needs` with `--advice reply` offers `Draft reply`: draft
+the user's reply from your recommendation and store it with `set <t> --draft '…'`, in the
+review's language and naming the point itself, never a topic id (it goes to GitLab); its card
+then posts it. Resolved on GitLab, by anyone, such a thread closes
+by itself: no verdict, no ack.
+
+**Once the user wrote in it**, it is still not their own comment: it never waits on the author
+and is never judged. Resolved on GitLab, it closes by itself, and News says who resolved it.
+Unresolved, it needs the user only once somebody else wrote after their last comment and their
+last close: its card shows those comments, with `Close` (marks them read), `Reply…` and `Draft
+reply` (draft an answer to them, as above). With the user's word the last, it waits on nobody.
 
 **"Analyse"** on such a card reaches you as their prompt: read the whole thread (`bodies <t>`)
 and the code it is on, then say in a few lines whether its point holds and whether it touches
@@ -789,7 +799,9 @@ commented code, say so with `--wrong-move`: the topic then stays on the comment'
 `peer <t> fyi|needs --why '…'` (with `--summary '…'` for a new one). `fyi` is the usual answer;
 `needs` only when the user has something to add (a question to them: `--advice reply`; a point
 that repeats one of their topics: `--advice merge --into <t>`), its `--why` ending on a
-`**Recommendation:**` sentence. Nothing the user does there resolves it. The user's buttons follow the verdict, its own answer first: settled → `Accept +
+`**Recommendation:**` sentence. The MR author's own thread is judged the same way, as their
+question or note to the user. Nothing the user does there resolves it, and once the user wrote in
+it there is nothing to judge. The user's buttons follow the verdict, its own answer first: settled → `Accept +
 resolve` (resolves the GitLab thread and closes the topic; theirs to press; just `Accept`
 where the thread is resolved already) / `Not enough…` (their reply, which you draft) / `Analyse more`; more → `Send follow-up` / `Wait for
 author` / `Resolve` / `Analyse more`. On `Analyse more`, decide the verdict afresh from the

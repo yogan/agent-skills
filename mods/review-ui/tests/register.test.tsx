@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { boxRowsOf, inboxMark, oneLineNote, plainTitle, reflow, rowOf, sectionsOf, urlLabel, whenOf, personColor, PEOPLE_COLORS } from '../hooks/panel.ts'
-import { withEmoji } from '../hooks/views.ts'
+import { withEmoji, withoutThread } from '../hooks/views.ts'
 import { blocksOf, drawableDiff, inlineOf, inPresses, isPostCommand, isViewCommand, markedRows, namesPresses, manifestOf, NOTE, noteCardsOf, partsOf, sizeRunsOf, viewOf, withOutcome, withoutDraft } from '../hooks/views.ts'
 
 test('only a command that runs one of the scripts\' writes is the person\'s press; one that names it is not', () => {
@@ -770,6 +770,21 @@ test('rework-mr\'s sidebar groups as review-mr\'s: to do in the topics\' own ord
   expect(sectionsOf(r as never).map(x => [x.title, x.rows.map(row => row.id)])).toEqual([
     ['To plan', ['t1', 't3']], ['Waiting for reviewers', ['t2']], ['Closed', ['t5']],
   ])
+})
+
+test("review-mr: somebody else's thread you wrote in, your word the last, is with the other reviewers' threads; closed by you, with the closed ones", () => {
+  const t = (id: string, status: string, state: string, more: object = {}) => ({ id, status, state, summary: id, file: null, posted: true, draft: null, inbox: null, ...more })
+  const r = { skill: 'review-mr', iid: 1, title: 'x', current: null,
+    topics: [t('t1', 'open', 'waiting'), t('t2', 'acked', 'done', { watching: true, peer: true }), t('t3', 'open', 'waiting', { joined: true }),
+      t('t4', 'acked', 'done', { joined: true }), t('t5', 'acked', 'done', { peer: true })] }
+  expect(sectionsOf(r as never).map(x => [x.title, x.rows.map(row => row.id)])).toEqual([
+    ['Waiting for author', ['t1']], ['From other reviewers', ['t2', 't3']], ['Closed', ['t4', 't5']],
+  ])
+})
+
+test("a card leaves the thread to the sidebar, with the line counting the comments left out between or before them", () => {
+  const card = ['**t6 Title**', '', '_… 2 earlier …_', '', '> [\u{f03cc}](u) **Alice** _17:33_', '> Thanks.', '', '_… 1 more …_', '', '> [\u{f03cc}](u) **Sam** _17:40_', '> OK.', '', '17:40 x Alice wrote after your reply'].join('\n')
+  expect(withoutThread(card)).toBe('**t6 Title**\n\n17:40 x Alice wrote after your reply')
 })
 
 test('rework-mr: the round in groups by what is left: to plan, planned or to reply, then to fix, to reply or to plan again', () => {

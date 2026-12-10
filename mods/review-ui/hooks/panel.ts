@@ -177,7 +177,9 @@ export const sectionsOf = (review: ReviewState): Section[] => {
       { key: 'closed', rows: closed, title: 'Closed' },
     ].filter(x => x.rows.length > 0)
   }
-  const watched = review.topics.filter(t => t.watching).map(t => rowOf(review, t))
+  // Somebody else's thread the person wrote in, their word the last, is theirs to settle as
+  // a watched one is: it waits on nobody.
+  const watched = review.topics.filter(t => t.watching || (t.joined && t.status === 'open')).map(t => rowOf(review, t))
   const round = open.filter(r => inRound.has(r.id))
   const taken = new Set([...round, ...watched].map(r => r.id))
   // Merged or closed, nothing waits on the author any more: what did not come up is closed.

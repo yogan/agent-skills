@@ -3778,13 +3778,14 @@ class TestWatchedThreads(unittest.TestCase):
                 self.assertNotIn("Verdict", card)
                 self.assertTrue(card.endswith(f"{F.ui.STEP_DONE_ICON} Robin resolved it"))
 
-    def test_reopened_it_is_watched_again_and_once_you_spoke_it_is_yours(self):
+    def test_reopened_it_is_watched_again_and_once_you_spoke_it_still_closes_by_itself(self):
         self.resolve()
         self.state["threads"]["d1"]["resolved"] = False
         self.assertTrue(F.peer_waiting(self.state, self.t))
         self.assertEqual(F.needs_verdict(self.state), ["t1"])
         self.state["threads"]["d1"].update(resolved=True, you_spoke=True)
-        self.assertEqual(F.topic_status(self.state, self.t), "needs_ack")
+        self.assertEqual(F.topic_status(self.state, self.t), "acked")
+        self.assertEqual(F.needs_verdict(self.state), [])
 
     def test_a_new_comment_asks_for_a_new_view(self):
         self.view("fyi")
@@ -3820,6 +3821,150 @@ class TestWatchedThreads(unittest.TestCase):
     def test_state_says_who_opened_it(self):
         self.t["by"] = "Sam"
         self.assertEqual(F.state_json(self.state)["topics"][0]["by"], "Sam")
+
+    def test_the_author_s_own_thread_is_judged_as_their_question_to_the_user(self):
+        self.state.update(author="Robin Lee", author_username="robin.l")
+        self.t.update(source="author", by="Robin")
+        prompt, _ = judge_prompt(self.state)
+        self.assertIn("## t1: Robin's own thread on their merge request", prompt)
+        self.assertIn("The MR author's own thread on their merge request, addressed to the user", prompt)
+        self.assertNotIn("a thread by", prompt)
+        self.view("fyi")
+        self.assertEqual(F.render_quote(self.state, "t1").splitlines()[-1],
+                         f"{F.ui.STEP_WAITS_ICON} Robin's own thread, theirs to settle")
+
+
+class TestJoinedThreads(unittest.TestCase):
+    """Another reviewer's thread, or the MR author's own, that the user wrote in stays theirs:
+    never the user's own comment, so it never waits on the author and is never judged."""
+
+    def setUp(self):
+        env = patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def make(self, source):
+        opener = "Robin Lee" if source == "author" else "Kim"
+        self.state = new_state(author="Robin Lee", author_username="robin.l", own_review="done",
+                               threads={"d1": {"author": opener, "body": "Could this drift?",
+                                               "awaiting": "author", "you_spoke": True}})
+        self.notes = [{"author": opener, "body": "Could this drift?", "mine": False,
+                       "at": "2026-11-05T09:00:00Z", "url": "u#note_1"},
+                      {"author": "Me", "body": "Fine: the backend enforces it.", "mine": True,
+                       "at": "2026-11-05T10:00:00Z", "url": "u#note_2"}]
+        self.sync_notes()
+        self.t = add_linked_topic(self.state, "d1", source=source, summary="Check in two places",
+                                  by=opener.split()[0], why="**Recommendation:** reply it is fine.")
+        self.t["peer_view"] = {"says": "needs", "advice": "reply", "on": "stale"}
+
+    def sync_notes(self, **kw):
+        last = self.notes[-1]
+        self.state["threads"]["d1"].update(notes=self.notes, last_at=last["at"],
+                                           last_author=last["author"], last_body=last["body"],
+                                           note_count=len(self.notes), **kw)
+
+    def write(self, author, body, at):
+        self.notes.append({"author": author, "body": body, "mine": False, "at": at,
+                           "url": f"u#note_{len(self.notes) + 1}"})
+        self.sync_notes(awaiting="you" if author == "Robin Lee" else "author")
+
+    def each_source(self):
+        for source in ("peer", "author"):
+            with self.subTest(source=source):
+                self.make(source)
+                yield source
+
+    def test_with_your_word_the_last_it_waits_on_nobody_and_is_never_judged(self):
+        for source in self.each_source():
+            self.assertEqual(F.topic_status(self.state, self.t), "open")
+            self.assertEqual(F.judge_list(self.state)["topics"], [])
+            row = F.state_json(self.state)["topics"][0]
+            self.assertEqual((row["joined"], row["peer"], row["author_resolved"]), (True, False, None))
+            card = F.render_quote(self.state, "t1")
+            self.assertNotIn("Waits on", card)
+            self.assertNotIn("Recommendation", card)            # what it said before is history
+            settle = "Robin's own thread, theirs to settle" if source == "author" else "Kim's to settle"
+            self.assertEqual(card.splitlines()[-1], f"{F.ui.STEP_WAITS_ICON} {settle}")
+
+    def test_someone_writing_after_you_needs_you_and_is_not_judged(self):
+        for _ in self.each_source():
+            self.write("Robin Lee", "Agreed, thanks.", "2026-11-05T11:00:00Z")
+            self.write("Sam", "Fine for me too.", "2026-11-05T11:30:00Z")
+            self.assertEqual(F.topic_status(self.state, self.t), "needs_ack")
+            self.assertEqual(F.judge_list(self.state)["topics"], [])
+            self.assertIsNone(F.verdict_of(self.state, self.t))
+            self.assertEqual(F.inbox_of(self.state, self.t), "new")
+            self.assertEqual(F.round_pick(self.state)["id"], "t1")
+            # Its card is about the comments since the user's last one.
+            card = F.render_quote(self.state, "t1")
+            self.assertIn("Agreed, thanks.", card)
+            self.assertIn("Fine for me too.", card)
+            self.assertNotIn("the backend enforces it", card)
+            self.assertIn("_… 2 earlier …_", card)
+
+    def test_resolved_it_closes_by_itself_and_news_says_who_resolved_it(self):
+        for source in self.each_source():
+            self.write("Robin Lee", "Agreed, thanks.", "2026-11-05T11:00:00Z")
+            live = {"d1": {**self.state["threads"]["d1"], "resolved": True, "resolved_by": "Robin Lee",
+                           "resolved_at": "2026-11-05T11:05:00Z"}}
+            F.sync(self.state, live, None, None)
+            self.assertEqual(F.topic_status(self.state, self.t), "acked")
+            self.assertEqual(F.judge_list(self.state)["topics"], [])
+            whose = "their thread" if source == "author" else "Kim's thread"
+            self.assertEqual(F.state_json(self.state)["inbox"]["resolves"],
+                             [{"id": "t1", "by": "Robin", "at": "2026-11-05T11:05:00Z", "whose": whose}])
+            # Reopened, it comes back, and its resolve is no news any more.
+            self.state["threads"]["d1"]["resolved"] = False
+            self.assertEqual(F.topic_status(self.state, self.t), "needs_ack")
+            self.assertEqual(F.state_json(self.state)["inbox"]["resolves"], [])
+
+    def test_a_resolve_of_your_own_or_of_a_thread_you_never_wrote_in_is_no_such_news(self):
+        self.make("peer")
+        live = {"d1": {**self.state["threads"]["d1"], "resolved": True, "resolved_mine": True}}
+        F.sync(self.state, live, None, None)
+        self.assertEqual(self.state.get("resolves") or [], [])
+        self.make("peer")
+        live = {"d1": {**self.state["threads"]["d1"], "resolved": True, "you_spoke": False, "resolved_by": "Kim"}}
+        F.sync(self.state, live, None, None)
+        self.assertEqual(self.state.get("resolves") or [], [])
+
+    def test_closed_by_you_it_needs_you_again_once_someone_writes(self):
+        for _ in self.each_source():
+            self.write("Robin Lee", "Agreed, thanks.", "2026-11-05T11:00:00Z")
+            self.t.update(state="acked", acked_at="2026-11-05T12:00:00Z")
+            self.assertEqual(F.topic_status(self.state, self.t), "acked")
+            self.write("Sam", "One more thing.", "2026-11-05T13:00:00Z")
+            self.assertEqual(F.topic_status(self.state, self.t), "needs_ack")
+            self.assertIn("Sam [wrote after you closed it", F.render_quote(self.state, "t1"))
+
+    def test_with_your_word_the_last_nothing_counts_it_as_waiting_on_the_author(self):
+        for _ in self.each_source():
+            self.assertEqual(F.state_json(self.state)["inbox"]["waiting"], 0)
+
+    def test_its_card_says_who_wrote_since_your_reply(self):
+        for _ in self.each_source():
+            self.write("Robin Lee", "Agreed, thanks.", "2026-11-05T11:00:00Z")
+            self.write("Sam", "Fine for me too.", "2026-11-05T11:30:00Z")
+            line = F.joined_news_line(self.state, self.t,
+                                      F.joined_news(self.state, self.t, [self.state["threads"]["d1"]]))
+            self.assertEqual(line, F.ui.step_md(F.ui.STATE_ICON["answered"],
+                                                f"Robin and Sam {F.ui.said_md('wrote after your reply', 'u#note_4')}",
+                                                "2026-11-05T11:30:00Z"))
+            self.assertIn(line, F.render_quote(self.state, "t1"))
+
+    def test_a_reply_drafted_in_it_is_headed_as_a_reply(self):
+        for _ in self.each_source():
+            self.t["draft"] = "Agreed."
+            card = F.render_quote(self.state, "t1")
+            self.assertIn("Draft reply", card)
+            self.assertNotIn("Draft follow-up", card)
+
+    def test_the_judge_is_told_who_the_user_is(self):
+        self.make("author")
+        self.state["me"] = "jdoe"
+        self.state["threads"]["d1"]["you_spoke"] = False
+        prompt, _ = judge_prompt(self.state)
+        self.assertIn("a comment mentioning @jdoe is addressed to the user", prompt)
 
 
 

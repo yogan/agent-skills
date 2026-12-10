@@ -281,9 +281,10 @@ const EXCERPT_LABEL = /(^|\n)_Code (?:currently in MR|the comment is on) — [^\
 export const withoutExcerptLabel = (text: string): string => text.replace(EXCERPT_LABEL, (_, lead: string) => lead)
 
 // A card's thread: each comment (its head, then its text in `>` lines) and the line that
-// counts the comments left out between two. While the sidebar beside the chat shows the
-// current topic's thread, that topic's card leaves it out rather than show it twice.
-const MORE = /^_… \d+ more …_$/
+// counts the comments left out between two, or before the first shown (`… 2 earlier …`).
+// While the sidebar beside the chat shows the current topic's thread, that topic's card
+// leaves it out rather than show it twice.
+const MORE = /^_… \d+ (?:more|earlier) …_$/
 export const withoutThread = (text: string): string => {
   const out: string[] = []
   let inNote = false

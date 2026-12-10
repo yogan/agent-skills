@@ -203,13 +203,18 @@ tables and needs-ack flow — you're not blind to a discussion just because some
 it. A thread that is **already resolved** the first time `sync` sees it is left out: it was
 settled without you, and taking it on would cost a summary and an ack per old discussion. One
 adopted while open **stays** when it is resolved later — that resolution is yours to ack, except
-where the mod draws and you never wrote in it: then it closes by itself — and one reopened later
-is adopted then:
+where the mod draws: then it closes by itself — and one reopened later is adopted then:
 
 - **💬 peer** — another reviewer's thread. First-class: you can ack it, push back, or `merge`
   it into one of your findings when it's the same point (merge sets source 👥).
 - **🖊️ author** — the author's own thread on their MR (rare). Shown so an author question
-  pinging the reviewers doesn't get lost.
+  pinging the reviewers doesn't get lost; framed as their question to you, not as another
+  reviewer's thread.
+
+Where the mod draws, neither is ever your own comment, also once you wrote in it: it never waits
+on the author and gets no verdict. Unwritten in, you watch it (`peer` view). Written in, it needs
+you only while somebody else wrote after your last comment and your last close; resolved, it
+closes by itself.
 
 Adopted topics start at severity ⚪ (unknown) — reclassify with `set <t> --severity …` if you
 want. Whose-turn is derived around the **author**: the author speaking last ⇒ `◐ needs-ack`

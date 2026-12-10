@@ -84,7 +84,9 @@ export type Press =
 export type BandButton = { key: string; label: string; press: Press; isPrimary?: true; isGood?: true }
 
 // The step the current topic is at, read off its status and whether it holds a draft.
-export type Step = 'topic' | 'draft' | 'check' | 'left' | 'reack' | 'reply' | 'merged' | 'watch' | 'waiting' | 'none'
+// `joined`, `joined-waiting`: somebody else's thread the person wrote in, with comments since
+// their last word, or with their word the last.
+export type Step = 'topic' | 'draft' | 'check' | 'left' | 'reack' | 'reply' | 'merged' | 'watch' | 'waiting' | 'joined' | 'joined-waiting' | 'none'
 
 export const currentTopic = (review: ReviewState | null): ReviewTopic | undefined =>
   review?.topics.find(t => t.id === review.current)
@@ -97,6 +99,11 @@ export const stepOf = (topic: ReviewTopic | undefined): Step => {
   if (topic.left) return 'left'
   if (topic.follow_up === 'offer' && !topic.draft) return 'merged'
   if (topic.status === 'draft') return topic.draft ? 'draft' : 'topic'
+  // Another reviewer's thread, or the MR author's own, that the person wrote in: never their
+  // own comment, so nothing waits on the author and nothing is judged. With a reply drafted,
+  // its card is that draft's, to post.
+  if (topic.joined && !topic.draft && topic.status === 'needs_ack') return 'joined'
+  if (topic.joined && !topic.draft && topic.status === 'open') return 'joined-waiting'
   if (topic.status === 'needs_ack') return topic.draft ? 'reply' : 'reack'
   // Another reviewer's thread, opened from the inbox for the person's information.
   if (topic.peer && topic.peer_view?.says === 'fyi' && topic.status === 'acked') return 'watch'
@@ -227,7 +234,7 @@ const ICON: Record<string, string> = {
   // Every press that has a text written, not posted: the pencil says it, so no label needs
   // to say "Draft".
   'Reply': '\u{F03EB}', 'Reply…': '\u{F03EB}', 'Reply instead…': '\u{F03EB}', 'Reply now': '\u{F03EB}', // md-pencil
-  'Comment': '\u{F03EB}', 'Follow up': '\u{F03EB}', // md-pencil
+  'Comment': '\u{F03EB}', 'Follow up': '\u{F03EB}', 'Draft reply': '\u{F03EB}', // md-pencil
   'Fix it': '\u{F05B7}', 'Fix instead…': '\u{F05B7}', // md-wrench
   'Change plan…': '\u{F04E1}', // md-swap_horizontal
   'Propose a plan': '\u{F0982}', // md-map_outline
@@ -460,7 +467,7 @@ const stepButtons = (review: ReviewState | null): BandButton[] | null => {
         return (review.unjudged ?? []).includes(t)
           ? [{ key: 'judge', label: 'Judge', isPrimary: true,
             press: ask(topic?.peer
-              ? `Judge ${t}, another reviewer's thread the user watches: read it whole (\`bodies ${t}\`, every comment in order) and store your view (\`peer ${t} fyi|needs --why '…'\`, with \`--summary\` where it has none, and for \`needs\` its \`--advice reply|merge|seen\`); then show ${t}.`
+              ? `Judge ${t}, ${whoseThread(review, topic)}: read it whole (\`bodies ${t}\`, every comment in order) and store your view (\`peer ${t} fyi|needs --why '…'\`, with \`--summary\` where it has none, and for \`needs\` its \`--advice reply|merge|seen\`); then show ${t}.`
               : `Judge the news on ${t}: read the whole thread (\`bodies ${t}\`, every comment in order) and the change since the comment (\`diff ${t}\`), store your verdict (\`verdict ${t} settled|more|wait --asked '…' --did '…' --text '…'\`, with \`--case\` for \`more\`, \`--asked\` only where the topic has none); then show ${t}.`) }]
           : []
       }
@@ -505,16 +512,18 @@ const stepButtons = (review: ReviewState | null): BandButton[] | null => {
         { key: 'post', label: 'Post', press: { kind: 'post' }, isPrimary: true },
         // A reply that settles the point (the answer is accepted, a follow-up MR is fine):
         // posted and its thread resolved in one press, the topic closed where it stands, as
-        // GitLab's own "Reply and resolve thread" and rework-mr's Post + resolve.
-        { key: 'post-resolve', label: 'Post + resolve', press: { kind: 'post', resolve: true } },
+        // GitLab's own "Reply and resolve thread" and rework-mr's Post + resolve. Not in
+        // somebody else's thread, which is theirs to settle.
+        ...(topic?.peer || topic?.joined ? [] : [{ key: 'post-resolve', label: 'Post + resolve', press: { kind: 'post', resolve: true } } as BandButton]),
         // Posted by hand into the thread: the agent checks it against the draft, as for a
         // comment linked by hand and in rework-mr.
         { key: 'link', label: 'Check my post', press: ask(checkPrompt(t)) },
         // A reply drafted before the author's answer, which the agent judged: the answer may
         // leave the next move to the author, and the draft unsent.
         ...(topic?.verdict === 'more' ? [{ key: 'wait', label: 'Wait for author', press: { kind: 'wait' } } as BandButton] : []),
-        // Already waiting on the author: the draft can wait with it, kept for later.
-        ...(topic?.status === 'open' ? [{ key: 'keep-waiting', label: 'Keep waiting', press: { kind: 'keep-waiting' } } as BandButton] : []),
+        // Already waiting on the author: the draft can wait with it, kept for later. Not
+        // somebody else's thread, which waits on nobody's answer to the person.
+        ...(topic?.status === 'open' && !topic.joined ? [{ key: 'keep-waiting', label: 'Keep waiting', press: { kind: 'keep-waiting' } } as BandButton] : []),
       ]
     case 'merged':
       return [
@@ -525,6 +534,9 @@ const stepButtons = (review: ReviewState | null): BandButton[] | null => {
       ]
     case 'watch':
       return topic ? peerButtons(review, topic) : []
+    case 'joined':
+    case 'joined-waiting':
+      return topic ? joinedButtons(review, topic) : []
     case 'waiting': {
       // Already resolved on GitLab, closing it here is an ack; otherwise Resolve (GitLab's
       // word) resolves the thread too: settled in person, say, with no answer in the thread.
@@ -560,7 +572,7 @@ export const kindCheck = (t: string): string => `Then judge whether ${t}'s kind 
 
 // What the agent is asked to look at another reviewer's thread again, deeper than the
 // summary on its card. Modelled on Analyse more: a view it changes is a card of its own.
-export const peerAnalysePrompt = (t: string): string => `Analyse ${t}, another reviewer's thread: read it whole (\`bodies ${t}\`, every comment in order) and the code it is on. Say in a few lines whether its point holds, and whether it touches or contradicts any of my own topics (name them). Where you now think the thread needs me, store your new view (\`peer ${t} needs --why '…' --advice reply|merge|seen\`, with \`--into <t>\` for merge): its card follows. Otherwise do not show ${t} again; your reply gives the details. ${kindCheck(t)}`
+export const peerAnalysePrompt = (t: string, whose = "another reviewer's thread"): string => `Analyse ${t}, ${whose}: read it whole (\`bodies ${t}\`, every comment in order) and the code it is on. Say in a few lines whether its point holds, and whether it touches or contradicts any of my own topics (name them). Where you now think the thread needs me, store your new view (\`peer ${t} needs --why '…' --advice reply|merge|seen\`, with \`--into <t>\` for merge): its card follows. Otherwise do not show ${t} again; your reply gives the details. ${kindCheck(t)}`
 
 // After the person merged their own comment into a topic: what the agent's own analysis adds
 // to it (a better fix, a proven alternative) needs the model to say.
@@ -568,7 +580,7 @@ export const ownMergedPrompt = (into: string): string => `I merged my comment in
 
 // After the person merged another reviewer's thread into one of their topics: what it adds
 // there, which nothing else asks once the thread's own topic is gone.
-export const peerMergedPrompt = (t: string, into: string): string => `I merged ${t}, another reviewer's thread, into ${into}. Read ${into}'s threads whole (\`bodies ${into}\`) and say in at most 2 lines what that thread adds to ${into}, or that it adds nothing. ${kindCheck(into)}`
+export const peerMergedPrompt = (t: string, into: string, whose = "another reviewer's thread"): string => `I merged ${t}, ${whose}, into ${into}. Read ${into}'s threads whole (\`bodies ${into}\`) and say in at most 2 lines what that thread adds to ${into}, or that it adds nothing. ${kindCheck(into)}`
 
 // Another reviewer's thread, which the person watches: it is its reviewer's to settle, so
 // the way on is the primary answer, through the others in the sidebar's order, and the
@@ -583,13 +595,41 @@ const peerButtons = (review: ReviewState | null, topic: ReviewTopic): BandButton
   const reply: BandButton = { key: 'reply', label: 'Reply…', press: { kind: 'fill', text: `Draft my reply for ${t}${inLang(review)}: ` } }
   const merge: BandButton[] = needs && view?.advice === 'merge' && view.into
     ? [{ key: 'merge', label: `Merge into ${view.into}`, press: { kind: 'merge', into: view.into } }] : []
+  // A thread that asks the person something: the agent drafts the reply from the
+  // recommendation on its card, and Reply… stays for one in their own words.
   const order = needs && view?.advice === 'merge' ? [...merge, reply, way]
-    : needs && view?.advice === 'reply' ? [reply, way] : [way, reply]
-  const analyse: BandButton = { key: 'explain', label: 'Analyse', press: ask(peerAnalysePrompt(t)) }
+    : needs && view?.advice === 'reply' ? [draftReply(review, t, 'from the recommendation on its card'), reply, way] : [way, reply]
+  const analyse: BandButton = { key: 'explain', label: 'Analyse', press: ask(peerAnalysePrompt(t, ...(topic.source === 'author' ? [whoseThread(review, topic)] : []))) }
   // The author's push that changed its lines, to look at, as on the person's own topics:
   // after the answers, never the recommendation.
   const look = topic.fix_kept ? [showFix] : []
   return [...order.map((b, i) => (i === 0 ? { ...b, isPrimary: true as const } : b)), ...look, analyse]
+}
+
+// What somebody else's thread is, as a prompt names it: the MR author's own, by name, is a
+// question or note to the person as its reviewer; another reviewer's is theirs, watched.
+export const whoseThread = (review: ReviewState | null, topic: ReviewTopic): string => topic.source === 'author'
+  ? `${review?.author ?? topic.by ?? 'the author'}'s own thread on their MR, addressed to me as its reviewer`
+  : "another reviewer's thread the user watches"
+
+// The agent drafts the person's reply in a thread of somebody else's, `from` what (`from the
+// recommendation on its card`), stored as the topic's draft, whose card then posts it.
+const draftReply = (review: ReviewState | null, t: string, from: string): BandButton => ({
+  key: 'draft-reply', label: 'Draft reply',
+  press: ask(`Draft my reply in ${t}'s thread ${from}${inLang(review)}, and store it (\`set ${t} --draft '…'\`), which shows it. It goes to the people on GitLab: never name a topic handle such as t2, say the point itself.`),
+})
+
+// Somebody else's thread the person wrote in (`joined`): theirs to settle, never the person's
+// own comment. With comments since the person's last word, Close marks them read (the
+// usual answer: a thanks, an OK), or the person replies, in their own words or drafted by the
+// agent; with the person's word the last, nothing is theirs to do but close it or add more.
+const joinedButtons = (review: ReviewState | null, topic: ReviewTopic): BandButton[] => {
+  const t = topic.id
+  const close: BandButton = { key: 'peer-next', label: 'Close', isPrimary: true, press: { kind: 'peer-next', to: null, ack: true } }
+  const reply: BandButton = { key: 'reply', label: 'Reply…', press: { kind: 'fill', text: `Draft my reply for ${t}${inLang(review)}: ` } }
+  return topic.status === 'needs_ack'
+    ? [close, reply, draftReply(review, t, 'to the comments since my last one')]
+    : [close, reply]
 }
 
 // A comment the person posted by hand that the agent found no longer holds: its corrected
@@ -996,9 +1036,10 @@ export const waitingOf = (review: ReviewState | null): { count: number; who: str
   // rework-mr's topics say their own step (threads.py's `step_of`); review-mr's are read
   // off their status, which a rework topic's would pass as settled.
   const cur = currentTopic(review)
-  if (review.skill === 'rework-mr' ? !!cur && (cur.step ?? 'none') !== 'none' : !['none', 'waiting'].includes(stepOf(cur))) return undefined
+  if (review.skill === 'rework-mr' ? !!cur && (cur.step ?? 'none') !== 'none' : !['none', 'waiting', 'joined-waiting'].includes(stepOf(cur))) return undefined
   return {
-    count: review.topics.filter(t => t.state === 'waiting').length,
+    // Somebody else's thread with the person's word the last waits on nobody.
+    count: review.topics.filter(t => t.state === 'waiting' && !t.joined).length,
     who: review.skill === 'review-mr' ? 'the author' : 'the reviewers',
   }
 }
@@ -1244,8 +1285,9 @@ export const inboxOf = (review: ReviewState | null, judging: { topics: string[];
     }),
     // rework-mr: a reviewer resolved a thread, often without a word. Only to know of, but
     // where the person's work on it was under way: that topic still needs them (its Close).
+    // review-mr: somebody else's thread the person wrote in, resolved, closed by itself.
     ...(box.resolves ?? []).map(x => ({ at: x.at, line: {
-      tone: review.topics.some(t => t.id === x.id && t.resolved_unacked) ? 'needs' as const : 'info' as const, kind: 'resolved', topic: x.id, at: x.at, what: `${x.by ?? 'A reviewer'} resolved it` } })),
+      tone: review.topics.some(t => t.id === x.id && t.resolved_unacked) ? 'needs' as const : 'info' as const, kind: 'resolved', topic: x.id, at: x.at, what: `${x.by ?? (isRework ? 'A reviewer' : 'Someone')} resolved ${x.whose ?? 'it'}` } })),
     ...(box.mr ?? []).filter(m => m.kind === 'approved' || (m.kind === 'auto-merge' && !isMerged)).map(m => ({ at: m.at, line: {
       tone: 'info' as const, kind: m.kind, at: m.at, what: m.kind === 'approved' ? `${m.by ?? 'Someone'} approved the MR` : 'Auto-merge set' } })),
     // The pipeline that passed is part of a merge's story: it is why the merge went through,
