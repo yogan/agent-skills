@@ -29,9 +29,11 @@ push's `Fixed:` link.
    a reading of the repository's hooks and test setup you store once (`checks`).
 4. **Silently, determine the fixup target(s)** — blame the changed hunks, group by the branch
    commit that introduced them (a single topic's change may touch **several** original commits).
-   **Exception:** if a hunk fixes/refactors code the branch did *not* add (blame older than the
-   branch point), that's a separate real commit made *before* the fixups — never fold
-   pre-existing-code changes into MR commits; flag such splits to the user. Do this *before*
+   A hunk on code the branch did *not* add (blame older than the branch point) folds cleanly
+   into any branch commit: it goes with the commit its change belongs to (a rename's old
+   callers go with the rename). Only a change that stands on its own — a fix or refactor of
+   pre-existing code the MR's commits are not about — is a separate new commit; flag such
+   splits to the user. Do this *before*
    showing the diff — blaming *after* is the bug (see below).
 5. Only THEN, as your **final** action before replying, run `diff-view.sh <t> --fixup '<sha>
    <subject>'` (one `--fixup` per target, one `--new-commit '<subject>'` per new commit: the

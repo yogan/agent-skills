@@ -603,17 +603,19 @@ def _blame(root, path, spans):
     return by_line
 
 
-def fixup_gaps(root, base, fixups, new=()):
+def fixup_gaps(root, base, fixups):
     """Why the working tree's fix cannot go into the commits named for it, or None where it
-    can: every line it removes or rewrites comes, by blame at HEAD, from a `fixups` commit,
-    or from before the branch point `base` where a `new` commit is named for it. A line from
-    a branch commit left out is what makes squashing conflict (the fixup touches lines its
-    commit never had), so it is said before the fix is shown, not after the push. A pure
+    can: every line it removes or rewrites comes, by blame at HEAD, from a `fixups` commit
+    or from before the branch point `base`. A line from a branch commit left out is what
+    makes squashing conflict (the fixup touches lines its commit never had), so it is said
+    before the fix is shown, not after the push. A line older than the branch needs nothing
+    named: every branch commit has it, so a fixup changing it squashes into any of them, and
+    which commit the change belongs in is the agent's judgement, not a conflict. A pure
     addition is judged by the line it goes in after (the file's first line, for one at the
     top): its commit must be named, as the addition does not apply where that line is
-    missing. Beside a line older than the branch it needs nothing named: it adds to old
-    code rather than changing it, and squashes into any commit. With no fixup named nothing
-    is squashed, so new commits on top hold any change: none is refused."""
+    missing; beside a line older than the branch it needs nothing named, for the same
+    reason. With no fixup named nothing is squashed, so new commits on top hold any change:
+    none is refused."""
     if not any(f.split() for f in fixups):
         return None
     branch = set((_out(root, "rev-list", f"{base}..HEAD") or "").split())
@@ -637,32 +639,22 @@ def fixup_gaps(root, base, fixups, new=()):
     def blame(path):
         return _blame(root, path, spans_of(path))
     blamed = dict(zip(hunks, parallel.each(blame, list(hunks))))
-    missing, old = {}, []
+    missing = {}
     for path, spans in ((p, spans_of(p)) for p in hunks):
-        for first, last, added in spans:
+        for first, last, _added in spans:
             where = f"{path}:{first}" if first == last else f"{path}:{first}-{last}"
             shas = {blamed[path].get(n) for n in range(first, last + 1)} - {None}
             for sha in sorted(shas):
-                if sha in named:
-                    continue
-                if sha in branch:
+                if sha in branch and sha not in named:
                     missing.setdefault(sha, []).append(where)
-                elif not new and not added and where not in old:
-                    old.append(where)
-    if not missing and not old:
+    if not missing:
         return None
-    said = []
-    if missing:
-        said.append("the fix changes lines from branch commits it does not name, so "
-                    "squashing it would conflict: "
-                    + "; ".join(f"{sha[:8]} (\"{_subject(root, sha)}\") for {', '.join(w)}"
-                                for sha, w in missing.items())
-                    + ". Name every commit the changed lines come from, one `--fixup "
-                    "'<sha> <subject>'` each")
-    if old:
-        said.append("the fix changes lines older than the branch (" + ", ".join(old)
-                    + "): that is a new commit, named with `--new-commit '<subject>'`")
-    return "; and ".join(said) + "."
+    return ("the fix changes lines from branch commits it does not name, so squashing it "
+            "would conflict: "
+            + "; ".join(f"{sha[:8]} (\"{_subject(root, sha)}\") for {', '.join(w)}"
+                        for sha, w in missing.items())
+            + ". Name every commit the changed lines come from, one `--fixup "
+            "'<sha> <subject>'` each.")
 
 
 def skips_commit_hooks(record):

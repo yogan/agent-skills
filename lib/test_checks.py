@@ -667,8 +667,8 @@ class TestFixupTargets(Case):
         self.r.write("lib.txt", "def newName():\n    pass\n")
         self.r.write("use.txt", "newName()\nnewName()\n")
 
-    def gaps(self, fixups, new=()):
-        return checks.fixup_gaps(self.r.root, self.base, fixups, new)
+    def gaps(self, fixups):
+        return checks.fixup_gaps(self.r.root, self.base, fixups)
 
     def test_a_hunk_from_a_commit_not_named_is_refused_naming_it(self):
         self.rename()
@@ -682,10 +682,16 @@ class TestFixupTargets(Case):
         # Named by a short sha, as the agent names it.
         self.assertIsNone(self.gaps([f"{self.define[:7]} x", f"{self.call[:7]} y"]))
 
-    def test_lines_older_than_the_branch_want_a_new_commit(self):
+    def test_lines_older_than_the_branch_go_into_any_commit_named(self):
+        # Every branch commit has them, so the fixup squashes in cleanly wherever it goes.
         self.r.write("a.txt", "uno\n")
-        self.assertIn("older than the branch (a.txt:1)", self.gaps([self.define]))
-        self.assertIsNone(self.gaps([], new=["fix: a"]))
+        self.assertIsNone(self.gaps([self.define]))
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-am", "fixup! feat: define oldName")
+        tree = sh(self.r.root, "git", "rev-parse", "HEAD^{tree}")
+        checks.autosquash(self.r.root, self.define.split()[0], tree)
+        self.assertEqual(sh(self.r.root, "git", "log", "--format=%s", f"{self.base}..HEAD"),
+                         "feat: call oldName\nfeat: define oldName")
+        self.assertEqual(sh(self.r.root, "git", "show", "HEAD^:a.txt"), "uno")
 
     def test_a_pure_addition_goes_with_the_line_it_follows(self):
         self.r.write("use.txt", "oldName()\noldName()\noldName()\n")
@@ -707,7 +713,7 @@ class TestFixupTargets(Case):
     def test_new_commits_alone_take_any_change(self):
         self.rename()
         self.r.write("a.txt", "uno\n")
-        self.assertIsNone(self.gaps([], new=["refactor: rename it"]))
+        self.assertIsNone(self.gaps([]))
 
     def test_a_squash_that_conflicts_says_which_commit_and_files_in_a_sentence(self):
         self.rename()

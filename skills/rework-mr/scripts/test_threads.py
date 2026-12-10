@@ -5248,7 +5248,7 @@ class TestFixStoredWithoutTheMod(unittest.TestCase):
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
                 self.assertRaises(SystemExit):
             self.run_view(state, state)
-        self.assertEqual(gaps.call_args.args, ("/repo", "base0", ["abc123 feat: a"], ["fix: b"]))
+        self.assertEqual(gaps.call_args.args, ("/repo", "base0", ["abc123 feat: a"]))
         self.assertIn(f"not shown: {gap}", err.getvalue())
         self.assertNotIn("fix", T.topic_for(state, "t1"))
 

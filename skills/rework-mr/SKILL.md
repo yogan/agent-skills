@@ -488,8 +488,9 @@ Per topic:
    **Then, silently, blame the changed hunks** and name the
    target(s) — `→ fixup into <sha> ("<subject>")`, one per introducing commit (several if the
    change spans commits). **Fixup is the default; a new commit is the rare exception** — only
-   for a fix/refactor to code the branch did *not* add (blame older than the branch point), as
-   a separate real commit *before* the fixups; call that out explicitly. Only THEN, as your
+   for a change that stands on its own, a fix/refactor of pre-existing code the MR's commits
+   are not about; call that out explicitly. A changed line older than the branch point folds
+   cleanly into any branch commit, so it goes with the commit its change belongs to. Only THEN, as your
    **final** action before replying, run `diff-view.sh <t> --fixup '<sha> <subject>'`, one
    `--fixup` per target and one `--new-commit '<subject>'` per new commit (the push makes the
    commits these name), and **paste its ENTIRE output
