@@ -428,14 +428,15 @@ FIX_FILES = "REWORK_FIX_FILES"
 
 
 def fix_files(root, against="HEAD"):
-    """The files the staged fix changes, a renamed file by both its names: the code left
-    behind may still use the old one, so what checks it has to run too."""
+    """The files the staged fix changes against `against` (a commit or a tree: a tree
+    difference, so it need not be an ancestor), a renamed file by both its names: the code
+    left behind may still use the old one, so what checks it has to run too."""
     out = _out(root, "diff", "--cached", "--name-only", "--no-renames", against) or ""
     return [f for f in out.splitlines() if f]
 
 
-def _run(root, cmd):
-    files = "\n".join(fix_files(root))
+def _run(root, cmd, base="HEAD"):
+    files = "\n".join(fix_files(root, base))
     r = subprocess.run(["sh", "-c", cmd], cwd=root, capture_output=True, text=True,
                        env=_tools_env(root, **{FIX_FILES: files}))
     text = (r.stdout + r.stderr).rstrip()
@@ -475,10 +476,13 @@ def ahead(hook):
     return bool(hook.get("early") or hook.get("covered"))
 
 
-def run(root, record, new=()):
+def run(root, record, new=(), base="HEAD"):
     """Run the checks on the fix: the early commands of the hooks that change files, again
     until they stop changing any, then the other hooks' and the checks of the parts of the
-    repository it touches, once. Returns a
+    repository it touches, once. `base`: where the fix starts, HEAD unless some of it is
+    committed already, where its files are those changed since `base` (the commit before
+    them, or a branch a rewrite replaced), so it runs what the same change uncommitted
+    would. Returns a
     stamp: `{"ok", "tree", "record", "ran", "new"}`, with `"failed"` and `"output"` where
     one failed."""
     new = list(new)
@@ -488,7 +492,7 @@ def run(root, record, new=()):
     for _ in range(PASSES):
         before = _out(root, "write-tree")
         for h in (h for h in early if h["rewrites"]):
-            ok, out = _run(root, h["early"])
+            ok, out = _run(root, h["early"], base)
             if not ok:
                 return {**stamp, "failed": f"{h['event']} hook", "output": out}
         stage(root, new)
@@ -498,10 +502,10 @@ def run(root, record, new=()):
         return {**stamp, "failed": "hooks", "output": f"the hooks still changed files after {PASSES} runs"}
     tree = _out(root, "write-tree")
     steps = [(f"{h['event']} hook", h["early"]) for h in early if not h["rewrites"]]
-    steps += [(f"{p['name']} checks", p["run"]) for p in parts_for(record, fix_files(root))]
+    steps += [(f"{p['name']} checks", p["run"]) for p in parts_for(record, fix_files(root, base))]
     ran = [f"{h['event']} hook" for h in early if h["rewrites"]]
     for name, cmd in steps:
-        ok, out = _run(root, cmd)
+        ok, out = _run(root, cmd, base)
         if not ok:
             return {**stamp, "ran": ran, "failed": name, "output": out}
         ran.append(name)

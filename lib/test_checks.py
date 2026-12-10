@@ -199,6 +199,21 @@ class TestRun(Case):
         stamp = checks.run(self.r.root, rec, ["d.txt"])
         self.assertEqual(stamp["output"], "a.txt,d.txt,")
 
+    def test_a_fix_committed_already_is_measured_from_where_it_starts(self):
+        """Committed, its files are none against HEAD: from where it starts they are its own,
+        on commits on top and on a branch rewritten alike (a tree difference)."""
+        rec = self.r.record(tests='printf "%s," $REWORK_FIX_FILES; exit 1')
+        start = sh(self.r.root, "git", "rev-parse", "HEAD")
+        self.r.write("a.txt", "one fixed\n")
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-am", "fixup! feat: a and b")
+        self.r.write("c.txt", "three fixed\n")
+        self.assertEqual(checks.run(self.r.root, rec, base=start)["output"], "a.txt,c.txt,")
+        sh(self.r.root, "git", "commit", "-q", "--no-verify", "-am", "fix: c")
+        sh(self.r.root, "env", "GIT_SEQUENCE_EDITOR=true", "git", "rebase", "-q", "-i",
+           "--autosquash", "--no-verify", "--root")
+        self.assertEqual(checks.run(self.r.root, rec, base=start)["output"], "a.txt,c.txt,")
+        self.assertEqual(checks.run(self.r.root, rec)["ran"], [])     # from HEAD: no checks
+
     def test_the_repository_s_own_node_tools_are_on_path(self):
         """A JavaScript project's hook manager sits in its `node_modules/.bin`, which the
         agent's shell does not have on PATH: an early command calling it bare failed with

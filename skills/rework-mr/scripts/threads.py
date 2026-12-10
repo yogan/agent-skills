@@ -3941,8 +3941,17 @@ def run_checks(root, tid, new, iid):
             die(f"{notes}, before checking {tref(tid)}'s.")
         die(f"the fix for {', '.join(map(tref, others))} is in the working tree and not "
             f"pushed: push it first, or take it out, before checking {tref(tid)}'s.")
+    # A fix committed and not pushed (adopted, or a press's commits handed over or cut
+    # short) is checked from where it starts, so the same checks run as on it uncommitted:
+    # measured from HEAD, the commits' files would be no part of it. A tree difference, so
+    # a branch rewritten since holds as well as commits on top.
+    t = topic_for(state, tid) if state else None
+    base = (committed_from(t) if t else None) or "HEAD"
+    if base != "HEAD" and not checks._out(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
+        die(f"{tref(tid)}'s fix starts at {base[:8]}, which is not in this checkout: fetch "
+            "it, then run verify again.")
     try:
-        stamp = checks.run(root, rec, new)
+        stamp = checks.run(root, rec, new, base)
     except checks.Stop as e:
         die(str(e))
     path, state = local_state(iid)
@@ -3953,7 +3962,10 @@ def run_checks(root, tid, new, iid):
         t = topic_for(state, tid)
         t["checked"] = {**stamp, "at": int(time.time())}
         t.pop("push_token", None)
-        t.pop("handed_from", None)
+        if base != t.get("handed_from"):
+            # Still where the agent's commits start, where they are made: the push reads
+            # their messages and layout from there.
+            t.pop("handed_from", None)
         save(path, state)
     strays = [p for p in checks.untracked(root) if p not in new]
     if not stamp["ok"]:

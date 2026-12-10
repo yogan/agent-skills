@@ -5331,6 +5331,38 @@ class TestPushFixGit(unittest.TestCase):
         self.command("adopt", "t1", "--from", old[:8])
         self.assertEqual(self.t1["diff_url"], f"G/diffs?diff_id=8&start_sha={old}")
 
+    def verify(self):
+        """`verify t1` under a record whose parts each cover files of their own: "a checks"
+        for a.txt and c.txt, "b checks" for b.txt."""
+        self.r.record(tests=[{"name": "a", "paths": ["a.txt", "c.txt"], "run": "true"},
+                             {"name": "b", "paths": ["b.txt"], "run": "true"}])
+        with mock.patch.object(T, "local_state", return_value=("/state", self.state)):
+            return self.command("verify", "t1")
+
+    def test_verify_on_an_adopted_fix_runs_the_checks_of_its_commits(self):
+        """Folded by hand and adopted, the fix is in no file of the working tree: measured
+        from HEAD, verify ran none of the parts' checks and still passed."""
+        old = self.folded_by_hand()
+        self.command("adopt", "t1")
+        self.assertIn("Checks passed on the fix for", self.verify())
+        self.assertEqual(self.t1["checked"]["ran"], ["a checks"])
+        self.assertEqual(self.t1["checked"]["tree"], self.git("rev-parse", "HEAD^{tree}"))
+        T._WORKING.clear()
+        self.assertEqual(T.checks_of(self.t1), "passed")
+        head = self.git("rev-parse", "HEAD")
+        _state, url = self.push()
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+        self.assertEqual(url, f"G/diffs?diff_id=8&start_sha={old}")
+
+    def test_verify_on_commits_a_press_handed_over_runs_their_checks_and_keeps_them_handed(self):
+        handed, _token = self.handed_and_stopped()
+        self.in_root()
+        self.verify()
+        self.assertEqual(self.t1["checked"]["ran"], ["a checks"])
+        self.assertEqual(self.t1["handed_from"], handed)
+        self.push()
+        self.assertEqual(self.log()[0], "fix: the old helper")
+
     def test_adopt_refuses_a_dirty_tree_and_changes_nothing(self):
         self.folded_by_hand()
         self.r.write("b.txt", "not committed\n")
