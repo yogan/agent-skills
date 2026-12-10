@@ -4906,6 +4906,18 @@ class TestPushFixGit(unittest.TestCase):
         self.assertEqual(T.fix_refs.kept(self.r.root, "rework-mr", 1), {"t1/push1": (start, head)})
         self.assertEqual([f for f, _a, _r in T.fix_refs.stat(self.r.root, (start, head))], ["a.txt"])
 
+    def test_a_topic_still_to_fix_whose_line_the_push_changed_is_told_and_one_elsewhere_is_not(self):
+        two = TestRounds.state(3)
+        for d, f in (("d2", "a.txt"), ("d3", "c.txt")):
+            self.state["threads"][d] = {**two["threads"][d], "file": f, "line": 1, "side": "new"}
+        self.state["topics"] += two["topics"][1:]
+        for t in ("t2", "t3"):
+            TestRounds.agree(self.state, t)
+        self.fix(fixup=[f"{self.r.target} feat: a and b"], files=["a.txt"])
+        self.push()
+        self.assertEqual(T.topic_for(self.state, "t2").get("near_push"), {"by": "t1", "at": "a.txt:1"})
+        self.assertNotIn("near_push", T.topic_for(self.state, "t3"))
+
     def test_each_push_keeps_its_own_change_with_another_topic_s_between(self):
         """t1 pushed, then another topic's push, then t1 again: each of t1's pushes is kept
         with its own change only, and they stay two fixes, each with its own link."""
@@ -5371,6 +5383,83 @@ class TestFixStoredWithoutTheMod(unittest.TestCase):
         self.assertEqual(gaps.call_args.args, ("/repo", "base0", ["abc123 feat: a"]))
         self.assertIn(f"not shown: {gap}", err.getvalue())
         self.assertNotIn("fix", T.topic_for(state, "t1"))
+
+
+class TestPushNearAnotherTopic(unittest.TestCase):
+    """A pushed fix that also made another topic's agreed change left that topic offering Fix
+    it: every topic with an agreed plan and no fix whose subject a pushed fix changed lines
+    near says so on its card, until its fix is made, adopted or its plan changes."""
+
+    # t1's fix takes the `schema` method out of the field class, a few lines below the line
+    # t2's thread is on, which asks to move `schema` into the contract test.
+    FIX = ("diff --git a/fields.py b/fields.py\n--- a/fields.py\n+++ b/fields.py\n"
+           "@@ -32,10 +32,4 @@ class Field:\n     required: bool = False\n \n     def read(self):\n"
+           "-        pass\n-\n-    def schema(self):\n-        return {}\n-\n-\n"
+           "     name: str\n")
+
+    def setUp(self):
+        mock.patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}).start()
+        self.addCleanup(mock.patch.stopall)
+        T._WORKING.clear()
+        self.addCleanup(T._WORKING.clear)
+        mock.patch.object(T, "working_diff", return_value="").start()
+        self.state = TestRounds.state(3)
+        for d, (line, start) in {"d1": (40, 40), "d2": (31, 29), "d3": (60, 60)}.items():
+            self.state["threads"][d].update(file="fields.py", line=line, line_start=start,
+                                            line_end=line, side="new")
+        for t in ("t1", "t2", "t3"):
+            TestRounds.agree(self.state, t)
+        T.topic_for(self.state, "t1")["diff_url"] = "https://gl/diffs?diff_id=2"   # pushed
+
+    def near(self):
+        return T.touched_topics(self.state, "t1", self.FIX)
+
+    def test_a_topic_anchored_a_few_lines_above_the_fix_is_near_one_further_down_is_not(self):
+        # t3's thread is in the same file, 20 lines below the fix: not its subject.
+        self.assertEqual(self.near(), [("t2", "fields.py:29")])
+
+    def test_no_agreed_plan_or_a_line_the_mr_removed_is_not_near(self):
+        del T.topic_for(self.state, "t2")["decision"]
+        self.assertEqual(self.near(), [])
+        TestRounds.agree(self.state, "t2")
+        self.state["threads"]["d2"]["side"] = "old"
+        self.assertEqual(self.near(), [])
+
+    def test_the_lines_a_topic_s_agreed_change_replaces_count_too(self):
+        self.state["threads"]["d2"].update(file="other.py")
+        self.assertEqual(self.near(), [])
+        T.topic_for(self.state, "t2")["agreed_change"] = (
+            "--- a/fields.py\n+++ b/fields.py\n@@ -44,3 +44,3 @@\n x\n-    name: str\n+    name: str = ''\n y\n")
+        self.assertEqual(self.near(), [("t2", "fields.py:45")])
+
+    def card(self):
+        return "\n".join(T._step_parts(self.state, T.topic_for(self.state, "t2")))
+
+    def test_the_card_says_it_until_the_fix_is_made_adopted_or_the_plan_changes(self):
+        t2 = T.topic_for(self.state, "t2")
+        hint = {"by": "t1", "at": "fields.py:29"}
+        t2["near_push"] = dict(hint)
+        self.assertIn("t1's pushed fix changed code near this, at fields.py:29", self.card())
+        self.assertIn("`adopt t2`", self.card())
+        T.carry_push(t2, {"after": "h2", "url": "https://gl/diffs?diff_id=2"})   # adopted
+        self.assertNotIn("near_push", t2)
+        for t in self.state["topics"]:
+            t.pop("diff_url", None)
+        t2["near_push"] = dict(hint)
+        TestRounds.agree(self.state, "t2")
+        T.note_plan(t2)                                   # a plan agreed anew
+        self.assertNotIn("pushed fix", self.card())
+        t2["near_push"] = dict(hint)
+        t2["fix"] = {"stat": []}                          # made
+        with mock.patch.object(T, "working_diff", return_value=self.FIX):
+            T._WORKING.clear()
+            self.assertNotIn("pushed fix", self.card())
+
+    def test_changed_spans_leave_out_context_and_read_a_removed_dash_dash_line_as_code(self):
+        diff = ("--- a/q.sql\n+++ b/q.sql\n@@ -10,4 +10,3 @@\n select 1;\n--- old note\n"
+                " select 2;\n+select 3;\n select 4;\n")
+        self.assertEqual(T.changed_spans(diff), {"q.sql": [(11, 13)]})
+        self.assertEqual(T.changed_spans(self.FIX), {"fields.py": [(35, 40)]})
 
 
 class TestIidEitherSide(unittest.TestCase):

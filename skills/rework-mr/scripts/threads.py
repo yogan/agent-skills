@@ -1105,6 +1105,76 @@ def viewer_name(state, tid):
     return ((topic_for(state, tid) or {}).get("summary") if state else None), tid
 
 
+# How many lines from another topic's subject a pushed fix's changed lines may be and still
+# count as touching it: about a hunk's own reach of context, plus the drift of an anchor left
+# on an earlier version of the file. Wider, and every topic in a busy file would count.
+NEAR_LINES = 6
+_HUNK_HEAD = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def changed_spans(diff):
+    """{path: [(first, last)]}: per hunk of the unified `diff`, the lines of the file before
+    it that the hunk removes or inserts at. Context lines are left out: git's, not the change's."""
+    spans, path, old, hunk_at, left = {}, None, None, None, 0
+    for ln in diff.splitlines():
+        # A file's header only between hunks: inside one, `--- x` is a removed `-- x`.
+        if left <= 0 and ln.startswith(("--- ", "+++ ")):
+            p = re.sub(r"^[ab]/", "", ln[4:].split("\t")[0].strip())
+            if ln[0] == "-" or p != "/dev/null":
+                path = None if p == "/dev/null" else p
+            old = None
+            continue
+        m = _HUNK_HEAD.match(ln)
+        if m and left <= 0:
+            old, hunk_at = int(m.group(1)), None
+            left = int(m.group(2) or 1) + int(m.group(3) or 1)   # its lines, both sides counted
+            continue
+        if old is None or path is None or not ln or ln[0] not in " +-":
+            continue
+        left -= 2 if ln[0] == " " else 1
+        if ln[0] != " ":
+            lines = spans.setdefault(path, [])
+            if hunk_at is None:
+                hunk_at = len(lines)
+                lines.append((old, old))
+            lo, hi = lines[hunk_at]
+            lines[hunk_at] = (min(lo, old), max(hi, old))
+        if ln[0] != "+":
+            old += 1
+    return spans
+
+
+def _subject_spans(state, t):
+    """[(path, first, last)]: where `t`'s subject is in the code as the branch has it — its
+    threads' anchors on the branch's side of the MR diff, and the lines the change agreed with
+    its plan replaces (a diff, `propose --change`)."""
+    out = []
+    for x in t.get("thread_ids") or []:
+        th = state["threads"].get(x) or {}
+        ends = [n for n in (th.get("line"), th.get("line_start"), th.get("line_end")) if isinstance(n, int)]
+        # A line the MR removed is not in the branch at all: no fix can be near it.
+        if th.get("file") and ends and th.get("side") != "old":
+            out.append((th["file"], min(ends), max(ends)))
+    spans = changed_spans(t.get("agreed_change") or "")
+    return out + [(p, lo, hi) for p, s in spans.items() for lo, hi in s]
+
+
+def touched_topics(state, tid, diff):
+    """[(topic id, "file:line")]: the other topics whose plan is agreed and whose fix is not
+    made, whose subject `diff` (the fix of `tid`) changes lines within NEAR_LINES of. Such a
+    fix may have made that topic's agreed change too, which only the agent can tell."""
+    fix = changed_spans(diff)
+    out = []
+    for o in state.get("topics") or [] if fix else []:
+        if o["id"] == tid or step_of(state, o) != "fix":
+            continue
+        at = next((f"{p}:{lo}" for p, lo, hi in _subject_spans(state, o) for a, b in fix.get(p, ())
+                   if a - NEAR_LINES <= hi and lo - NEAR_LINES <= b), None)
+        if at:
+            out.append((o["id"], at))
+    return out
+
+
 def diff_view_block(tid, diff, plain=False, notes=(), state=None):
     """`diff-view.sh`'s whole output: the pointer block when the working diff could be put
     in a viewer window, the inline diff when it could not.
@@ -1424,6 +1494,11 @@ def _step_parts(state, t):
         body = _fenced_diff(t.get("agreed_change")) if st == "fix" else None
         if body:
             out += [*_change_blocks(body), ""]
+        near = t.get("near_push") if st == "fix" else None
+        if near:
+            out += [ui.heading_md(ui.PUSHED_ICON, f"{tref(near['by'])}'s pushed fix changed code "
+                                  f"near this, at {near['at']}"), "",
+                    f"If it made this topic's fix, the agent records it with `adopt {t['id']}`.", ""]
     if st == "fixed":
         out += [*_fix_parts(state, t), ""]
     # The story, then the draft: a draft is the text its Copy and Post buttons act on, so it
@@ -1640,6 +1715,7 @@ def note_plan(t):
     if "plans" not in t:
         t["plans"] = []
     t["plans"].append({"at": t.get("plan_at"), "plan": t.get("plan"), "outcome": t.get("outcome") or "fix"})
+    t.pop("near_push", None)           # a hint about the plan before this one
 
 
 def story_steps(state, t, close=None):
@@ -3962,7 +4038,7 @@ def took(t):
     """Drop what a push in progress kept on `t`: it is pushed."""
     # The press's token too: it stood for this one push, which went out.
     for k in ("push_from", "push_start", "push_committed", "handed_from", "start_sha", "push_stopped",
-              "push_token"):
+              "push_token", "near_push"):
         t.pop(k, None)
 
 
@@ -4308,6 +4384,9 @@ def record_push(ctx, iid, path, tid, root, frm, start, handed):
     # Whether it came with a rebase is GitLab's to say: the version it made stands on
     # another base than the one before it (as review-mr reads the author's pushes).
     base, rebase = pushed_base(versions(ctx, iid), head)
+    # The fix's own lines, prefixes fixed whatever the user's git config says.
+    pushed = checks._out(root, "diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
+                         frm, head) if frm else ""
     with holding(path):
         state = load(path)
         t = topic_for(state, tid)
@@ -4332,6 +4411,11 @@ def record_push(ctx, iid, path, tid, root, frm, start, handed):
             other = topic_for(state, c)
             if other and other is not t and carry_push(other, push):
                 keys.append(push_key(c, len(other["pushes"])))
+        # A fix may make another topic's agreed change without anyone saying so: each topic
+        # still to fix whose subject it changed lines near says so on its card, and the agent
+        # records the push on it (`adopt`) where it did. Only a hint: nearness is not proof.
+        for oid, at in touched_topics(state, tid, pushed or ""):
+            topic_for(state, oid)["near_push"] = {"by": tid, "at": at}
         save(path, state)
     # The fix as pushed, for the diff viewer after the push, held in git against the force
     # push that leaves both commits on no branch. Where it starts on GitLab's head from
@@ -4945,6 +5029,7 @@ def main():
             t.pop("push_token", None)
             t.pop("handed_from", None)
             t.pop("push_stopped", None)             # a new fix: no push of it tried yet
+            t.pop("near_push", None)                # made: another topic's push did not make it
             # Code changed on a plan that was to reply only (a push-back that also adds a
             # comment): it is a fix now, held until pushed as the topic's own, never left for
             # another topic's push to take along. On a topic whose earlier fix is pushed it is

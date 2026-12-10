@@ -361,7 +361,9 @@ propose a plan…`): research it with the code at hand, store the proposal and s
 - **Work done outside a press** (a fix folded into its commit by hand, a push the card did
   not pick up, a fix another topic's push carried): run `threads.py adopt <t>`. It reads git
   and GitLab and records the fix as made, for Ack and push to push the commits as they are,
-  or as pushed, then says what is left. **Never edit the topic file by hand**: its fields
+  or as pushed, then says what is left. A card that says another topic's pushed fix changed
+  code near it: where that fix did make this topic's change, run `adopt <t>`; otherwise
+  leave it. **Never edit the topic file by hand**: its fields
   depend on each other, and one set wrong stops the push or tells the story wrong.
 - **After the push** the card offers a short `Fixed: <link>` or a longer reply. Asked for the
   longer one, draft what the reviewer needs to know (how the fix differs from what they
