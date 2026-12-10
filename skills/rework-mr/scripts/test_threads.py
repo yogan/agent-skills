@@ -5249,6 +5249,85 @@ class TestPushFixGit(unittest.TestCase):
         self.assertIsNone(T.pushed_by_hand({}, 1, "/state", self.r.root, "t1"))
         self.assertNotIn("pushes", self.t1)
 
+    def folded_by_hand(self):
+        """t1's fix folded into "feat: a and b" by hand, outside the card (a fixup and an
+        autosquash): "feat: c" is only replayed. GitLab's head is the branch from before."""
+        old = self.git("rev-parse", "HEAD")
+        T.versions.return_value = [{"id": 7, "head_commit_sha": old}]
+        self.r.write("a.txt", "fixed\n")
+        self.git("commit", "-q", "--no-verify", "-am", "fixup! feat: a and b")
+        self.sh(self.r.root, "env", "GIT_SEQUENCE_EDITOR=true", "git", "rebase", "-q", "-i",
+                "--autosquash", "--no-verify", "--root")
+        self.in_root()
+        mock.patch.object(T, "mr_object", return_value={"target_branch": "trunk"}).start()
+        mock.patch.object(T, "diff_url_for", side_effect=lambda ctx, iid, start, head:
+                          f"G/diffs?diff_id=8&start_sha={start}").start()
+        return old
+
+    def test_a_fix_folded_by_hand_is_adopted_as_made_and_pushed_as_it_is(self):
+        """Folded by hand, the card offered Fix it for a fix already committed; the topic file
+        edited by hand then stopped the push and told it as new commits instead of the fixup."""
+        old = self.folded_by_hand()
+        # Planned as a fixup of the other commit: one the push must not squash into again.
+        self.t1["fix"] = {"did": "d", "fixup": [f"{old} feat: c"], "new": ["fix: the old helper"],
+                          "stat": [], "compare": {}}
+        self.t1.update(handed_from="f" * 40, push_token="tok")         # stale, from a press
+        out = self.command("adopt", "t1")
+        self.assertIn("fix made, to push", out)
+        self.assertIn("quote t1 --focus", out)
+        self.assertIn("verify t1", out)
+        self.assertEqual(T.step_of(self.state, self.t1), "fixed")
+        self.assertEqual((self.t1["push_from"], self.t1["push_start"]), (old, old))
+        for k in ("handed_from", "push_token"):
+            self.assertNotIn(k, self.t1)
+        made = self.t1["fix"]["made"]
+        self.assertEqual((made["fixup"], made["new"]), ([f"{self.r.target[:8]} feat: a and b"], []))
+        with mock.patch.object(T, "rebased_here", return_value=False):
+            self.assertIn("(1 commit rewritten)", T.render_fix(self.state, "t1"))
+        # The checks, run on the commits, and the user's Ack and push: up as they are.
+        self.t1["checked"] = T.checks.run(self.r.root, T.checks.load(self.r.root) or self.r.record())
+        head = self.git("rev-parse", "HEAD")
+        _state, url = self.push()
+        self.assertEqual(self.git("rev-parse", "origin/main"), head)
+        self.assertEqual(url, f"G/diffs?diff_id=8&start_sha={old}")
+        self.assertEqual(self.log(), ["feat: c", "feat: a and b"])
+        self.assertIn('You committed it as a fixup of "feat: a and b" instead of the fixup and new '
+                      "commit planned", self.story())
+        self.assertNotIn("new commits", self.story())
+
+    def test_a_fix_folded_by_hand_as_planned_tells_nothing_more(self):
+        self.folded_by_hand()
+        self.command("adopt", "t1")                 # never shown: its layout is what was made
+        self.assertEqual(self.t1["fix"]["fixup"], [f"{self.r.target[:8]} feat: a and b"])
+        self.t1["checked"] = T.checks.run(self.r.root, T.checks.load(self.r.root) or self.r.record())
+        self.push()
+        self.assertNotIn("layout", self.t1["pushes"][0])
+        self.assertNotIn("You committed it", self.story())
+
+    def test_a_fix_pushed_by_hand_is_adopted_with_a_full_sha_link(self):
+        old = self.folded_by_hand()
+        self.git("push", "-q", "-f", "--no-verify")
+        head = self.git("rev-parse", "HEAD")
+        T.versions.return_value = [{"id": 8, "head_commit_sha": head}, {"id": 7, "head_commit_sha": old}]
+        out = self.command("adopt", "t1")
+        self.assertIn("to reply", out)
+        self.assertEqual(self.t1["diff_url"], f"G/diffs?diff_id=8&start_sha={old}")
+        self.assertEqual([(p["start"], p["after"]) for p in self.t1["pushes"]], [(old, head)])
+        self.assertEqual(T.step_of(self.state, self.t1), "reply")
+        # Told where it starts, abbreviated: stored in full.
+        self.t1.pop("pushes"), self.t1.pop("diff_url")
+        self.command("adopt", "t1", "--from", old[:8])
+        self.assertEqual(self.t1["diff_url"], f"G/diffs?diff_id=8&start_sha={old}")
+
+    def test_adopt_refuses_a_dirty_tree_and_changes_nothing(self):
+        self.folded_by_hand()
+        self.r.write("b.txt", "not committed\n")
+        before = json.dumps(self.state, sort_keys=True)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as err:
+            self.command("adopt", "t1")
+        self.assertIn("changes not committed", err.getvalue())
+        self.assertEqual(json.dumps(self.state, sort_keys=True), before)
+
 
 class TestFixStoredWithoutTheMod(unittest.TestCase):
     """`diff-view` stores the fix (its commits above all) card or no card, from the state as

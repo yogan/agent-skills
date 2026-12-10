@@ -35,6 +35,8 @@ Subcommands:
               scratch file — see reply_body())
   set <t> …   update a topic's fields (state open|waiting, summary, decision, plan,
               start-sha, diff-url, reply)
+  adopt <t>   after <t>'s fix was committed or pushed outside a press: its state read
+              from git and GitLab (`--from <sha>`: where a pushed fix starts)
   merge <into> <o…>   fold other topics' threads into <into>
   path        print the state-file path
   change-view <t> [file]  render a change illustration — reads the change from stdin
@@ -3571,8 +3573,9 @@ def _fix_parts(state, t):
                 c["differs"].strip(), ""]
     # The heading carries the size and, dim, how many commits it rewrites or adds; the
     # commits themselves follow the summary.
-    # The commits a push stopped on, where they are not the ones the card named.
-    made = f.get("made") if stop else None
+    # The commits a push stopped on, or made outside a press (`adopt`), where they are not
+    # the ones the card named.
+    made = f.get("made") if stop or (f.get("made") or {}).get("adopted") else None
     fixups, new = ((made or f).get("fixup") or []), ((made or f).get("new") or [])
     counts = [f"{len(new)} new commit{'s' if len(new) != 1 else ''}"] if new else []
     if fixups:
@@ -4156,8 +4159,13 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
     new = fix.get("new") or []
     # Commits the agent made, from a press that handed them over: what they started from.
     handed = t.get("handed_from")
+    # Commits made outside a press and recorded by `adopt`: they go up as they are.
+    adopted = bool((fix.get("made") or {}).get("adopted"))
     # A push cut short after its commit (a timeout, a rejected push) goes on from there.
     committed = committed or checks._out(root, "rev-parse", "HEAD^{tree}") == c.get("tree")
+    if adopted and not committed:
+        raise Handoff(f"The commits are not the files checked for {tid}: run `threads.py "
+                      f"verify {tid}` before pushing.")
     if committed:
         if checks._out(root, "rev-parse", "HEAD^{tree}") != c.get("tree"):
             raise Handoff(f"The commits are not the files checked for {tid}: run `threads.py "
@@ -4215,7 +4223,7 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
                 state = load(path)
                 topic_for(state, tid)["push_committed"] = True
                 save(path, state)
-        if targets and not handed:
+        if targets and not handed and not adopted:
             oldest = targets[0] if len(targets) == 1 else checks._out(
                 root, "merge-base", "--octopus", *targets) or targets[0]
             checks.autosquash(root, oldest, c["tree"])
@@ -4309,7 +4317,8 @@ def record_push(ctx, iid, path, tid, root, frm, start, handed):
         # after the push too. This topic's plan, not the plans of the topics it carries.
         compare = (t.get("fix") or {}).get("compare") or {}
         # And how its commits differed from the ones the card named, where the agent made them.
-        layout = ((t.get("fix") or {}).get("made") or {}).get("layout") if handed else None
+        made = (t.get("fix") or {}).get("made") or {}
+        layout = made.get("layout") if handed or made.get("adopted") else None
         t.setdefault("pushes", []).append(
             {**push, "differs": compare.get("differs"), "differs_at": compare.get("at"),
              **({"layout": layout} if layout else {})})
@@ -4364,6 +4373,142 @@ def pushed_by_hand(ctx, iid, path, root, tid, vs=None):
         return None
     handed = t.get("handed_from")
     return record_push(ctx, iid, path, tid, root, handed or t.get("push_from") or start, start, handed)
+
+
+def _patch_id(root, sha):
+    diff = checks.git(root, "diff-tree", "-p", "--root", "--no-color", sha).stdout
+    r = checks.git(root, "patch-id", "--stable", stdin=diff)
+    return (r.stdout.split() or [None])[0] if r.returncode == 0 else None
+
+
+def hand_layout(root, theirs, head, exclude=None):
+    """The commits from GitLab's head `theirs` to the local `head`, rewritten outside a
+    press, as a fix's layout: `(fixup, new)` as `made_layout` names them. A local commit
+    whose subject one of GitLab's commits has is that commit: with the same patch, a copy a
+    rebase replayed, which is neither; with another, the fix folded into it, a fixup of it.
+    One no commit of GitLab's has the subject of is new. `exclude`: a ref whose commits a
+    rebase brought in from the target branch, which are none of the fix's."""
+    base = checks._out(root, "merge-base", theirs, head)
+
+    def commits(tip):
+        args = ["log", "--reverse", "--format=%H %s", f"{base}..{tip}" if base else tip]
+        out = checks._out(root, *args, *(["--not", exclude] if exclude else [])) or ""
+        return [tuple(x.split(" ", 1) + [""])[:2] for x in out.splitlines() if x]
+    old, fixup, new = commits(theirs), [], []
+    for sha, subject in commits(head):
+        hit = next((o for o in old if o[1] == subject), None)
+        if not hit:
+            new.append(subject)
+            continue
+        old.remove(hit)
+        mine = _patch_id(root, sha)
+        if not mine or mine != _patch_id(root, hit[0]):
+            fixup.append(f"{hit[0][:8]} {subject}")
+    return fixup, new
+
+
+def adopt(ctx, iid, path, tid, frm=None):
+    """`adopt`: `tid`'s fix was committed or pushed outside a press (folded into a commit by
+    hand, pushed by the user, carried by another topic's push), and its state is brought in
+    line with git and GitLab, read here rather than told: committed and not pushed, it is
+    recorded as a fix whose commits a press made and has not pushed, so Ack and push pushes
+    them as they are; pushed, the push is recorded as the card's push would record it.
+    `frm`: where the pushed fix starts on GitLab, where it went up in more than one push.
+    Dies, changing nothing, where git and GitLab do not say one of these plainly. Returns
+    the state as saved."""
+    root = repo_root()
+    state = load(path)
+    t = topic_for(state, tid) or die(f"no topic {tid}")
+    nothing = "; nothing was changed"
+    if not is_fix(t) or not plan_holds(t, reviewer_mark(state, t)):
+        die(f"{tref(tid)} has no fix agreed on what the reviewers said last: agree its plan "
+            f"first, then run adopt again{nothing}")
+    branch = checks._out(root, "symbolic-ref", "--short", "HEAD") or die(
+        f"HEAD is detached: check out the MR's branch, then run adopt again{nothing}")
+    src = state.get("source_branch")
+    up = checks._out(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}") or ""
+    if src and src not in (branch, up.partition("/")[2]):
+        die(f"{branch} is not the MR's branch {src}: check that out, then run adopt again{nothing}")
+    if checks._out(root, "status", "--porcelain", "--untracked-files=no"):
+        die("the working tree has changes not committed, which adopt cannot tell the fix's or "
+            f"not: commit them into the fix's commits or stash them, then run adopt again{nothing}")
+    head = checks._out(root, "rev-parse", "HEAD")
+    vs = versions(ctx, iid, fresh=True) or die(f"GitLab shows no version of the MR{nothing}")
+    theirs = vs[0].get("head_commit_sha")
+    if theirs == head:
+        return _adopt_pushed(ctx, iid, path, root, state, t, vs, head, frm)
+    if not checks._out(root, "rev-parse", "--verify", "--quiet", f"{theirs}^{{commit}}"):
+        die(f"GitLab's head {theirs[:8]} is not in this checkout: fetch it (`git fetch`), then "
+            f"run adopt again{nothing}")
+    if not (fix_refs.is_ancestor(root, theirs, head) or checks.once_on_branch(root, theirs, branch)):
+        die(f"GitLab's head {theirs[:8]} is neither this branch's HEAD nor ever was on it: "
+            "someone else pushed to the MR, or the branch is another; take in what GitLab holds "
+            f"by hand, then run adopt again{nothing}")
+    if t.get("diff_url"):
+        die(f"{tref(tid)}'s fix is pushed already (its link is stored): commits made since are a "
+            f"new fix, shown with diff-view.sh{nothing}")
+    if checks._out(root, "rev-parse", "HEAD^{tree}") == checks._out(root, "rev-parse", f"{theirs}^{{tree}}"):
+        die(f"the local commits change no file against GitLab's head {theirs[:8]}: no fix is "
+            f"committed to adopt{nothing}")
+    base = checks._out(root, "merge-base", theirs, head)
+    folds = [s for s in (checks._out(root, "log", "--format=%s", f"{base}..{head}" if base else head)
+                         or "").splitlines() if s.startswith((*FOLDS, "squash! "))]
+    if folds:
+        die(f"\"{folds[-1]}\" is not squashed in yet: squash it into its commit (`git rebase -i "
+            f"--autosquash {theirs[:8]}~`, or from the oldest commit it folds into), then run "
+            f"adopt again{nothing}")
+    mr = mr_object(ctx, iid) or {}
+    target = mr.get("target_branch")
+    remote = up.partition("/")[0] or "origin"
+    exclude = target and checks._out(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{target}")
+    fixup, new = hand_layout(root, theirs, head, exclude and f"{remote}/{target}")
+    with holding(path):
+        state = load(path)
+        t = topic_for(state, tid)
+        fix = t.get("fix")
+        if not fix:
+            # Never shown on its card: the fix is what the commits hold, laid out as they are.
+            fix = t["fix"] = {"did": None, "fixup": fixup, "new": new, "notes": [], "carries": [],
+                              "stat": diff_stat(checks._out(root, "diff", "--no-color", theirs, head) or ""),
+                              "compare": {}}
+        # The commits as made, for the card and the push's story: "adopted" has the push
+        # take them as they are, with nothing to commit or squash.
+        fix["made"] = {"fixup": fixup, "new": new, "oldest": None, "adopted": True,
+                       "layout": layout_differs(fix, fixup, new)}
+        # The branch before the rewrite, and GitLab's head: one commit here, as for a push
+        # cut short after its commits.
+        t.update(push_from=theirs, push_start=theirs)
+        for k in ("handed_from", "push_token", "push_stopped", "push_committed"):
+            t.pop(k, None)
+        c = t.get("checked") or {}
+        if not (c.get("ok") and c.get("tree") == checks._out(root, "rev-parse", "HEAD^{tree}")):
+            t.pop("checked", None)            # run on other files: they stand for none of these
+        _WORKING.clear()
+        save(path, state)
+    return state
+
+
+def _adopt_pushed(ctx, iid, path, root, state, t, vs, head, frm):
+    """`adopt` where GitLab's head is the local HEAD: the user's push, or another topic's
+    that carried this fix, recorded on `t` as the card's push would have recorded it."""
+    if any(p.get("after") == head for p in t.get("pushes") or []):
+        die(f"{tref(t['id'])}'s push of {head[:8]} is recorded already: nothing to adopt")
+    carried = next(((x, p) for x in state["topics"] if x is not t
+                    for p in x.get("pushes") or [] if p.get("after") == head), None)
+    if carried and not frm:
+        with holding(path):
+            state = load(path)
+            src = topic_for(state, carried[0]["id"])
+            carry_pushed(state, iid, topic_for(state, t["id"]), src, carried[1].get("url"))
+            save(path, state)
+        return state
+    start = (full_sha(frm, vs, root) if frm else
+             t.get("push_start") or (vs[1].get("head_commit_sha") if len(vs) > 1 else None))
+    if not start:
+        die(f"the MR has one version only, so where {tref(t['id'])}'s fix starts cannot be told: "
+            "pass `--from <sha>`, the MR's head before the fix went up; nothing was changed")
+    state, _url = record_push(ctx, iid, path, t["id"], root, start, start, None)
+    return state
 
 
 CURRENT = focus.Current(focus_status, NEEDS_YOU + ("need",), next_up,
@@ -4594,6 +4739,15 @@ def main():
     ps.add_argument("--keep-reply", action="store_true",
                     help="the reply drafted under the earlier plan still holds word for word "
                     "under the plan as it is now: it is the draft again")
+    pad = sub.add_parser("adopt", help="<t>'s fix was committed or pushed outside a press (a "
+                         "fold by hand, the user's own push, another topic's push): its state "
+                         "is read from git and GitLab and brought in line; never edit the "
+                         "topic file instead")
+    pad.add_argument("topic")
+    pad.add_argument("--from", dest="frm", metavar="SHA",
+                     help="pushed: the MR's head before the fix's first push, where it went up "
+                     "in more than one (default: the head of the version before)")
+    pad.add_argument("--iid", type=int)
     # Rounds, where the review-ui mod draws (see "rounds" above).
     pdf = sub.add_parser("drop-fix", help="on the user's word: <t>'s fix is not wanted after "
                          "all; it is kept in git, the working tree cleaned, the plan a reply")
@@ -5491,6 +5645,13 @@ def main():
                   "reviewer has read what the fix does. Keep this one to what is new since; "
                   f"where nothing is, drop it (`set {args.topic} --drop-reply`) and tell the user "
                   "that “Fixed” on the card is the whole answer.")
+    elif cmd == "adopt":
+        state = adopt(ctx, iid, path, args.topic, args.frm)
+        t = topic_for(state, args.topic)
+        print(step_report(state, t))
+        if step_of(state, t) == "fixed" and not (t.get("checked") or {}).get("ok"):
+            print(f"Its checks have not run on these commits: run `threads.py verify {args.topic}` "
+                  "before the user's Ack and push, which needs them passed.")
     elif cmd == "drop-fix":
         t = topic_for(state, args.topic) or die(f"no topic {args.topic}")
         if args.aside == bool(args.plan):

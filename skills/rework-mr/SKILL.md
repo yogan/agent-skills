@@ -358,6 +358,11 @@ propose a plan…`): research it with the code at hand, store the proposal and s
   card's too: Take in and push puts them on top of the fix's and pushes. Say in a line whose
   they are and what they change; never rebase onto them or push yourself. A push the user
   made by hand is recorded by the card on its own: nothing to run for it.
+- **Work done outside a press** (a fix folded into its commit by hand, a push the card did
+  not pick up, a fix another topic's push carried): run `threads.py adopt <t>`. It reads git
+  and GitLab and records the fix as made, for Ack and push to push the commits as they are,
+  or as pushed, then says what is left. **Never edit the topic file by hand**: its fields
+  depend on each other, and one set wrong stops the push or tells the story wrong.
 - **After the push** the card offers a short `Fixed: <link>` or a longer reply. Asked for the
   longer one, draft what the reviewer needs to know (how the fix differs from what they
   asked, the answer to their question). Never write the `Fixed:` line yourself: the card and
@@ -642,7 +647,7 @@ Per topic:
 
 `glab` authenticated; run on (or pass `--iid N` for) the MR branch. `python3`. (`clip.sh` copies to the clipboard via macOS `pbcopy`; where that is missing the
 copy is skipped — the draft is in the chat message and `p` posts through `glab` regardless.)
-`threads.py` subcommands: sync·todo·present·bodies·plans·quote·url·reply·reply-view [--refine]·set·merge·path·hunk-notes·hunk-reply·hunk-window·hunk-close·checks·verify·push
+`threads.py` subcommands: sync·todo·present·bodies·plans·quote·url·reply·reply-view [--refine]·set·adopt·merge·path·hunk-notes·hunk-reply·hunk-window·hunk-close·checks·verify·push
 (where cards are drawn also propose·keep-plan, and the mod's own judge-prompt·judge-store·refresh·state·code·open·leave·agree·wait·post·hunk-show, and push on the person's press)
 (plus `change-view`/`diff-view`, the bodies of the two .sh views below).
 **Optional: `hunk` (a terminal diff viewer) inside `tmux`.** With both, a topic's working
