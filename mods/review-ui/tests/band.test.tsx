@@ -48,6 +48,9 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
   const prompts: string[] = []
   const tool = { stdout: '' }
   const held: Promise<void>[] = []
+  // An answer the test gives for a command (`extra`), held until the test lets it, once per
+  // promise: `w.holds[cmd]`.
+  const holds: Record<string, Promise<void>[]> = {}
   let at = 0
   const answer = (o: Out) => ({
     value: { exitCode: o.exitCode ?? 0, stdout: o.stdout, stderr: o.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false },
@@ -83,6 +86,8 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
     }
     const hit = picked('--file') ?? picked('--push') ?? extra[cmd]
     if (hit?.hang) return new Promise(() => {}) as never
+    const hold = hit && holds[cmd]?.shift()
+    if (hold) return hold.then(() => answer(hit)) as never
     if (hit) return answer(hit)
     at += 1
     return answer({ stdout: '' })
@@ -123,12 +128,12 @@ const world = (on: On, states: string[], extra: Record<string, Out> = {}, store:
   on('ui.close', ($, e) => { panes.splice(panes.indexOf(e.id), 1); return undefined as never })
   on('ui.panes', () => ({ value: panes.map(id => ({ id, title: 'x', isShown: true, isFocused: false, isPlaced: true })) }))
   // `move`: the script's state moves on by something the mod did not run (the model's call).
-  const w = { ran, tmuxRan, placed, prompts, filled, turns, tool, rows, written, files, panes, opened, clock, held, move: () => { at += 1 } }
+  const w = { ran, tmuxRan, placed, prompts, filled, turns, tool, rows, written, files, panes, opened, clock, held, holds, move: () => { at += 1 } }
   lastWorld = w
   return w
 }
 
-type World = { tmuxRan: (readonly string[])[]; move: () => void; held: Promise<void>[]; clock: { now: number }; ran: { argv: readonly string[]; env?: Record<string, string>; cwd?: string; stdin?: string }[]; placed: string[]; prompts: string[]; filled: string[]; turns: { n: number }; tool: { stdout: string }; rows: ReturnType<typeof mock.session>; written: string[]; files: Record<string, string>; panes: string[]; opened: string[] }
+type World = { tmuxRan: (readonly string[])[]; move: () => void; held: Promise<void>[]; holds: Record<string, Promise<void>[]>; clock: { now: number }; ran: { argv: readonly string[]; env?: Record<string, string>; cwd?: string; stdin?: string }[]; placed: string[]; prompts: string[]; filled: string[]; turns: { n: number }; tool: { stdout: string }; rows: ReturnType<typeof mock.session>; written: string[]; files: Record<string, string>; panes: string[]; opened: string[] }
 let lastWorld: World | undefined
 
 // Whether a run went with a press's proof (lib/press.py): a secret drawn for it, and a file
@@ -1596,6 +1601,31 @@ test("another reviewer's thread opened for your information offers Close after t
   await ui.press({ key: 'peer-next' })
   await ui.unmount()
   expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('leave --iid 42')
+})
+
+// An update check under way as Close is pressed: its read of the state came back before the
+// press, and is applied after it, once the code view it reads first is in. The press's own
+// read, newer, is the one that stays: else the closed topic stays current, its buttons up,
+// until the next check reads the state again.
+test("a press during an update check is not undone by the check's older read", async ($, on) => {
+  const tick = heldClock(on)
+  on('tool.register' as never, (() => ({ value: undefined })) as never)
+  on('session.start' as never, ((_: unknown, e: object) => e) as never)
+  const peer = { ...topic('t6', 'acked'), source: 'peer', peer: true, watching: true, peer_view: { says: 'fyi' as const, advice: 'seen' as const } }
+  const before = stateOf('t6', [peer])
+  const w = world(on, [before, stateOf(null, [peer])], { refresh: { stdout: before }, code: { stdout: JSON.stringify(codeOf(20, [3, 3])) } })
+  await (($ as unknown as { session: { start: (e: object) => Promise<unknown> } }).session.start({ source: 'startup', cwd: '/wt' }))
+  await openReview($, w, view('t6'))
+  const ui = await mountStep($, 'terminal')
+  let codeIn = () => {}
+  w.holds.code = [new Promise(done => { codeIn = done })]
+  await tick()                                          // its state read is back; its code view not yet
+  await ui.press({ key: 'peer-next' })
+  codeIn()
+  await settle()
+  expect(w.ran.map(r => r.argv[2])).toEqual(expect.arrayContaining(['refresh', 'leave']))
+  expect(await labels(ui)).toEqual(['Show sidebar'])
+  await ui.unmount()
 })
 
 test("another reviewer's thread whose lines the author's push changed offers that push in the diff viewer, on the card and over its files", async ($, on) => {

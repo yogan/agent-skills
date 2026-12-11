@@ -395,15 +395,31 @@ const PUSH_MS = 600_000
 // The scripts' exit status for a comment posted whose follow-up failed (lib/gitlab.py).
 const POSTED_BUT = 4
 
+// The state reads, numbered in the order they came back, and the newest of them stored. The
+// scripts take turns on the state file, so a read that came back later is never older; but
+// one can be stored later than it came back (`refresh` reads the file view first). A read
+// older than the one stored is not stored over it: an update check whose read came back just
+// before a press would else undo what the press did until the next check.
+let readsBack = 0
+let readStored = 0
+const isNewestRead = (order: number) => {
+  if (order < readStored) return false
+  readStored = order
+  return true
+}
+
 // The scripts' state, read again after anything that may have changed it. `refresh` asks
-// GitLab first (the update check's); `state` reads the state file alone.
+// GitLab first (the update check's); `state` reads the state file alone. Where a newer read
+// was stored meanwhile, that one is what it answers.
 const refresh = async ($: EngineInterface, s: ReviewSession, how: 'state' | 'refresh' = 'state'): Promise<ReviewState | null> => {
   const r = await runScript($, s, [how])
   if (r.exitCode !== 0) return null
+  const order = ++readsBack
   const state = JSON.parse(r.stdout) as ReviewState
   // The new state's file first, then the state: drawn with the state, the file is there.
   const next = (await read($, stamp)) + 1
   await syncCode($, s, state, { now: next })
+  if (!isNewestRead(order)) return (await read($, review)) ?? state
   await setReview($, state, s)
   await update($, stamp, () => next)
   await remember($, s)
@@ -677,7 +693,7 @@ const pressEnd = async ($: EngineInterface, s: ReviewSession, b: BandButton) => 
     if (b.press.kind === 'cleanup') {
       await update($, cleanedUp, () => ran.stdout.trim())
       await update($, notice, () => null)
-    } else {
+    } else if (isNewestRead(++readsBack)) {
       await setReview($, JSON.parse(ran.stdout) as ReviewState)
     }
     await $.session.append({
