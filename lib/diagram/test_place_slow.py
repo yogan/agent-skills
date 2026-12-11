@@ -145,6 +145,11 @@ THREE_NOTES = {
         {"from": "svc.api", "to": "ledger", "label": "reserve"},
         {"from": "svc.worker", "to": "ledger", "label": "settle"},
         {"from": "psp", "to": "svc.worker", "label": "webhook"},
+        # These two are what keep it crowded. d2 0.11 draws its boxes with less padding, and
+        # without them every note found a spot covering nothing at all — which leaves
+        # `test_a_note_over_plain_line_is_left_unsaid` with nothing to test.
+        {"from": "shop.pay", "to": "ledger", "label": "receipt"},
+        {"from": "svc.worker", "to": "psp", "label": "refund"},
     ],
 }
 

@@ -48,7 +48,7 @@ from .gates import size as size_gate
 # d2 version this recipe was measured against. Several behaviours it relies on are
 # undocumented (the table property coupling, the missing intrinsic size, the 1.3x header
 # scale), so a version bump is a reason to re-run the gates, not a routine upgrade.
-PINNED_VERSION = "0.10.1"
+PINNED_VERSION = "0.11.0"
 
 # d2's own callout paint, matched verbatim. Plain white with a grey hairline: invisible
 # against a dark page and too timid against a light one. Tagging it `d2-callout` at the
@@ -215,7 +215,7 @@ def compile_source(source, pad=8, binary="d2", layers=None, edges=None):
             svg = handle.read()
     if "<svg" not in svg:
         raise RenderError(f"d2 produced no <svg> element\n--- source ---\n{source}")
-    return _drop_crossing_gaps(svg)
+    return _drop_label_washes(_drop_crossing_gaps(svg))
 
 
 # d2's crossing gaps (new in 0.10): where two routes cross, the one behind is wrapped in a group
@@ -238,6 +238,29 @@ def _drop_crossing_gaps(svg):
     svg = _GAP_MASK.sub("", _GAP_WRAP.sub(r"\1", svg))
     if re.search(r'-cg\d+[")]', svg):
         raise RenderError("d2 cut a crossing gap in a form this recipe does not recognise")
+    return svg
+
+
+# d2's label washes (new in 0.11): a translucent canvas-coloured rect drawn behind each edge
+# label, inside the connection's group, between the route and its words.
+_WASH = re.compile(r'<rect\b[^>]*\bclass="edge-label-wash\b[^"]*"[^>]*/>')
+
+
+def _drop_label_washes(svg):
+    """Take d2's label washes out again.
+
+    The label mask already cuts every line under a label — the mask is not per-edge, so a
+    foreign line is cut too — and `edgelabel` keeps a label off boxes and borders, so a wash
+    hides nothing that is not already gone. What it would cost is everything that moves a
+    label after the compile: `edgelabel` and `compact` move the words and the mask rect, and a
+    wash left behind would blank a patch of whatever line runs where the label used to be.
+
+    Raises if a wash survives in a form not recognised here, rather than letting it through.
+    """
+    svg = _WASH.sub("", svg)
+    # The class attribute, not the bare word: d2's stylesheet keeps a rule for the class.
+    if re.search(r'class="[^"]*edge-label-wash', svg):
+        raise RenderError("d2 drew a label wash in a form this recipe does not recognise")
     return svg
 
 
@@ -592,9 +615,9 @@ def _afford(svg, name, spill, standalone=False):
     Spoilt first, and absolutely. The wider rung buys straight line in front of every arrowhead
     and spends 40 to 100px of the page for it, which most figures can pay — and what a figure
     that cannot pay runs out of is WIDTH. The spacings tried between an edge and the box it
-    points at are 15px and 25px. The reference architecture is 1057px wide at 15px, which the
-    832px of drawing room inside a card scales to 0.79, putting its smallest text at 10.2px; at
-    25px it is 1172px wide, scaled to 0.71, and its text is 9.2px, under the 10px floor for
+    points at are 15px and 25px. The reference architecture is 987px wide at 15px, which the
+    832px of drawing room inside a card scales to 0.84, putting its smallest text at 11.0px; at
+    25px it is 1127px wide, scaled to 0.74, and its text is 9.6px, under the 10px floor for
     primary text. Its height does not move at either spacing. A drawing nobody can read is not an improvement on an
     arrowhead sitting on a curve.
 

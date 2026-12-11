@@ -57,7 +57,10 @@ MEASURED = {
     # two-node graph compiles byte-identically on both, so it is the layout and not the text
     # measurement. It costs glyph size, because the extra width is scaled out of the content
     # column: node labels come out at 10.2px instead of 11.1px, against the 10px floor.
-    "arch": (1057, 423),
+    #
+    # 1057 wide under d2 0.10. 0.11 draws a box with less padding around its words, which
+    # gives 70px back and the node labels come out at 11.0px.
+    "arch": (987, 423),
     # d2's own sequence engine lays this one out; the layout engine never touches it, and
     # dagre and elk output are byte-identical. 420 before the group legend added LEGEND_BAND.
     #
@@ -70,7 +73,9 @@ MEASURED = {
     # an anchor that overhangs now costs page instead of being cut: this figure is 53px
     # taller than the same drawing with its notes removed. The pin moves by 4px, which is
     # all that is left once the anchor the pass already picked is paid for.
-    "sequence": (663, 495),
+    #
+    # 663 wide under d2 0.10; 0.11's tighter participant boxes take 11px off.
+    "sequence": (652, 495),
     # dagre: 935x285 at 11.6px — and its arrows pointed at the TABLE. `documents.owner_id` was
     # accepted and silently dropped, so the picture never showed the column-level fact the spec
     # asserted. The arrow now leaves the column, from a figure that is also smaller.
@@ -156,7 +161,10 @@ MEASURED = {
     # an anchor that overhangs now costs page instead of being cut: this figure is 53px
     # taller than the same drawing with its notes removed. The pin moves by 4px, which is
     # all that is left once the anchor the pass already picked is paid for.
-    "state": (985, 281),
+    #
+    # 985x281 under d2 0.10, when five of its labels were folded onto two lines. Under 0.11
+    # none of them needs the fold, so every label reads on one line: 22px wider, 18px shorter.
+    "state": (1007, 263),
 }
 
 HAVE_D2 = render.d2_version() is not None
@@ -193,6 +201,17 @@ class TestReferenceCorpus(unittest.TestCase):
         self.assertIn('class="connection"', arch, "d2 no longer marks a route this way")
         self.assertRegex(arch, r'class="[^"]*\bgrp\b"',
                          "d2 no longer marks a container this way")
+
+    def test_every_edge_label_comes_out_in_the_class_the_label_passes_read(self):
+        """`edgelabel`, `compact` and the size gate find an edge label by d2's `text-italic`
+        class. d2 0.11 stopped drawing labels italic by default, and every one of those passes
+        then saw no labels and did nothing, with nothing failing — `d2.py` asks for the italic
+        now, and this is the check that it still gets it."""
+        from lib.diagram import edgelabel
+        spec = REFERENCE["arch"]
+        raw = render.compile_source(d2.emit(spec))
+        labelled = sum(1 for edge in spec["edges"] if edge.get("label"))
+        self.assertEqual(len(edgelabel._LABELLED.findall(raw)), labelled)
 
     def test_every_reference_diagram_renders(self):
         self.assertEqual(sorted(self.svgs), sorted(MEASURED))

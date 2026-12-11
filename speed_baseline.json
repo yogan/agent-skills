@@ -2,13 +2,13 @@
   "machine": {
     "arch": "arm64",
     "cores": 12,
-    "d2": "0.10.1",
-    "node": "v26.14.0",
-    "python": "3.15.2",
+    "d2": "0.11.0",
+    "node": "v26.15.0",
+    "python": "3.15.3",
     "system": "Darwin",
     "workers": 12
   },
-  "recorded": "2026-12-03",
+  "recorded": "2026-12-11",
   "scenarios": {
     "clipping_gate": {
       "batches": 1,
@@ -16,42 +16,42 @@
       "core_usage": 0.083,
       "launches": 1,
       "pages": 5,
-      "seconds": 0.74
+      "seconds": 0.72
     },
     "corpus": {
-      "batches": 27,
-      "compiles": 91,
-      "core_usage": 0.227,
+      "batches": 28,
+      "compiles": 92,
+      "core_usage": 0.248,
       "launches": 5,
-      "pages": 91,
-      "seconds": 6.57
+      "pages": 92,
+      "seconds": 6.06
     },
     "launch_floor": {
-      "seconds": 0.876
+      "seconds": 0.813
     },
     "one_figure": {
       "batches": 3,
       "compiles": 10,
-      "core_usage": 0.094,
+      "core_usage": 0.097,
       "launches": 1,
       "pages": 10,
-      "seconds": 1.22
+      "seconds": 1.14
     },
     "page_cost": {
-      "seconds": 0.0245
+      "seconds": 0.0317
     },
     "pages_per_launch": {
-      "value": 35.8
+      "value": 25.6
     },
     "ten_drawings": {
-      "batches": 13,
-      "compiles": 64,
-      "core_usage": 0.112,
+      "batches": 12,
+      "compiles": 58,
+      "core_usage": 0.125,
       "launches": 1,
-      "pages": 13,
-      "seconds": 2.78
+      "pages": 12,
+      "seconds": 2.4
     }
   },
-  "summary": "d2 0.10.1",
-  "why": "Homebrew moved d2 to 0.10.1; the renderer now pins it"
+  "summary": "d2 0.11.0",
+  "why": "Homebrew moved d2 to 0.11.0; the renderer now pins it"
 }

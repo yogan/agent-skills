@@ -571,17 +571,17 @@ class TestAgainstTheCorpus(unittest.TestCase):
 
     # Labels no position on their diagram can keep clear of a foreign arrow, per corpus key.
     # An exception takes this shape rather than a looser assertion, so one more of them has
-    # to be argued for. The single entry here is a 152px label on a route whose only leg long
-    # enough to hold it is 181px: it can slide 21px, another arrow crosses inside every one of
-    # those positions, and the one other leg with room puts the words 5px onto a table.
-    CROWDED = {"large/er": 1}
+    # to be argued for. Empty since d2 0.11, whose layout of the large ER gives the one label
+    # that used to be here — 152px of words with 21px of leg to slide in, crossed by another
+    # arrow at every position — a leg it can sit on clear.
+    CROWDED = {}
 
     def test_no_label_stands_on_an_arrow_that_is_not_its_own(self):
         """Where two arrows share one label's gap, neither of them owns the words — and the
         mask is not per-edge, so one gap really does break both. `FOREIGN_CLEARANCE` extends
         that to a line passing just under the words, which reads the same way without a gap.
 
-        Only the large ER exercises this. The other two corpora have room to spare, which is
+        Only the large ER has ever exercised this. The other two corpora have room to spare, which is
         why the rule went in without moving a byte of either.
 
         Sequences are out, as they are out of `reposition` itself: their labels are d2's own

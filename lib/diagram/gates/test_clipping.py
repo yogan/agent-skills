@@ -163,24 +163,23 @@ class TestAgainstRealDiagrams(unittest.TestCase):
     def test_it_catches_a_label_a_callout_is_sitting_on_top_of(self):
         """The occluded half of the hidden-text check: geometry painted over a word.
 
-        Pinning the state machine's callout to `center-left` reproduces it — and which anchor
-        does that is a fact about the LAYOUT, not about the anchor. This test used to pin
-        `bottom-left`, across 69% of `max attempts`, while that figure was portrait; it is
-        landscape now (see `examples.py`) and the two have swapped jobs exactly, `bottom-left`
-        being what the pass picks and `center-left` what lands on a word.
+        Pinning the reference ER's callout to `center-left` reproduces it — and which anchor
+        does that, on which figure, is a fact about the LAYOUT, not about the anchor. This test
+        used the state machine until d2 0.11, whose layout left none of that figure's eight
+        anchors on a word. Here the callout lands on `n sessions : 1 doc`, the edge label on
+        the route into the table the callout points at.
 
-        The overlap it fires on is 2% where the old one was 69%, so this is a weaker fixture
-        for the gate's sensitivity than it looks — but it is the real one for the drawing that
-        ships, and a manufactured 69% would be measuring a diagram nobody renders. Of the eight
-        anchors this is now the only one that hides anything at all.
+        The overlap it fires on is small, about a tenth of the label, so this is a weaker
+        fixture for the gate's sensitivity than it looks — but it is a real drawing, and a
+        manufactured overlap would be measuring a diagram nobody renders.
         """
         import copy
-        spec = copy.deepcopy(REFERENCE["state"])
-        next(s for s in spec["states"] if s.get("note"))["near"] = "center-left"
+        spec = copy.deepcopy(REFERENCE["er"])
+        next(t for t in spec["tables"] if t.get("note"))["near"] = "center-left"
         result = clipping.check(render.render(spec, name="buried"), "buried")
         self.assertFalse(result.ok)
-        self.assertTrue(any("HIDDEN TEXT" in p and "transport" in p for p in result.problems),
-                        result.problems)
+        self.assertTrue(any("HIDDEN TEXT" in p and "n sessions : 1 doc" in p
+                            for p in result.problems), result.problems)
 
     def test_the_standalone_target_gets_the_spacing_ladder_too(self):
         """The defect this exists for. The ladder lived only in `_pick_layout`, which the

@@ -464,8 +464,11 @@ class TestD2Diagrams(unittest.TestCase):
         self.assertEqual(R._DIAGRAM_GATE_PROBLEMS, [])
 
     def test_an_oversized_diagram_is_reported_but_still_renders(self):
+        # Two-line labels, because a box's height is the lever that is left: under d2 0.11 a
+        # chain of one-line boxes comes in under the 900px ceiling until it is long enough
+        # for the layout search to turn it on its side instead. These come out 955px tall.
         tall = {"kind": "state",
-                "states": [{"id": f"s{i}", "label": f"state number {i}", "role": "working"}
+                "states": [{"id": f"s{i}", "label": f"state\nnumber {i}", "role": "working"}
                            for i in range(14)],
                 "transitions": [{"from": f"s{i}", "to": f"s{i+1}"} for i in range(13)]}
         svg = R.render_diagram(tall, name="tall")

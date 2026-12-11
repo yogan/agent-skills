@@ -77,6 +77,31 @@ class TestNamespaceIds(unittest.TestCase):
         self.assertNotIn('id="two-arrow"', one)
 
 
+class TestDropLabelWashes(unittest.TestCase):
+    """d2 0.11's label washes, in the markup it writes them in."""
+
+    ROUTE = '<path d="M 0 10 L 100 10" class="connection" mask="url(#d2-1)"/>'
+    WASH = '<rect x="30" y="2" width="40" height="21" rx="4" fill="#FFFFFF" ' \
+           'class="edge-label-wash fill-N7"/>'
+    LABEL = '<text x="50" y="15" class="text">owns</text>'
+    STYLE = '<style>.edge-label-wash{fill-opacity:0.86}</style>'
+
+    def test_the_wash_goes_and_the_route_and_label_stay(self):
+        svg = f'<svg>{self.STYLE}<g class="e">{self.ROUTE}{self.WASH}{self.LABEL}</g></svg>'
+        out = render._drop_label_washes(svg)
+        self.assertIn(self.ROUTE + self.LABEL, out)
+        self.assertNotIn("<rect", out)
+
+    def test_a_drawing_without_washes_is_left_alone(self):
+        svg = f'<svg>{self.STYLE}<g class="e">{self.ROUTE}{self.LABEL}</g></svg>'
+        self.assertEqual(render._drop_label_washes(svg), svg)
+
+    def test_a_wash_in_an_unknown_form_is_refused(self):
+        svg = f'<svg><g>{self.WASH.replace("/>", "></rect>")}</g></svg>'
+        with self.assertRaises(render.RenderError):
+            render._drop_label_washes(svg)
+
+
 class TestDropCrossingGaps(unittest.TestCase):
     """d2 0.10's crossing gaps, in the markup it writes them in."""
 
@@ -452,7 +477,7 @@ class TestToolchain(unittest.TestCase):
 
     def test_the_pinned_version_is_recorded(self):
         """The recipe leans on undocumented behaviour, so the version is part of it."""
-        self.assertEqual(render.PINNED_VERSION, "0.10.1")
+        self.assertEqual(render.PINNED_VERSION, "0.11.0")
 
 
 

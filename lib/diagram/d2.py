@@ -291,11 +291,17 @@ def _prelude(background=None):
     # own font size, next to six muted grey ones. Nothing catches that — the colour it falls
     # back to is a literal the palette already maps, so the theming gate is satisfied and the
     # drawing is still wrong. Any further arrow form has to be added here too.
+    #
+    # Italic is asked for rather than left to d2, which drew edge labels italic by default up
+    # to 0.10 and upright from 0.11. Its `text-italic` class is how `edgelabel`, `compact` and
+    # the size gate tell an edge label from every other word in the drawing; left implicit,
+    # the upgrade turned all three off without a single error.
     for arrow in ("->", "<->"):
         lines += [
             f'(** {arrow} **)[*].style.stroke: "{palette.MUTED}"',
             f'(** {arrow} **)[*].style.font-color: "{palette.MUTED}"',
             f"(** {arrow} **)[*].style.font-size: {BASE_FONT}",
+            f"(** {arrow} **)[*].style.italic: true",
         ]
     lines.append("classes: {")
     for role in ("client", "svc", "store", "cache", "ext", "neutral"):

@@ -157,7 +157,8 @@ direction the route was already heading, so no rule is needed for which way to g
 edge and the box it points at, per figure, only where there is something left to fix and only
 as far as the size gate still passes (`render._afford`), and it costs 40 to 100px of page.
 
-**Keep it.** It looks like dead weight — one figure in either corpus reaches its second step — but
+**Keep it.** It looks like dead weight — no figure in either corpus reaches its second step under
+d2 0.11, and one did under 0.10 — but
 what it exists for is a shape, not a figure, and the skill runs on whatever a reader's codebase
 turns out to be. The shape is *an edge whose label nearly fills the leg it sits on*. `route._slide`
 would fix the arrowhead by moving the step back, and its own arithmetic then refuses: the room it
@@ -165,8 +166,9 @@ may take is the leg minus the label's extent minus `edgelabel.CENTRE_SLACK`, and
 `arrows.APPROACH` minus the straight line the head already has. Both are single-digit numbers on a
 figure like that, so the two land within a pixel of each other and which way is luck.
 
-The corpus example is the repo state machine, and it misses by half a pixel: 6.0px of room against
-6.5px needed. Measured both ways at the same scale a reader sees, side by side, and the 47px of
+The corpus example was the repo state machine under d2 0.10, and it missed by half a pixel: 6.0px
+of room against 6.5px needed. 0.11 lays it out with the room to spare, which is the luck the
+paragraph above is about rather than a reason to drop the lever. Measured both ways at the same scale a reader sees, side by side, and the 47px of
 extra width was accepted — a detached arrowhead breaks a rule the whole corpus is held to, where
 the width costs a fraction of a glyph. Do not read the half pixel as the interesting number: it
 says the two constraints are the same size on this kind of edge, which is the reason to keep a
@@ -174,10 +176,10 @@ lever for it at all.
 
 **What a figure cannot pay is width, not height** — the reference architecture is the one that
 showed it. The spacings tried between an edge and the box it points at are 15px and 25px. At
-15px the drawing comes out 1057px wide; the 832px of drawing room inside a card scales that to
-0.79 and its smallest text lands at 10.2px. At 25px, which its two arrowheads would need, it is
-1172px wide, scaled to 0.71, and 9.2px against the 10px floor for primary text — refused, and
-`route.py` straightens those two arrowheads at 15px instead. Height never moves at either
+15px the drawing comes out 987px wide; the 832px of drawing room inside a card scales that to
+0.84 and its smallest text lands at 11.0px. At 25px, which its one crooked arrowhead would need, it
+is 1127px wide, scaled to 0.74, and 9.6px against the 10px floor for primary text — refused, and
+`route.py` straightens that arrowhead at 15px instead. Height never moves at either
 spacing.
 
 Two earlier readings of this same figure are worth knowing about, because both were wrong in a way
@@ -271,7 +273,7 @@ visible in the code, which is why they are written down.
   derived by showing both corpora in the real column against the real body prose, 14px down to 8px.
   The lightbox is not an argument against them — needing the click means the inline figure already
   failed. Figures that come up short miss by very little (the reference architecture at 25px of
-  spacing between an edge and the box it points at is 8% too wide for its text to clear the
+  spacing between an edge and the box it points at is 4% too wide for its text to clear the
   10px floor), which is an outlier, not a wall.
 - **Asking ELK for a particular arrangement of the boxes.** `repo/er`'s four tables would read best
   as a 2x2, `note`/`edges` above `spec`/`nodes`. `layered` puts every box in a layer such that
