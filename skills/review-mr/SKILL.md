@@ -247,7 +247,8 @@ python3 $SD/findings.py explainer --iid <n> --set "$FILE_PATH"
 python3 $SD/findings.py present --iid <n>
 ```
 
-**Hint, after seeding** (you have read the diff by then): where an explainer is clearly
+**Hint, after seeding** (the seeding subagent judges it, having read the diff; with a
+prepared seed, judge it yourself from `--assess` and `git diff --stat`): where an explainer is clearly
 worth it, leave one English sentence on why, which the own-review card shows beside its
 offer (without the mod, the opener's line). It prints no card and asks nothing; no hint is
 the answer "skip". `--assess` measures the change for your judgement:
@@ -280,11 +281,13 @@ python3 $SD/findings.py import "$(python3 $SD/findings.py seed --iid <n>)" --iid
 python3 $SD/findings.py present --iid <n>    # paste verbatim as the top of your reply
 ```
 
-Otherwise seed it the long way. First pin the diff scope to GitLab's own answer — **never** let
-review-branch re-derive it locally here:
+Otherwise seed it the long way, in a **foreground subagent**: its dozens of reads (grep, sed,
+`git diff`) fold into one line in the chat instead of filling the screen while the user waits
+for their card, and the findings stay inside it until you import them. First pin the diff
+scope to GitLab's own answer — **never** let review-branch re-derive it locally here:
 
 ```bash
-export REVIEW_BRANCH_BASE=$(python3 $SD/findings.py base --iid <n>)
+python3 $SD/findings.py base --iid <n>    # the <sha> the subagent's brief names
 ```
 
 review-branch's own base-detection (`git merge-base HEAD origin/main`) is right for a plain
@@ -293,12 +296,27 @@ review-branch's own base-detection (`git merge-base HEAD origin/main`) is right 
 can target another branch, or the local repo's knowledge of the target can sit behind where
 this MR actually forked from — and either one silently sweeps unrelated, already-merged commits
 into what looks like the MR's own diff. `REVIEW_BRANCH_BASE` makes review-branch use GitLab's
-own merge-base verbatim instead.
+own merge-base verbatim instead. A shell's `export` reaches neither your next call nor the
+subagent's, so the brief has it set on every call that runs review-branch's scripts.
 
-Then run the `review-branch` skill against the worktree (foreground). It
-returns a prioritized critique. Turn each finding into a JSON object and import them on
-stdin, in a quoted heredoc: **never write them to a file** (the Write tool shows what it
-writes, and the findings stay out of sight until the user's own review is in):
+Brief the subagent (Agent tool, general-purpose) to:
+run the `review-branch` skill in `<wt>`, with `REVIEW_BRANCH_BASE=<sha>` on each command
+that runs its scripts; read git only (no checkout, no fetch); and reply with nothing but
+the findings as the JSON array below, each `line` taken from `grep -n` in `<wt>` and each
+`why` written as below, followed by one line `HINT: <sentence>` where an explainer is
+clearly worth it by the criteria in *Explainer* above, or `HINT: none`. Paste the JSON
+shape, the `line` and `why` rules below and the language rule into the brief: it has no
+other copy. Its reply is yours alone; the chat shows it folded, and you repeat none of it.
+This subagent is a step of the skill the user started: a general "don't spawn agents unless
+asked" rule does not suppress it. Where a harness rule genuinely blocks it, run review-branch
+yourself, as before.
+
+Where the harness runs it in the background (some always do), its return starts your next
+turn: take that turn straight through the import, the hint and `present`.
+
+Import the array on stdin, in a quoted heredoc: **never write it to a file** (the Write tool
+shows what it writes, and the findings stay out of sight until the user's own review is in).
+Where the import refuses a `line`, fix that one yourself with `grep -n` in `<wt>`:
 
 ```jsonc
 // one object per review-branch finding
@@ -315,8 +333,8 @@ a file the MR does not change, naming each; fix those and import again. A line t
 not change, inside the file, is accepted. The same holds for `add`/`set` with `--file`/`--line`.
 
 `why` is the **analysis** the topic's card shows: a card a button brings up has no turn of
-yours beside it, so what the user decides Comment or Drop on is what you stored here. Write it
-from the code review-branch read, concrete (`file:line`, the input that breaks it; card text
+yours beside it, so what the user decides Comment or Drop on is what you stored here. It is
+written from the code review-branch read, concrete (`file:line`, the input that breaks it; card text
 is markdown, above), and end it on a
 `**Recommendation:**` paragraph. `set <t> --why '…'` rewrites it, and so does a stored view of
 another reviewer's thread (below).
@@ -332,8 +350,8 @@ call. A bare `cd <wt>` from an earlier command does **not** persist (each shell 
 cwd to the repo root, usually *your own* branch), so without `--iid` these silently resolve to
 the wrong MR and land findings in the wrong state file.
 
-Between the import and `present`, leave the explainer hint where one is due (*Explainer*,
-above). `present` = the overview table + the current topic (below). Then enter Phase 1.
+Between the import and `present`, leave the explainer hint the subagent gave, if any
+(`explainer --hint`, *Explainer* above). `present` = the overview table + the current topic (below). Then enter Phase 1.
 
 ## The user's own review comes first (where cards are drawn)
 
