@@ -104,12 +104,12 @@ def main(argv, env=None, stdin=None, detach=False):
         # over only when it differs from the one it noted for this session and pane, and the
         # window got back its old name when the session last quit.
         tab.forget_seen(data.get("session_id"), pane)
-        tab.show(pane, tab.session_icon(data.get("cwd"), env),
-                 data.get("session_title") or repo_name(data.get("cwd")))
+        tab.show(pane, *tab.skill_named(tab.session_icon(data.get("cwd"), env),
+                                        data.get("session_title") or repo_name(data.get("cwd"))))
     elif cmd == "title" and len(argv) > 1:
         tab.prune_seen()
         # The status line runs where the session does, and starts this there.
-        tab.show(pane, tab.session_icon(env.get("CLAUDE_PROJECT_DIR") or os.getcwd(), env), argv[1])
+        tab.show(pane, *tab.skill_named(tab.session_icon(env.get("CLAUDE_PROJECT_DIR") or os.getcwd(), env), argv[1]))
     elif cmd == "end":
         # A /clear ends one session and starts the next in the same process: nothing to undo.
         if data.get("reason") == "clear":

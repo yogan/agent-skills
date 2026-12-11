@@ -216,6 +216,17 @@ class TestHook(Rig):
         self.run_hook("start", data={"source": "resume", "session_id": "s-resumed", "cwd": ROOT})
         self.assertEqual((os.path.exists(noted), os.path.exists(other)), (False, True))
 
+    def test_a_session_a_skill_named_keeps_the_skills_icon_once(self):
+        """A resumed review has lost the skill's hold on its tab, and its session's name
+        starts with the skill's icon: the tab showed the robot and that icon after it, on
+        resume and again once the name came back from the status line."""
+        rev = tab.REVIEW_ICON
+        self.run_hook("start", data={"source": "resume", "session_id": "s-1", "cwd": self.tmp.name,
+                                     "session_title": f"{rev} !12"})
+        self.assertEqual(self.t.name, f"{rev} !12")
+        self.run_hook("title", f"{tab.REWORK_ICON} !12 short title")
+        self.assertEqual(self.t.name, f"{tab.REWORK_ICON} !12 short title")
+
     def test_clear_and_compact_change_nothing(self):
         self.run_hook("start", data={"source": "compact", "cwd": ROOT})
         self.assertEqual(self.t.name, "fish")

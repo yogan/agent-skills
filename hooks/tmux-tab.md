@@ -40,7 +40,9 @@ The session itself gets the full name, `󱉻 !1234 Title of the MR`, on its next
 hook's output can name a session, so the skill leaves the name in
 `~/.cache/agent-skills/session-name/<pane>` and the
 `UserPromptSubmit` hook hands it over. The tab keeps the skill's icon until the session ends
-(`SessionEnd`), also once the MR is merged, closed or cleaned up locally.
+(`SessionEnd`), also once the MR is merged, closed or cleaned up locally. A session resumed
+later has no hold, but its name still starts with the skill's icon, so the tab named after
+it shows that icon in place of the robot, once.
 split-handoff names the windows it opens the same way (`󱙺 <title>`).
 
 A diff viewer window a skill opens shows 󰢪 and what it holds now, renamed on every load:

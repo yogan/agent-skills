@@ -264,6 +264,18 @@ def spawn(argv, env=None):
                      stderr=subprocess.DEVNULL, start_new_session=True, env=env)
 
 
+def skill_named(icon, title):
+    """`icon` and `title` for a tab named after its session, where a skill named the session
+    (`take_mr`: `<skill icon> !<iid> <title>`): the skill's icon in place of `icon`, and the
+    title without it. Else both as given. A resumed session has lost the skill's hold on its
+    tab, and without this its tab read the session icon and the skill's after it."""
+    t = (title or "").lstrip()
+    for own in (REVIEW_ICON, REWORK_ICON):
+        if t.startswith(own):
+            return own, t[len(own):].strip()
+    return icon, title
+
+
 def ready(title):
     """The short form of `title` a tab can show now: the model's where it wrote one before,
     the title itself where it fits whole; None while only a cut would do."""
