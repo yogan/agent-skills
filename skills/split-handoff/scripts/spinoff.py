@@ -234,7 +234,7 @@ def launch(p, env=None, run=subprocess.run, model=None):
     after = f"; exec {shlex.quote(default_shell(env, run))} -l"
     # The window is named as lib/tab.py names an agent's window, and marked as named by it,
     # so the session's own title (a /rename) may follow there.
-    label = tab.label(tab.AGENT_ICON, title)
+    label = tab.label(tab.session_icon(where, env), title)
     argv = (["tmux", "new-window", "-d", "-P", "-F", "#{window_index} #{window_id}"] + place
             + ["-n", label, "-c", where, shlex.join(cmd) + after])
     proc = run(argv, capture_output=True, text=True)

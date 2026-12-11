@@ -79,6 +79,24 @@ class TestCut(unittest.TestCase):
         self.assertEqual(tab.cut("Sidebar layout & comments"), "Sidebar layout")
 
 
+class TestSessionIcon(unittest.TestCase):
+    def test_which_folder_shows_which_icon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dots, other = os.path.join(tmp, "dots"), os.path.join(tmp, "dotsy")
+            for d in (dots, other):
+                os.makedirs(d)
+            env = {tab.DOTFILES_ENV: dots}
+            self.assertEqual(tab.session_icon(dots, env), tab.DOTFILES_ICON)
+            self.assertEqual(tab.session_icon(other, env), tab.AGENT_ICON)   # a prefix only
+            self.assertEqual(tab.session_icon(other, {}), tab.AGENT_ICON)
+            # A copy of this repository's own files is a checkout of it, .git or not.
+            for f in tab._SELF:
+                os.makedirs(os.path.join(other, os.path.dirname(f)), exist_ok=True)
+                open(os.path.join(other, f), "w").close()
+            self.assertEqual(tab.session_icon(os.path.join(other, "lib"), env), tab.SKILLS_ICON)
+        self.assertEqual(tab.session_icon("", {}), tab.AGENT_ICON)
+
+
 class TestNaming(unittest.TestCase):
     def test_a_window_tmux_names_is_free_and_then_follows_the_title(self):
         t = Tmux()
@@ -146,7 +164,8 @@ class Rig(unittest.TestCase):
     OUTER, NESTED = {"CLAUDE_PID": str(os.getpid())}, {"CLAUDE_PID": str(os.getppid())}
 
     def run_hook(self, *argv, data=None, env=None):
-        env = {"TMUX_PANE": "%999999", "XDG_CACHE_HOME": self.tmp.name, **self.OUTER, **(env or {})}
+        env = {"TMUX_PANE": "%999999", "XDG_CACHE_HOME": self.tmp.name,
+               "CLAUDE_PROJECT_DIR": self.tmp.name, **self.OUTER, **(env or {})}
         return hook.main(list(argv), env, io.StringIO(json.dumps(data or {})))
 
 
@@ -158,9 +177,19 @@ class TestHook(Rig):
             self.run_hook("shorten", *argv)
 
     def test_startup_names_the_window_after_the_repository(self):
-        self.run_hook("start", data={"source": "startup", "cwd": ROOT})
-        self.assertEqual(self.t.name, f"{R} {os.path.basename(ROOT)}")
+        self.run_hook("start", data={"source": "startup", "cwd": self.tmp.name})
+        self.assertEqual(self.t.name, f"{R} {os.path.basename(self.tmp.name)}")
         self.later.assert_not_called()
+
+    def test_this_repository_and_the_dotfiles_have_icons_of_their_own(self):
+        self.run_hook("start", data={"source": "startup", "cwd": os.path.join(ROOT, "lib")})
+        self.assertEqual(self.t.name, f"{tab.SKILLS_ICON} {os.path.basename(ROOT)}")
+        dots = os.path.join(self.tmp.name, "dots")
+        os.makedirs(os.path.join(dots, "fish"))
+        env = {tab.DOTFILES_ENV: os.pathsep.join(["/nowhere", dots]),
+               "CLAUDE_PROJECT_DIR": os.path.join(dots, "fish")}
+        self.run_hook("title", "tab names", env=env)
+        self.assertEqual(self.t.name, f"{tab.DOTFILES_ICON} tab names")
 
     def test_a_long_title_waits_for_the_model_never_shown_cut(self):
         self.run_hook("start", data={"source": "startup", "session_title": self.LONG})
@@ -237,7 +266,7 @@ class TestQuit(Rig):
     def test_a_clear_goes_on_in_the_same_window(self):
         self.run_hook("start", data={"source": "startup", "cwd": ROOT})
         self.run_hook("end", data={"reason": "clear"})
-        self.assertEqual(self.t.name, f"{R} {os.path.basename(ROOT)}")
+        self.assertEqual(self.t.name, f"{tab.SKILLS_ICON} {os.path.basename(ROOT)}")
 
     def test_a_clear_and_then_the_end_of_the_session_after_it(self):
         self.run_hook("start", data={"source": "startup", "cwd": ROOT})
@@ -284,7 +313,7 @@ class TestQuit(Rig):
             self.assertEqual(hook.main(["end"], env, io.StringIO(end), detach=True), 0)
         self.assertEqual(calls, [])
         self.later.assert_not_called()
-        self.assertEqual(self.t.name, f"{R} {os.path.basename(ROOT)}")
+        self.assertEqual(self.t.name, f"{tab.SKILLS_ICON} {os.path.basename(ROOT)}")
         self.assertEqual(sorted(c.args[1] for c in dup2.call_args_list), [0, 1, 2])
         with mock.patch.object(hook.os, "fork", return_value=0):
             hook.main(["end"], env, io.StringIO(end), detach=True)

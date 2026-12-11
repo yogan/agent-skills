@@ -6,6 +6,8 @@ icon while the window wants the user, a confused robot while a prompt waits):
 
     AGENT   a Claude Code session, named after its title (`--name`, `/rename`, or the one
             Claude Code generates), or its repository until it has one
+    SKILLS  ...that one in a checkout of this repository, any clone or worktree of it
+    DOTFILES ...or in one of the person's dotfiles folders (`DOTFILES_ENV`)
     REVIEW  the session while /review-mr works through an MR
     REWORK  the session while /rework-mr works through one
     VIEWER  a diff viewer window a skill opened, named after what it shows now: renamed
@@ -36,6 +38,8 @@ import sys
 import time
 
 AGENT_ICON = "\U000f167a"     # md-robot_outline
+SKILLS_ICON = "\U000f1a1a"    # md-robot_industrial_outline
+DOTFILES_ICON = "\U000f107c"  # md-file_cog_outline
 REVIEW_ICON = "\U000f127b"    # md-account_eye_outline
 REWORK_ICON = "\U000f189b"    # md-account_wrench_outline
 VIEWER_ICON = "\U000f08aa"    # md-file_compare
@@ -58,6 +62,12 @@ OFF_ENV = "AGENT_TAB_OFF"
 # Set beside it where only the window a session runs in keeps its name (the e2e demo's): the
 # diff viewer windows a skill opens from there are still named in full, the model included.
 VIEWERS_ENV = "AGENT_TAB_VIEWERS"
+
+# The person's dotfiles folders, separated by `os.pathsep` (`~` allowed): a session in one
+# shows DOTFILES_ICON. Set where the person keeps their Claude Code settings, never here.
+DOTFILES_ENV = "AGENT_TAB_DOTFILES"
+# Files only this repository has together: a folder holding them is a checkout of it.
+_SELF = (os.path.join("lib", "tab.py"), os.path.join("hooks", "tmux-tab.py"))
 
 # What a title carries that a tab has no room for: a conventional-commit type and scope
 # (`feat(ui):`), a ticket id (`ABC-123`), brackets around either.
@@ -82,6 +92,32 @@ def cut(title, limit=MAX):
     while kept and not re.search(r"\w", kept[-1]):
         kept.pop()
     return " ".join(kept).rstrip(" -:,") or t[:limit - 1] + "…"
+
+
+def _within(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def session_icon(cwd, env=None):
+    """The icon of a session working in `cwd`: SKILLS_ICON in a checkout of this repository,
+    DOTFILES_ICON in a dotfiles folder, else AGENT_ICON. Only looks at files, no git."""
+    env = os.environ if env is None else env
+    if not cwd:
+        return AGENT_ICON
+    here = os.path.realpath(os.path.expanduser(cwd))
+    d = here
+    while True:
+        if all(os.path.isfile(os.path.join(d, f)) for f in _SELF):
+            return SKILLS_ICON
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    for folder in (env.get(DOTFILES_ENV) or "").split(os.pathsep):
+        folder = folder.strip()
+        if folder and _within(here, os.path.realpath(os.path.expanduser(folder))):
+            return DOTFILES_ICON
+    return AGENT_ICON
 
 
 def _run(argv):

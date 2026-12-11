@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A Claude Code session's tmux window named after what the session is about (`lib/tab.py`).
 
-    start         the SessionStart hook: the window gets the robot and the session's name
+    start         the SessionStart hook: the window gets the session's icon (the robot, or
+                  `tab.session_icon` for its folder) and the session's name
                   (`--name`), else its repository's, where nobody else named the window
     title <text>  the status line, once the session's title changed (generated, or
                   `/rename`): the window gets its short form, at once where it fits or
@@ -103,10 +104,12 @@ def main(argv, env=None, stdin=None, detach=False):
         # over only when it differs from the one it noted for this session and pane, and the
         # window got back its old name when the session last quit.
         tab.forget_seen(data.get("session_id"), pane)
-        tab.show(pane, tab.AGENT_ICON, data.get("session_title") or repo_name(data.get("cwd")))
+        tab.show(pane, tab.session_icon(data.get("cwd"), env),
+                 data.get("session_title") or repo_name(data.get("cwd")))
     elif cmd == "title" and len(argv) > 1:
         tab.prune_seen()
-        tab.show(pane, tab.AGENT_ICON, argv[1])
+        # The status line runs where the session does, and starts this there.
+        tab.show(pane, tab.session_icon(env.get("CLAUDE_PROJECT_DIR") or os.getcwd(), env), argv[1])
     elif cmd == "end":
         # A /clear ends one session and starts the next in the same process: nothing to undo.
         if data.get("reason") == "clear":
