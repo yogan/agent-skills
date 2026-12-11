@@ -4254,6 +4254,33 @@ class TestExplainerAssessment(unittest.TestCase):
 
 
 
+class TestTabFromTheFirstCall(Throwaway, unittest.TestCase):
+    """The session's tab says it reviews the MR from `worktree`, the review's first call
+    with the MR's number, not only from `present`, after the agent's own review."""
+
+    def setUp(self):
+        self.orig_root = F.STATE_ROOT
+        F.STATE_ROOT = self._throwaway_dir()
+        self.addCleanup(setattr, F, "STATE_ROOT", self.orig_root)
+
+    def worktree(self):
+        with patch.object(F, "context", return_value={"slug": "acme-repo"}), \
+                patch.object(F.tab, "take_mr") as took, \
+                patch.object(sys, "argv", ["findings.py", "worktree", "--iid", "7"]), \
+                redirect_stdout(io.StringIO()):
+            F.main()
+        return took
+
+    def test_a_fresh_review_shows_the_review_icon_with_the_mrs_number(self):
+        self.worktree().assert_called_once_with(F.tab.REVIEW_ICON, 7, None)
+        self.assertEqual(os.listdir(F.STATE_ROOT), [], "asking left a folder behind")
+
+    def test_a_kept_review_shows_its_title(self):
+        F.save(F.state_file(F.STATE_ROOT, "acme-repo", 7, "findings.json"),
+               new_state(slug="acme-repo", title="Lock the mail address"))
+        self.worktree().assert_called_once_with(F.tab.REVIEW_ICON, 7, "Lock the mail address")
+
+
 class TestExplainerOffer(Throwaway, unittest.TestCase):
     """Nothing asks about an explainer at the start: the own-review card, where the user
     stops anyway, offers one, with the agent's hint where it left one. Without the mod the

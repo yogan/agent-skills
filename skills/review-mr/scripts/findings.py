@@ -4979,6 +4979,11 @@ def shared_with(state, t, f):
 # quietly show an explainer for code that has since been pushed over. That check is the
 # reason this is a recorded path and not just a naming convention on disk.
 
+def kept_title(slug, iid):
+    """The MR's title from the review kept for it, or None: read only, no folder made."""
+    return (load(state_file(STATE_ROOT, slug, iid, "findings.json", make=False)) or {}).get("title")
+
+
 def prepared_path(slug, iid, what, make=True):
     return state_file(STATE_ROOT, slug, iid, f"{what}.json", make)
 
@@ -5745,6 +5750,10 @@ def main():
         if args.set_path:
             set_worktree(ctx["slug"], args.iid, args.set_path)
         print(get_worktree(ctx["slug"], args.iid) or "")
+        # The tab says it reviews this MR from the review's first call on, not only once the
+        # agent's own review is through (`present`): its title where a review of it is kept,
+        # else the MR's number until `present` has the title.
+        tab.take_mr(tab.REVIEW_ICON, args.iid, kept_title(ctx["slug"], args.iid))
         return
 
     # prune is repo-level (sweeps every MR's worktree for this repo, no single
