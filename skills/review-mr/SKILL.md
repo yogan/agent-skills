@@ -1,7 +1,7 @@
 ---
 name: review-mr
 description: >-
-  Review someone ELSE's GitLab MR end to end — optionally generate an explainer first (explain-branch), seed findings with review-branch, curate them with you one topic at a time, and draft concise review comments you post yourself. Then run a persistent re-review loop: on each check it reconciles the live threads (author replies, resolutions) and branch pushes, flags what the author addressed, and gates every close behind YOUR ack. Never posts or resolves on its own: you post, in the UI or with the Post button where the review-ui mod is loaded, for full tone control. This is for reviewing another person's MR, NOT reworking your own (use rework-mr for that) and NOT a local-only critique (use review-branch for that). Use when the user says "review MR !123", "review !123", "review this MR", or invokes /review-mr.
+  Review someone ELSE's GitLab MR end to end — seed findings with review-branch, curate them with you one topic at a time, and draft concise review comments you post yourself, with an explainer (explain-branch) offered during your own review. Then run a persistent re-review loop: on each check it reconciles the live threads (author replies, resolutions) and branch pushes, flags what the author addressed, and gates every close behind YOUR ack. Never posts or resolves on its own: you post, in the UI or with the Post button where the review-ui mod is loaded, for full tone control. This is for reviewing another person's MR, NOT reworking your own (use rework-mr for that) and NOT a local-only critique (use review-branch for that). Use when the user says "review MR !123", "review !123", "review this MR", or invokes /review-mr.
 ---
 
 # Review MR
@@ -29,7 +29,7 @@ expected opener; it is what the rules below mean by a pasted table. Output witho
 is pasted as below.
 
 **Buttons answer your question.** Where cards are drawn, the newest card carries the buttons
-of the current step (Skip explainer, Generate explainer; Comment, Drop; Post, Copy; Accept +
+of the current step (My review is done, Generate explainer; Comment, Drop; Post, Copy; Accept +
 resolve, Later). A press reaches you as a `[review-ui] The user pressed a button: …` note:
 that is their decision, made. Carry on from it. **Never mention the buttons**: not that there
 are any, not what they are called, not what one does, not where they sit ("pick Skip or
@@ -185,7 +185,7 @@ value with no local source of truth, and `git branch --show-current` in a detach
 answers with the *last* MR's branch — which is a wrong answer that looks like a right one.
 
 Fresh vs resume: a review is resumed once its first pass got as far as importing the
-findings. A state file alone does not say so (the explainer's choice and the baseline are
+findings. A state file alone does not say so (the baseline and an explainer hint are
 written before them, and a first pass can stop there):
 
 ```bash
@@ -206,55 +206,63 @@ annotate afterwards):
 python3 $SD/findings.py resume --iid <n>
 ```
 
-**Explainer (the user's choice, asked first).** **Ask for a prepared one before anything
-else** — it costs minutes to build and stays the same document until somebody pushes:
+**Explainer: never asked at the start.** It is offered on the user's own-review card, where
+they stop anyway; a question up front was answered "skip" nearly every time. **Look for a
+prepared one first** — it costs minutes to build and stays the same document until somebody
+pushes:
 
 ```bash
 python3 $SD/findings.py explainer --iid <n>    # a path, or nothing
 ```
 
-If that printed a path, **spawn nothing** — the explainer already exists for this exact tip,
-and `present`/`resume` put its clickable `file://` link at the top of the opener for you, so
-there is nothing extra to paste or to mention. If it printed nothing, there is none (a record
-that has stopped applying says why on stderr).
+A path means it exists for this exact tip: `present`/`resume` put its clickable `file://`
+link at the top of the opener for you, so there is nothing to paste or mention. Nothing
+means there is none (a record that has stopped applying says why on stderr).
 
-If the user said in the invocation (or since) that they want one, generate it; if they said
-"no explain(er)", skip it. Otherwise **assess, recommend, and let them decide**:
+**Generate one** only where the user asks: in the invocation ("explain", "with explainer"),
+in words later, or with the card's Generate explainer press, whose prompt says the same.
+Record the ask, so the card says it is being written instead of offering it, then launch
+`explain-branch` as a **background subagent** pointed at the checked-out worktree, with the
+target `base:<sha>`, where `<sha>` is what `python3 $SD/findings.py base --iid <n>` prints:
+GitLab's own base of the MR, as review-branch gets it. Its default guess, the branch point
+from `origin/main`, is wrong for an MR into another branch, and `mr:<n>` fetches. It only
+*reads* git (no checkout/fetch — that already happened), so it cannot race review-branch.
+Move on immediately: at the start, to the seed; from the card, show the card again
+(`present`) and end your turn on it.
 
 ```bash
-python3 $SD/findings.py explainer --iid <n> --assess    # files, lines outside tests, and the share that only moved where it is 20% or more
-python3 $SD/findings.py explainer --iid <n> --recommend skip|generate --why '<one English sentence: what the change is>'
+python3 $SD/findings.py explainer --iid <n> --choose generate   # the user asked; `--choose skip` if it fails after all
 ```
 
-Read the diff's shape before you recommend (`git diff --stat`, the commit messages, a look at
-the largest files). **Lean hard toward `skip`.** An explainer earns its minutes only where a
-reader has to build a mental model the code does not hand them: a new subsystem or data flow,
-a state machine or protocol, a non-obvious algorithm, an architecture change across modules.
-Size alone is never the reason: a refactor that moves code (a high share that only moved), a
-rename, a mechanical change, a dependency bump, tests or config, and a small feature in one
-place are all `skip`, however many lines they touch.
+The user's ask **is** their request for this subagent — a general "don't spawn agents unless
+asked" rule does not suppress it. If a harness rule genuinely blocks the spawn, say so in
+one line and record `--choose skip`.
 
-`--recommend` prints the question as a card. **End your turn on it**, with no text of your
-own: where the mod draws, the user answers on the card, and their answer reaches you as a
-prompt to carry on from; without the mod, ask them in one line and wait. **An answer the user
-types instead is recorded before you go on**, as the card's press would:
-`python3 $SD/findings.py explainer --iid <n> --choose skip|generate`. On "generate", launch `explain-branch` as a **background subagent** pointed at the
-checked-out worktree, with the target `base:<sha>`, where `<sha>` is what
-`python3 $SD/findings.py base --iid <n>` prints: GitLab's own base of the MR, as review-branch gets
-it. Its default guess, the branch point from `origin/main`, is wrong for an MR into another
-branch, and `mr:<n>` fetches. Move on immediately (it opens the HTML when ready). It must only
-*read* git (no checkout/fetch — that already happened) so it can't race review-branch.
-
-The user's "generate" **is** their request for this subagent — a general "don't spawn
-agents unless asked" rule does not suppress it. If a harness rule genuinely blocks the spawn,
-say so in the opener rather than skipping silently.
-
-**When the subagent comes back, record what it wrote** — that is what makes the next session on
-this MR free instead of another few minutes:
+**When the subagent comes back, record what it wrote, then run `present`**: it shows the
+link, and opens the explainer once while the user's own review is open. The record is also
+what makes the next session on this MR free instead of another few minutes:
 
 ```bash
 python3 $SD/findings.py explainer --iid <n> --set "$FILE_PATH"
+python3 $SD/findings.py present --iid <n>
 ```
+
+**Hint, after seeding** (you have read the diff by then): where an explainer is clearly
+worth it, leave one English sentence on why, which the own-review card shows beside its
+offer (without the mod, the opener's line). It prints no card and asks nothing; no hint is
+the answer "skip". `--assess` measures the change for your judgement:
+
+```bash
+python3 $SD/findings.py explainer --iid <n> --assess    # files, lines outside tests, and the share that only moved where it is 20% or more
+python3 $SD/findings.py explainer --iid <n> --hint '<one English sentence: what a reader has to build a model of>'
+```
+
+**Lean hard toward no hint.** An explainer earns its minutes only where a reader has to build
+a mental model the code does not hand them: a new subsystem or data flow, a state machine or
+protocol, a non-obvious algorithm, an architecture change across modules. Size alone is never
+the reason: a refactor that moves code (a high share that only moved), a rename, a mechanical
+change, a dependency bump, tests or config, and a small feature in one place get none,
+however many lines they touch.
 
 **Seed the findings.** **Ask for a prepared seed first**, for the same reason as the explainer —
 a review-branch run costs a minute or more, and a seed recorded against this tip is the answer
@@ -324,14 +332,16 @@ call. A bare `cd <wt>` from an earlier command does **not** persist (each shell 
 cwd to the repo root, usually *your own* branch), so without `--iid` these silently resolve to
 the wrong MR and land findings in the wrong state file.
 
-`present` = the overview table + the current topic (below). Then enter Phase 1.
+Between the import and `present`, leave the explainer hint where one is due (*Explainer*,
+above). `present` = the overview table + the current topic (below). Then enter Phase 1.
 
 ## The user's own review comes first (where cards are drawn)
 
 On a fresh review where the review-ui mod draws, `present` says **Agent review done** and
 shows no topic: the user reviews the MR in GitLab on their own first, so your topics do not
-steer them, and no topic is current until they are done. The card says so and carries the
-explainer link: end the turn on it, with no text of your own. Their press saying they are
+steer them, and no topic is current until they are done. The card says so, and carries the
+explainer: its link where one exists, that one is being written, or the offer to generate
+one. End the turn on it, with no text of your own. Their press saying they are
 done opens the topics by itself where they posted no comments of their own.
 
 **Until they are done, nothing of your findings reaches the chat**: not what one says, not

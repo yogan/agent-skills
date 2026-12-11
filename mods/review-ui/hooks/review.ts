@@ -72,8 +72,8 @@ export type Press =
   | { kind: 'own-done' }
   | { kind: 'no-follow-up' }
   | { kind: 'settle'; thread: string; how: 'merge' | 'separate' | 'link'; into: string }
-  // Whether to generate an explainer for the MR, answering the agent's recommendation.
-  | { kind: 'explainer'; how: 'skip' | 'generate' }
+  // review-mr: generate an explainer of the MR, asked for on the person's own-review card.
+  | { kind: 'explainer' }
   // The end of the MR, from the Done box: rework-mr merges (or sets auto-merge while the
   // pipeline runs) and cleans up locally once merged; review-mr approves.
   | { kind: 'merge-mr' }
@@ -272,7 +272,6 @@ const ICON: Record<string, string> = {
   'sync': '\u{F04E6}', // md-sync
   'Legend': '\u{F064E}', // md-information_variant
   'Show sidebar': '\u{F06FE}', // md-page_layout_sidebar_right
-  'Skip explainer': '\u{F04AD}', // md-skip_next
   'My review is done': '\u{F0BE2}', // md-account_check_outline
   'Merge': '\u{F062D}', // md-source_merge
   'Set to auto-merge': '\u{F051F}', // md-timer_sand, the auto-merge mark's
@@ -383,18 +382,14 @@ export const notesWhere = (review: ReviewState, tid: string, n: number): NotesWh
 // The step's own buttons; null where the step is not a topic's (the person's own review, a
 // comment of theirs to match), which are not put off.
 const stepButtons = (review: ReviewState | null): BandButton[] | null => {
-  // The first question of a fresh review: an explainer, or not. The agent's answer first.
-  if (review?.explainer) {
-    const skip: BandButton = { key: 'explainer-skip', label: 'Skip explainer', press: { kind: 'explainer', how: 'skip' } }
-    const make: BandButton = { key: 'explainer-generate', label: 'Generate explainer', press: { kind: 'explainer', how: 'generate' } }
-    const [first, second] = review.explainer.recommend === 'generate' ? [make, skip] : [skip, make]
-    return [{ ...first, isPrimary: true }, second]
-  }
   if (review?.own_review === 'pending') {
     return [
       // One way on: with no comments of the person's own to match, the press opens the
       // topics itself; with some, the agent matches them (register.tsx's `own-done`).
       { key: 'own-done', label: 'My review is done', press: { kind: 'own-done' }, isPrimary: true },
+      // The explainer is offered here, where the person stops anyway, while there is none
+      // for the tip and none is being written: it is written while their review goes on.
+      ...(review.explainer_offer ? [{ key: 'explainer', label: 'Generate explainer', press: { kind: 'explainer' } } as BandButton] : []),
     ]
   }
   // A comment of the person's own to match is a step of the round of its own, between two
@@ -576,6 +571,11 @@ export const peerAnalysePrompt = (t: string, whose = "another reviewer's thread"
 
 // After the person merged their own comment into a topic: what the agent's own analysis adds
 // to it (a better fix, a proven alternative) needs the model to say.
+// The person asked for an explainer on their own-review card: the agent writes it in the
+// background while their review stays open, and shows that card again meanwhile. The whole
+// contract, from SKILL.md's explainer section, since a running session may hold an older one.
+export const explainerPrompt = (iid: number): string => `Generate the explainer for !${iid} in the background, while my own review stays open: launch the explain-branch skill as a background subagent on the review worktree, with the target \`base:<sha>\`, \`<sha>\` being what \`findings.py base --iid ${iid}\` prints; it only reads git (no checkout, no fetch). Then show my own-review card again (\`present --iid ${iid}\`) and end your turn on it. When the subagent returns, record its file (\`explainer --iid ${iid} --set <path>\`) and run \`present --iid ${iid}\` again, which shows its link.`
+
 export const ownMergedPrompt = (into: string): string => `I merged my comment into ${into}. What does your own analysis add to it? ${kindCheck(into)}`
 
 // After the person merged another reviewer's thread into one of their topics: what it adds
@@ -888,7 +888,7 @@ export const argsFor = (press: Press, topic: string, card: ReviewCard | null): s
     case 'merge':
       return ['merge', press.into, topic]
     case 'explainer':
-      return ['explainer', '--choose', press.how]
+      return ['explainer', '--choose', 'generate']
     case 'merge-mr':
       return ['merge-mr']
     case 'cleanup':
@@ -1003,7 +1003,7 @@ export const didText = (press: Press, topic: string, into?: string): string => {
   if (press.kind === 'peer-next') return `${topic}: ${press.ack ? 'marked it read' : 'saw it'}; it is its reviewer's to settle${press.to ? `; on to ${press.to}, the next of the other reviewers' threads` : ''}`
   if (press.kind === 'open-round') return `${topic}: left it as it is, and opened the next round`
   if (press.kind === 'own-done') return 'their own review is done; the topics start'
-  if (press.kind === 'explainer') return press.how === 'skip' ? 'skipped the explainer' : 'chose to generate an explainer'
+  if (press.kind === 'explainer') return 'asked for an explainer, written while their own review goes on'
   if (press.kind === 'no-follow-up') return `${topic}: nothing to add to their comment`
   if (press.kind === 'settle') {
     return press.how === 'merge'

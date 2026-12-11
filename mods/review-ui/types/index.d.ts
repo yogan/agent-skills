@@ -154,8 +154,9 @@ export type ReviewState = {
   // (between rounds, the next round's).
   author?: string | null
   round?: string[]
-  // review-mr: the agent's recommendation on generating an explainer, until the person answers.
-  explainer?: { recommend: 'skip' | 'generate'; why: string } | null
+  // review-mr: whether the person's own-review card offers to generate an explainer (none is
+  // recorded for the tip, and none is being written).
+  explainer_offer?: boolean
   iid: number
   title: string | null
   url?: string | null       // the MR on GitLab
@@ -237,7 +238,7 @@ export type ReviewCard = { topic: string; draft: string | null }
 
 // The newest card in the chat, which carries the current step's buttons while it is that
 // step's: its row (a tool call's id, or a placed row's) and the topic it shows, null for one
-// that shows none (the opener, a comment's match, the explainer question).
+// that shows none (the opener, a comment's match).
 // `face`: what the topic's card said when this one was drawn (the scripts' `card_face`).
 // `own`: review-mr, the person's own comment the card is about, while their review is open.
 export type ReviewHost = { id: string; topic: string | null; step?: string | null; face?: string | null; own?: string | null }

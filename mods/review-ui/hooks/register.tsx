@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { ReviewCard, ReviewHost, ReviewOutcome, ReviewJudging, ReviewNote, ReviewNotice, ReviewPlaced, ReviewSession, ReviewState } from '../types'
 import {
-  argsFor, boxLookOf, buttonsFor, notesOn, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, whoseThread, untilOf, waitingLine, waitingOf,
+  argsFor, boxLookOf, buttonsFor, notesOn, HUNK_IDLE_EVERY, HUNK_IDLE_MS, HUNK_PROBE_MS, checkPrompt, judgingOf, endOf, hasNext, iconOf, isHeldTopic, isMergeWatched, outcomeOf, earlyPrompt, proposePrompt, replyPrompt, clockOf, currentTopic, didText, inboxOf, openerOf, sentenceOf, noteForModel, ownCardButtons, explainerPrompt, ownMergedPrompt, ownWay, peerMergedPrompt, stepOf, whoseThread, untilOf, waitingLine, waitingOf,
   type BandButton, type InboxLine,
 } from './review.ts'
 import {
@@ -2084,15 +2084,16 @@ const cardButtons = async ($: EngineInterface, e: Parameters<EngineInterface['ui
   if (!s || !r) return null
   const ctl = await stepControls($, s, r, await read($, working))
   const { press } = ctl
-  // While the person's own review is open, a card hosts buttons only as the open comment's:
-  // its own (`ownCardButtons`). My review is done is the band's alone, so no card takes it
-  // away, whatever comes up in the chat meanwhile. While its comments are matched, the open
-  // comment's card carries what answers its match, if one waits, and the way to the others.
-  // Nothing while a press or the model works.
+  // While the person's own review is open, the own-review card (Agent review done) carries
+  // the step's buttons while it is the newest card, and an open comment's card its own
+  // (`ownCardButtons`), My review is done then staying in the band (`stepControls` says
+  // which). While its comments are matched, the open comment's card carries what answers
+  // its match, if one waits, and the way to the others. Nothing while a press or the model
+  // works.
   const isPending = r.own_review === 'pending'
   const ownOpen = phaseOf(r) === 'own' ? currentOwn(r, await read($, ownPick)) : undefined
   const isOwnCard = !!ownOpen && host.own === ownOpen.id
-  if (isPending && !isOwnCard) return null
+  if (isPending && !isOwnCard && !ctl.isHosted) return null
   const all = !isOwnCard ? ctl.buttons
     : !ctl.isIdle ? []
       : isPending ? ownCardButtons(r, ownOpen) : [...ctl.buttons, ...ownWay(r)]
@@ -2466,7 +2467,7 @@ const drawView = async ($: EngineInterface, e: Parameters<EngineInterface['ui'][
 
 // The current step's buttons and what a press on one does, for the band and for the card
 // that hosts them (`hostOf`): one set of buttons, wherever it is drawn.
-const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState, isWorking: boolean) => {
+const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState, isWorking: boolean, surface?: string) => {
   const own = currentOwn(r, await read($, ownPick))
   const topic = currentTopic(r)
   const doing = await read($, busy)
@@ -2681,11 +2682,9 @@ const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState
           await pickOwn($, s, (left[0] as { thread: string }).thread, true)
         }
         if (ok && b.press.kind === 'explainer') {
-          // The review waits on this answer: the agent goes on from it, with the
-          // explainer spawned in the background where the person chose one.
-          await $.prompt.submit({ text: b.press.how === 'generate'
-            ? 'Generate the explainer for this MR in the background, then carry on with the review.'
-            : 'Skip the explainer for this MR and carry on with the review.' })
+          // Only the agent can spawn the explainer. The prompt carries the whole contract,
+          // as a running session may hold a SKILL.md from before this press existed.
+          await $.prompt.submit({ text: explainerPrompt(r.iid) })
         }
         if (ok && b.press.kind === 'settle' && b.press.how === 'merge') {
           await $.prompt.submit({ text: ownMergedPrompt(b.press.into) })
@@ -2721,7 +2720,15 @@ const stepControls = async ($: EngineInterface, s: ReviewSession, r: ReviewState
   // A card about another of the person's comments never hosts this one's buttons: pressed
   // there, they would settle the comment the card does not show.
   const isOtherOwn = phaseOf(r) === 'own' && !!host?.own && host.own !== own?.id
-  const isHosted = isOwnCard
+  // The own-review card hosts its step's buttons too, but only while it is on screen: unlike
+  // a topic's card, no Bring back leads to it, so scrolled away it hands them to the band.
+  // The band asks with its `surface`; the card itself does not, and draws them whenever it is
+  // the host, as one off screen shows nothing anyway. A surface that has not said where the
+  // card is counts as showing it, as the card then draws them: one place has them, never
+  // two and never none (`noteOnScreen` draws the band again once the card leaves the screen).
+  const isOpenerHost = r.own_review === 'pending' && !!host && !host.own && host.topic === null
+    && (surface === undefined || cardsOnScreen.get(`${await $.session.id()}:${surface}`)?.get(host.id) !== false)
+  const isHosted = isOwnCard || isOpenerHost
     || (!isSettledPick && !isOtherOwn && r.own_review !== 'pending' && !!host && host.topic === (r.current ?? null))
   return { buttons, offered, press, isHosted, host, isIdle }
 }
@@ -4340,7 +4347,7 @@ export const register: Register = on => {
     const doing = await read($, busy)
 
 
-    const { buttons, press, isHosted } = await stepControls($, s, r, e.props.isWorking)
+    const { buttons, press, isHosted } = await stepControls($, s, r, e.props.isWorking, e.surface)
     // Between rounds the sidebar's inbox says what arrived and what waits. With the sidebar
     // open the band has nothing to add, short of a failure; closed, one line says it, and the
     // way to see more.

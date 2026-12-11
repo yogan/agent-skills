@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { ReviewState } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import { inboxMark } from '../hooks/panel.ts'
-import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, proposePrompt, sentenceOf, untilOf, waitingOf } from '../hooks/review.ts'
+import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, explainerPrompt, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, proposePrompt, sentenceOf, untilOf, waitingOf } from '../hooks/review.ts'
 import { BAR_LOWER, BAR_UPPER, barPaint, type BarLook, type BarSpec } from '../hooks/sidebar.ts'
 
 // The test runtime's timer, which the engine's types leave out (a mod has no timers of its own).
@@ -218,11 +218,11 @@ const page = async (ui: Scrolls, tag: string, dir: 'up' | 'down') => {
 }
 
 test("the band's buttons are chips with no hotkey, Show sidebar too, with its icon", async ($, on) => {
-  const w = world(on, [stateOf(null, [], { explainer: { recommend: 'skip', why: 'A refactor.' } })])
+  const w = world(on, [stateOf(null, [], { own_review: 'pending', own_threads: [], explainer_offer: true })])
   await openReview($, w, view('t1'))
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   const all = await band.findAll({ type: 'Button' })
-  expect(all.map(b => b.props.label)).toEqual(['Skip explainer', 'Generate explainer', 'Show sidebar'])
+  expect(all.map(b => b.props.label)).toEqual(['My review is done', 'Generate explainer', 'Show sidebar'])
   // A hotkey is drawn inside the chip, between its cap and its fill.
   expect(all.every(b => b.props.hotkey === undefined && b.props.action === undefined)).toBe(true)
   expect(JSON.stringify(await band.findAll({ type: 'Text' }))).toContain('\u{F06FE} Show sidebar')
@@ -555,24 +555,25 @@ test('a button that needs thought hands the model a turn', async ($, on) => {
   expect(w.prompts).toEqual(['Draft the comment for t1, written in en.'])
 })
 
-test("whether to generate an explainer is the person's press, the agent's recommendation first", async ($, on) => {
-  const ask = (recommend: 'skip' | 'generate') => stateOf(null, [], { explainer: { recommend, why: 'A refactor.' } })
-  const w = world(on, [ask('skip')])
+test('your own review offers an explainer beside its way on; the press has the agent write it while you review', async ($, on) => {
+  const pending = (offer: boolean) => stateOf(null, [topic('t1', 'draft')], { own_review: 'pending', own_threads: [], explainer_offer: offer })
+  const w = world(on, [pending(true), pending(false)])
   await openReview($, w, view('t1'))
   const ui = await mountStep($, 'terminal')
-  expect(await labels(ui)).toEqual(['Skip explainer', 'Generate explainer', 'Show sidebar'])
-  await ui.press({ key: 'explainer-skip' })
+  // Your review is the way on, the explainer an extra beside it.
+  expect(await labels(ui)).toEqual(['My review is done', 'Generate explainer', 'Show sidebar'])
+  await ui.press({ key: 'explainer' })
+  expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('explainer --choose generate --iid 42')
+  expect(w.prompts).toEqual([explainerPrompt(42)])
+  expect(w.prompts[0]).toContain('base:<sha>')
+  // Being written: the offer is gone, and your review goes on.
+  expect(await labels(ui)).toEqual(['My review is done', 'Show sidebar'])
   await ui.unmount()
-  expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('explainer --choose skip --iid 42')
-  expect(w.prompts).toEqual(['Skip the explainer for this MR and carry on with the review.'])
 })
 
-test('a recommended explainer comes first', async ($, on) => {
-  const w = world(on, [stateOf(null, [], { explainer: { recommend: 'generate', why: 'A new sync engine.' } })])
-  await openReview($, w, view('t1'))
-  const ui = await mountStep($, 'terminal')
-  expect((await labels(ui)).slice(0, 2)).toEqual(['Generate explainer', 'Skip explainer'])
-  await ui.unmount()
+test('no explainer is offered once your own review is done', () => {
+  const done = JSON.parse(stateOf('t1', [topic('t1', 'draft')], { own_review: 'done', explainer_offer: true })) as ReviewState
+  expect(buttonsFor(done).map(b => b.label)).not.toContain('Generate explainer')
 })
 
 test('the model cannot post', async ($, on) => {
@@ -922,6 +923,46 @@ const ownView = (id: string) => {
   return `${head}\n\n> my comment ${id}\n\n<!-- paste-gate:critical\n`
     + JSON.stringify({ first: head, critical: [], focus: null, review: REVIEW, own: id }) + '\n-->'
 }
+
+// The own-review card as `present` prints it while your own review is open: about no topic.
+const OPENER_HEAD = "**Agent review done.** This is a good time for your own review in GitLab; the agent's topics wait until you say you are done."
+const opener = OPENER_HEAD + '\n\n<!-- paste-gate:critical\n'
+  + JSON.stringify({ first: OPENER_HEAD, critical: [], topic: null, focus: null, review: REVIEW }) + '\n-->'
+const ON = { first: 0, last: 2, of: 3 }
+
+test('the own-review card carries My review is done and Generate explainer while it is on screen; the band then has neither', async ($, on) => {
+  const w = world(on, [stateOf(null, [topic('t1', 'draft')], { own_review: 'pending', own_threads: OWN, explainer_offer: true })])
+  await openReview($, w, opener)
+  const card = await $.ui.mount(cardSeen('tu-open', opener, ON))
+  expect(await labels(card)).toEqual(['My review is done', 'Generate explainer'])
+  await card.unmount()
+  expect(await bandLabels($)).toEqual(['Show sidebar'])
+})
+
+test('scrolled away, the own-review card hands its buttons to the band, and takes them back on screen', async ($, on) => {
+  const w = world(on, [stateOf(null, [topic('t1', 'draft')], { own_review: 'pending', own_threads: OWN, explainer_offer: true })])
+  await openReview($, w, opener)
+  const off = await $.ui.mount(cardSeen('tu-open', opener, null))
+  await off.unmount()
+  expect(await bandLabels($)).toEqual(['My review is done', 'Generate explainer', 'Show sidebar'])
+  const back = await $.ui.mount(cardSeen('tu-open', opener, ON))
+  expect(await labels(back)).toEqual(['My review is done', 'Generate explainer'])
+  await back.unmount()
+  expect(await bandLabels($)).toEqual(['Show sidebar'])
+})
+
+test('a card after the own-review card leaves My review is done in the band, and none on the older card', async ($, on) => {
+  const pending = stateOf(null, [topic('t1', 'draft')], { own_review: 'pending', own_threads: OWN })
+  const w = world(on, [pending], { own: { stdout: ownView('d1') } })
+  await openReview($, w, opener)
+  const pane = await $.ui.mount({ ...PANEL, surface: 'terminal' })
+  await pane.press({ key: 'own-d1' })
+  await pane.unmount()
+  const older = await $.ui.mount(cardSeen('tu-open', opener, ON))
+  expect(await labels(older)).toEqual([])
+  await older.unmount()
+  expect(await bandLabels($)).toEqual(['My review is done', 'Show sidebar'])
+})
 
 test("before the topics: opening one of your comments brings up its card, Analyse and the way to the others on it, My review is done in the band", async ($, on) => {
   const pending = stateOf(null, [topic('t1', 'draft')], { own_review: 'pending', own_threads: OWN })
@@ -5174,7 +5215,7 @@ test('every step button has its icon, one per action in both skills', () => {
     '“Fixed” + resolve', 'Check my post', 'Check again', 'Keep as posted', 'Review in hunk',
     'Redo…', 'Run the checks', 'Fix the checks', 'Push', 'Push and resolve', 'Drop', 'Summarize', 'Merge into t3',
     'Keep separate', 'Link as t3\'s comment', 'Judge', 'Ack', 'Accept', 'Accept + resolve', 'Resolve',
-    'Not enough…', 'Wait for author', 'Nothing to add', 'Seen', 'Generate explainer', 'Skip explainer',
+    'Not enough…', 'Wait for author', 'Nothing to add', 'Seen', 'Generate explainer',
     'My review is done', 'Next', 'Close', 'Analyse', 'Apply edit', 'Approve MR']
   expect(labels.filter(l => !iconOf(l))).toEqual([])
   // The same action, the same icon.

@@ -1848,7 +1848,7 @@ class TestReviewBegun(unittest.TestCase):
 
     def test_a_first_pass_stopped_before_its_findings_starts_over(self):
         state = new_state()
-        state["explainer_choice"] = {"recommend": "skip", "why": "x", "chosen": "generate"}
+        state["explainer_hint"] = "A new sync protocol."
         state["last_reviewed_head"] = "abc"           # written before the findings
         self.assertFalse(F.review_begun(state))
         self.assertFalse(F.review_begun(None))
@@ -1921,23 +1921,6 @@ class TestReviewBegun(unittest.TestCase):
         self.assertNotIn("src/pay.py:3 ", said)
         self.assertIn("as `grep -n`", said)
         self.assertIn("nothing was imported", said)
-
-    def test_importing_closes_an_explainer_question_answered_in_words(self):
-        """Typed, not pressed, the answer was never recorded, and the question's buttons
-        stayed on every card after it: the review moving on closes it."""
-        state = new_state()
-        state["explainer_choice"] = {"recommend": "skip", "why": "x", "chosen": None}
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-            f.write("[]")
-        self.addCleanup(os.remove, f.name)
-        with patch.object(F, "resolve_state", return_value=({"slug": "x"}, 1, "/s", state)), \
-                patch.object(F, "save"), patch.object(F, "wrong_checkout_warning", return_value=None), \
-                patch.object(F, "current_user", return_value="ana"), \
-                patch.object(sys, "argv", ["findings.py", "import", f.name, "--iid", "1"]), \
-                redirect_stdout(io.StringIO()):
-            F.main()
-        self.assertIsNotNone(state["explainer_choice"]["chosen"])
-        self.assertIsNone(F.state_json(state)["explainer"])     # no question left to ask
 
     def test_topics_threads_or_an_own_review_from_before_the_mark_count_too(self):
         state = new_state()
@@ -4269,18 +4252,109 @@ class TestExplainerAssessment(unittest.TestCase):
             a = F.assess_diff(d, "HEAD~1")
         self.assertEqual((a["added"], a["moved"]), (30, 0))
 
-    def test_the_choice_is_asked_until_answered(self):
-        state = new_state()
-        state["explainer_choice"] = {"recommend": "skip", "why": "A refactor that moves code.",
-                                     "stats": {"files": 3, "added": 10, "removed": 10, "moved": 18},
-                                     "chosen": None}
-        self.assertEqual(F.state_json(state)["explainer"],
-                         {"recommend": "skip", "why": "A refactor that moves code."})
-        card = F.render_explainer_choice(state)
-        self.assertIn("90% of those lines only moved", card)
-        self.assertIn("Skip it. A refactor that moves code.", card)
-        state["explainer_choice"]["chosen"] = "skip"
-        self.assertIsNone(F.state_json(state)["explainer"])
+
+
+class TestExplainerOffer(Throwaway, unittest.TestCase):
+    """Nothing asks about an explainer at the start: the own-review card, where the user
+    stops anyway, offers one, with the agent's hint where it left one. Without the mod the
+    opener says in one line that one can be asked for."""
+
+    HEAD = "abc123def456"
+
+    def setUp(self):
+        self.orig_root = F.STATE_ROOT
+        F.STATE_ROOT = self._throwaway_dir()
+        self.addCleanup(setattr, F, "STATE_ROOT", self.orig_root)
+        self.state = new_state(slug="acme-repo", last_reviewed_head=self.HEAD, own_review="pending")
+        F.add_topic(self.state, summary="Cache key ignores locale", file="a.ts", line=3)
+
+    def run_cmd(self, *argv):
+        real_save = F.save
+        # The review's own state stays in memory; the records beside it are written.
+        keep = lambda path, data: None if path == "/s" else real_save(path, data)  # noqa: E731
+        with patch.object(F, "resolve_state", return_value=({"slug": "acme-repo"}, 1, "/s", self.state)), \
+                patch.object(F, "save", side_effect=keep), patch.object(F, "current_user", return_value="ana"), \
+                patch.object(F, "mr_head", return_value=self.HEAD), \
+                patch.object(F, "sync"), patch.object(F, "fetch_threads"), \
+                patch.object(F.tab, "take_mr"), patch.object(F, "render_updates", return_value="no news"), \
+                patch.dict(os.environ, {"REVIEW_UI_NO_OPEN": "1"}), \
+                patch.object(sys, "argv", ["findings.py", *argv, "--iid", "1"]), \
+                redirect_stdout(io.StringIO()) as out:
+            F.main()
+        return out.getvalue()
+
+    def card(self):
+        with patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}):
+            return F.render_present(self.state), F.state_json(self.state)["explainer_offer"]
+
+    def test_the_own_review_card_offers_one_and_says_nothing_more_without_a_hint(self):
+        card, offer = self.card()
+        self.assertTrue(offer)
+        self.assertNotIn("Explainer", card)
+        self.assertNotIn("explainer", card)
+
+    def test_a_hint_is_one_line_on_the_card_and_prints_no_card_itself(self):
+        with patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}):
+            said = self.run_cmd("explainer", "--hint", "It adds a sync protocol between `cache` and `worker`.")
+        self.assertNotIn("Shown to the user as a card", said)
+        self.assertNotIn("paste-gate", said)
+        card, offer = self.card()
+        self.assertTrue(offer)
+        self.assertIn("📖 **Explainer suggested:** It adds a sync protocol between `cache` and `worker`.", card)
+        self.assertEqual(card.count("\n\n"), 1)               # the line under the card's text
+
+    def test_an_older_skill_s_recommendation_is_kept_as_a_hint_and_asks_nothing(self):
+        with patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}):
+            said = self.run_cmd("explainer", "--recommend", "skip", "--why", "A rename.")
+        self.assertNotIn("Shown to the user as a card", said)
+        self.assertNotIn("explainer_hint", self.state)
+        self.run_cmd("explainer", "--recommend", "generate", "--why", "A new protocol.")
+        self.assertEqual(self.state["explainer_hint"], "A new protocol.")
+
+    def test_while_one_is_written_the_card_says_so_and_offers_none(self):
+        self.state["explainer_hint"] = "A new protocol."
+        self.run_cmd("explainer", "--choose", "generate")
+        card, offer = self.card()
+        self.assertFalse(offer)
+        self.assertIn("_Writing the explainer; it opens when ready._", card)
+        self.assertNotIn("A new protocol", card)
+
+    def test_once_recorded_the_link_heads_the_card_and_nothing_is_offered(self):
+        self.run_cmd("explainer", "--choose", "generate")
+        path = os.path.join(self._throwaway_dir(), "explainer.html")
+        with open(path, "w") as f:
+            f.write("<h1>x</h1>")
+        self.run_cmd("explainer", "--set", path)
+        self.assertNotIn("explainer_writing", self.state)
+        card, offer = self.card()
+        self.assertFalse(offer)
+        self.assertNotIn("Writing", card)
+        with patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"}):
+            opener = self.run_cmd("present")
+        self.assertTrue(opener.startswith(f"📖 **Explainer:** [explainer.html {F.LINK_ICON}](file://{path})"))
+
+    def test_an_explainer_for_an_older_tip_is_none(self):
+        F.set_prepared("acme-repo", 1, "explainer", self._throwaway_dir(), "000000000000")
+        self.assertIsNone(F.explainer_status(self.state))
+
+    def test_no_offer_once_your_own_review_is_done(self):
+        self.state["own_review"] = "done"
+        self.assertFalse(self.card()[1])
+
+    def test_without_the_mod_the_opener_says_in_one_line_that_one_can_be_asked_for(self):
+        self.state.pop("own_review")
+        opener = self.run_cmd("present")
+        self.assertTrue(opener.startswith("📖 _An explainer of this change is yours on request._\n\n"))
+        self.state["explainer_hint"] = "A new protocol."
+        resumed = self.run_cmd("resume")
+        self.assertTrue(resumed.startswith(
+            "📖 **Explainer suggested:** A new protocol. Ask for one if you want it.\n\n"))
+
+    def test_an_old_state_with_the_start_of_review_question_still_reads(self):
+        self.state["explainer_choice"] = {"recommend": "skip", "why": "x", "chosen": None}
+        card, offer = self.card()
+        self.assertTrue(offer)
+        self.assertNotIn("explainer", F.state_json(self.state))
 
 
 

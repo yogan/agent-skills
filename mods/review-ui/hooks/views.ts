@@ -3,9 +3,8 @@
 // Pure, no `$`: the hooks module draws, this decides. Kept in step with the gate specs
 // (skills/*/scripts/paste-gates.json): a command listed there is a view here. Not the other
 // way round: the list also holds commands that print a view only where the mod draws one
-// and nothing to paste without it (a verdict, the explainer question, the own-review
-// matching, a posted comment that no longer holds, an answer to a diff note), which no gate
-// has. A diff note's view is one note card per thread (`noteCardsOf`).
+// and nothing to paste without it (a verdict, the own-review matching, a posted comment that
+// no longer holds, an answer to a diff note), which no gate has. A diff note's view is one note card per thread (`noteCardsOf`).
 
 // The subcommands that print a view, by script. `Q` is the quote a script's path may carry
 // (`python3 "$SD/threads.py" present` is as common as the bare form).
@@ -16,8 +15,6 @@ const VIEW_COMMANDS = [
   // A verdict the chat changed (Analyse more) shows the change alone; the background
   // agent's (`--unless-judged`) prints none.
   String.raw`findings\.py${Q}\s+verdict\b`,
-  // The question whether to generate an explainer, with the agent's recommendation.
-  String.raw`findings\.py${Q}\s+explainer\b[^\n]*--recommend`,
   String.raw`findings\.py${Q}\s+(?:proposal\b|own-review\s+(?:matched|done)\b)`,
   // One of the person's own comments while their review is open, and its analysis.
   String.raw`findings\.py${Q}\s+own(?:-analysis)?(?=\s|$)`,

@@ -86,6 +86,9 @@ each only on a person's press):
   explainer [--set PATH]  a prepared explainer for this MR: prints its path, or
                   nothing if none applies to the current tip (branch on it — the
                   clickable link goes at the top of `present`/`resume` by itself)
+  explainer --assess | --hint '…' | --choose generate|skip
+                  measure the change; leave a hint that one is worth it; record that
+                  the user asked for one (the own-review card offers it)
   seed [--set PATH]       a prepared review-branch seed for this MR: prints its path
                   (feed it to `import`), or nothing if none applies to the current tip
   prune [--iid N]  remove OTHER merged/closed MRs' worktrees for this repo
@@ -2161,7 +2164,7 @@ def review_begun(state):
     """Whether this MR's review got past its first pass: the agent's findings imported (an
     empty list too), or, from before that mark existed, topics, threads, or the user's own
     review begun. A state file alone says
-    nothing: the explainer's choice and the baseline are written before the findings, so a
+    nothing: the baseline and an explainer hint are written before the findings, so a
     first pass stopped there (a press taken back, the session quit) left a file holding no
     review, and a later run that took it for one resumed into nothing at all."""
     return bool(state and (state.get("imported") or state.get("topics") or state.get("threads")
@@ -3257,10 +3260,10 @@ def state_json(state):
             "merged": merge_left(state) if is_over(state) else None,
             "author": first_name(state.get("author")) or None,
             "people": people(state, first_name(state.get("author")) or None),
-            # An explainer recommendation the user has not answered yet: the band asks it.
-            "explainer": ({k: state["explainer_choice"][k] for k in ("recommend", "why")}
-                          if (state.get("explainer_choice") or {}).get("chosen") is None
-                          and state.get("explainer_choice") else None),
+            # Whether the own-review card offers to generate an explainer: none is recorded
+            # for the tip and none is being written.
+            "explainer_offer": (state.get("own_review") == "pending"
+                                and explainer_status(state) is None),
             "round": round_order(state) if ui.drawn() else [],
             "current": current_topic(state), "topics": topics,
             "own_review": state.get("own_review"), "proposals": proposals,
@@ -3416,9 +3419,12 @@ def render_present(state):
     tid = current_topic(state)
     if ui.drawn():
         if state.get("own_review") == "pending":
-            # Nothing about the topics yet: the user reviews on their own first.
-            return ("**Agent review done.** This is a good time for your own review in "
+            # Nothing about the topics yet: the user reviews on their own first. The
+            # explainer is offered here, on the card the user stops at anyway.
+            done = ("**Agent review done.** This is a good time for your own review in "
                     "GitLab; the agent's topics wait until you say you are done.")
+            ex = explainer_offer_line(state)
+            return f"{done}\n\n{ex}" if ex else done
         if own_review_open(state):
             return "_Matching your own comments to the topics._"
         # The mod's sidebar lists every topic, so the opener is the current one alone, and
@@ -5034,8 +5040,10 @@ def wrong_checkout_warning(slug, iid, topics):
 # An explainer costs minutes and is worth them only for a change a reader has to build a
 # mental model of. Size never decided that well: a refactor that moves code between files
 # is large and needs no explanation. So the agent assesses the change, from what it reads
-# and from `assess_diff`'s measure of how much of it is code that only moved, and
-# recommends; the user decides, with a press where the mod draws.
+# and from `assess_diff`'s measure of how much of it is code that only moved, and leaves a
+# one-sentence hint where one is clearly worth it. Nothing asks: a question at the start of
+# every review was answered "skip" nearly every time, so the offer waits on the card the
+# user already stops at, their own review's, where a press asks for one.
 
 # A test file by where it lives or how it is named: `tests/`, `a.test.ts`, `a_test.go`, and
 # the colocated `test_a.py`, `conftest.py` and `ATest.java` / `ATests.cs`.
@@ -5075,8 +5083,8 @@ def assess_diff(wt, base):
 
 
 # The share of an MR's changed lines (outside tests) that only moved, in percent, from which
-# the explainer card says it: below it, moving is incidental and says nothing about whether
-# the change is a refactor that needs no explaining.
+# `--assess` says it: below it, moving is incidental and says nothing about whether the
+# change is a refactor that needs no explaining.
 MOVED_WORTH_SAYING = 20
 
 
@@ -5087,16 +5095,45 @@ def assess_line(a):
     return f"{size}, {share}% of those lines only moved" if share >= MOVED_WORTH_SAYING else size
 
 
-def render_explainer_choice(state):
-    """The card that asks whether to generate an explainer: what the change is, measured,
-    and the agent's recommendation."""
-    c = state["explainer_choice"]
-    word = "Generate one" if c["recommend"] == "generate" else "Skip it"
-    out = [f"**Explainer for !{state.get('iid')}?**", ""]
-    if c.get("stats"):
-        out += [assess_line(c["stats"]) + ".", ""]
-    out.append(ui.recommendation_md(f"{word}. {c['why'].strip()}"))
-    return "\n".join(out)
+def explainer_status(state):
+    """Where the explainer for the tip under review stands: "ready" where one is recorded
+    for it, "writing" while one the user asked for is being made, else None. Read from disk
+    alone, with no round trip to GitLab: the state payload the mod reads on every refresh
+    asks it. The tip under review is the reviewed baseline, which is the tip the user is
+    reviewing for as long as their own review is open, the one time this matters."""
+    rec = load(prepared_path(state.get("slug") or "", state.get("iid"), "explainer", make=False))
+    if (rec and rec.get("path") and os.path.exists(rec["path"])
+            and (not rec.get("sha") or not state.get("last_reviewed_head")
+                 or rec["sha"] == state["last_reviewed_head"])):
+        return "ready"
+    return "writing" if state.get("explainer_writing") else None
+
+
+def explainer_offer_line(state):
+    """The one line the own-review card carries about an explainer, or None: that one is
+    being written, or the agent's hint where it left one. A card with neither says nothing,
+    its Generate explainer button being the offer."""
+    status = explainer_status(state)
+    if status == "writing":
+        return "_Writing the explainer; it opens when ready._"
+    if status is None and (state.get("explainer_hint") or "").strip():
+        return f"📖 **Explainer suggested:** {state['explainer_hint'].strip()}"
+    return None
+
+
+def explainer_ask_line(state):
+    """Without the mod, the opener's one line that an explainer can be asked for, the
+    agent's hint in it where it left one; None where one exists or is being written. There
+    is no card to press on, so the words are the offer."""
+    status = explainer_status(state)
+    if status == "writing":
+        return "📖 _Writing the explainer; its link follows when it is ready._"
+    if status:
+        return None
+    hint = (state.get("explainer_hint") or "").strip()
+    if hint:
+        return f"📖 **Explainer suggested:** {hint} Ask for one if you want it."
+    return "📖 _An explainer of this change is yours on request._"
 
 
 def explainer_path(ctx, iid):
@@ -5404,11 +5441,14 @@ def main():
         if name == "explainer":
             pp.add_argument("--assess", action="store_true",
                             help="measure the change: files, lines outside tests, share moved")
-            pp.add_argument("--recommend", choices=("skip", "generate"),
-                            help="store your recommendation, shown to the user to decide")
-            pp.add_argument("--why", help="with --recommend: one sentence on what the change is")
-            pp.add_argument("--choose", choices=("skip", "generate"),
-                            help="the user's answer to the recommendation")
+            pp.add_argument("--hint", help="one sentence on why an explainer is worth it here, "
+                            "shown beside the offer on the user's own-review card")
+            # An older SKILL.md's form of the hint, for a session that still has it loaded.
+            pp.add_argument("--recommend", choices=("skip", "generate"), help=argparse.SUPPRESS)
+            pp.add_argument("--why", help=argparse.SUPPRESS)
+            pp.add_argument("--choose", choices=("generate", "skip"),
+                            help="generate: the user asked for one, being written now; "
+                            "skip: none is being written after all")
 
     sub.add_parser("prune").add_argument(
         "--iid", type=int, help="this run's own MR — its worktree is never pruned")
@@ -5863,7 +5903,7 @@ def main():
         exp = explainer_path(ctx, iid)
         opened = (ui.drawn() and state.get("own_review") == "pending"
                   and open_explainer(state, exp))
-        ex = explainer_line(exp, opened)
+        ex = explainer_line(exp, opened) or (None if ui.drawn() else explainer_ask_line(state))
         emit(state, (f"{ex}\n\n" if ex else "") + render_present(state),
              current_topic(state))
         # The session's tab says it reviews this MR, until the session ends.
@@ -5915,7 +5955,8 @@ def main():
         sync(state, fetch_threads(ctx, iid, me, author), ctx, iid)
         save(path, state)
         tab.take_mr(tab.REVIEW_ICON, iid, state.get("title"))
-        ex = explainer_line(explainer_path(ctx, iid))
+        ex = (explainer_line(explainer_path(ctx, iid))
+              or (None if ui.drawn() else explainer_ask_line(state)))
         p = render_present(state)
         if ui.drawn():
             # The pushes, replies and threads since the last review are the sidebar's
@@ -5954,32 +5995,36 @@ def main():
             state["diff_base"] = base      # what the sidebar's file shows the MR's diff against
             save(path, state)
         print(base)
-    elif cmd == "explainer" and (args.assess or args.recommend or args.choose):
+    elif cmd == "explainer" and (args.assess or args.hint or args.recommend or args.choose):
         if args.assess:
             wt = get_worktree(ctx["slug"], iid) or die("no review worktree for this MR")
             a = assess_diff(wt, state.get("diff_base") or mr_base(ctx, iid)) or die(
                 "could not read the MR's diff in the review worktree")
-            state["explainer_stats"] = a
-            save(path, state)
             print(assess_line(a))
-        elif args.recommend:
-            args.why or die("--recommend needs --why: one sentence on what the change is")
-            state["explainer_choice"] = {"recommend": args.recommend, "why": args.why,
-                                         "stats": state.get("explainer_stats"), "chosen": None}
-            save(path, state)
-            emit(state, render_explainer_choice(state))
+        elif args.hint or args.recommend:
+            # `--recommend generate|skip --why` is the form an older SKILL.md, still loaded
+            # in a running session, stores its judgement with: a hint, or nothing.
+            hint = args.hint or (args.why if args.recommend == "generate" else None)
+            if hint:
+                state["explainer_hint"] = hint.strip()
+                save(path, state)
+                print("explainer hint recorded; the own-review card shows it beside its offer")
+            else:
+                print("no explainer hint recorded")
         else:
-            c = state.get("explainer_choice") or die("no explainer recommendation to answer")
-            c["chosen"] = args.choose
+            # The user's ask for one (`generate`), or taking it back (`skip`): while one is
+            # being written the card says so in place of its offer.
+            if args.choose == "generate":
+                state["explainer_writing"] = True
+            else:
+                state.pop("explainer_writing", None)
             save(path, state)
             print(f"explainer: {args.choose}")
     elif cmd in ("explainer", "seed"):
         head = mr_head(ctx, iid)
         if args.set_path:
-            c = state.get("explainer_choice") if cmd == "explainer" else None
-            if c and c.get("chosen") is None:
-                c["chosen"] = "generate"      # one was made: that was the answer
-                save(path, state)
+            if cmd == "explainer" and state.pop("explainer_writing", None):
+                save(path, state)             # written: the card shows its link now
             rec = set_prepared(ctx["slug"], iid, cmd, args.set_path, head)
             print(f"{cmd} recorded for MR !{iid} at "
                   f"`{(rec['sha'] or '')[:12]}`: {rec['path']}")
@@ -6019,11 +6064,6 @@ def main():
             set_prepared(ctx["slug"], iid, "seed", seed, mr_head(ctx, iid))
         added = [add_topic(state, **it)["id"] for it in items]
         state["imported"] = True              # the first pass is through (`review_begun`)
-        c = state.get("explainer_choice")
-        if c and c.get("chosen") is None:
-            # The review moved past the question: answered in words, and not recorded. Left
-            # open, the question's buttons stayed the step's, on every card after it.
-            c["chosen"] = "unrecorded"
         if ui.drawn() and "own_review" not in state:
             state["own_review"] = "pending"   # a fresh review: the user reviews first
         save(path, state)
