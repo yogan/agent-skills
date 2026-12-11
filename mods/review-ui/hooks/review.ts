@@ -569,13 +569,12 @@ export const kindCheck = (t: string): string => `Then judge whether ${t}'s kind 
 // summary on its card. Modelled on Analyse more: a view it changes is a card of its own.
 export const peerAnalysePrompt = (t: string, whose = "another reviewer's thread"): string => `Analyse ${t}, ${whose}: read it whole (\`bodies ${t}\`, every comment in order) and the code it is on. Say in a few lines whether its point holds, and whether it touches or contradicts any of my own topics (name them). Where you now think the thread needs me, store your new view (\`peer ${t} needs --why '…' --advice reply|merge|seen\`, with \`--into <t>\` for merge): its card follows. Otherwise do not show ${t} again; your reply gives the details. ${kindCheck(t)}`
 
+// The person asked for an explainer on their own-review card. One line, as the person reads
+// it in the chat: how to write it, record it and show the card again is SKILL.md's.
+export const explainerPrompt = (iid: number): string => `Generate the explainer for !${iid} in the background, while my own review stays open.`
+
 // After the person merged their own comment into a topic: what the agent's own analysis adds
 // to it (a better fix, a proven alternative) needs the model to say.
-// The person asked for an explainer on their own-review card: the agent writes it in the
-// background while their review stays open, and shows that card again meanwhile. The whole
-// contract, from SKILL.md's explainer section, since a running session may hold an older one.
-export const explainerPrompt = (iid: number): string => `Generate the explainer for !${iid} in the background, while my own review stays open: launch the explain-branch skill as a background subagent on the review worktree, with the target \`base:<sha>\`, \`<sha>\` being what \`findings.py base --iid ${iid}\` prints; it only reads git (no checkout, no fetch). Then show my own-review card again (\`present --iid ${iid}\`) and end your turn on it. When the subagent returns, record its file (\`explainer --iid ${iid} --set <path>\`) and run \`present --iid ${iid}\` again, which shows its link.`
-
 export const ownMergedPrompt = (into: string): string => `I merged my comment into ${into}. What does your own analysis add to it? ${kindCheck(into)}`
 
 // After the person merged another reviewer's thread into one of their topics: what it adds

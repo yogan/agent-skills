@@ -565,7 +565,8 @@ test('your own review offers an explainer beside its way on; the press has the a
   await ui.press({ key: 'explainer' })
   expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('explainer --choose generate --iid 42')
   expect(w.prompts).toEqual([explainerPrompt(42)])
-  expect(w.prompts[0]).toContain('base:<sha>')
+  // One short line in the chat: the steps are SKILL.md's.
+  expect(w.prompts[0]?.length).toBeLessThan(100)
   // Being written: the offer is gone, and your review goes on.
   expect(await labels(ui)).toEqual(['My review is done', 'Show sidebar'])
   await ui.unmount()
