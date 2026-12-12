@@ -34,6 +34,18 @@ class TestReadReply(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(judge.read_reply(text), {"t1": {"a": 1}})
 
+    def test_a_reply_that_left_its_last_braces_open_is_read_whole(self):
+        # One brace short after its last answer: every answer in it is whole.
+        for text in ('{"t1": {"a": "x}"}, "t2": {"b": [1, 2]}', '{"t1": {"a": 1}\n```'):
+            with self.subTest(text=text):
+                self.assertEqual(set(judge.read_reply(text)), {"t1", "t2"} if "t2" in text else {"t1"})
+        # Braces are only supplied where the reply stopped between values, never inside one.
+        self.assertIsNone(judge.read_reply('{"t1": {"a": "a sentence cut off'))
+        # Nor after a list or a number that may have gone on: a file list cut short.
+        self.assertIsNone(judge.read_reply('{"push-1": {"t3": {"how": "x", "files": ["src/a.ts"'))
+        self.assertIsNone(judge.read_reply('{"t1": {"n": 12'))
+        self.assertEqual(judge.read_reply('{"t1": {"a": "keeps \\"}\\" in it"}'), {"t1": {"a": 'keeps "}" in it'}})
+
     def test_anything_else_is_no_reply(self):
         for text in ("", None, "settled", "[1, 2]", '{"t1": ', "{not json}"):
             with self.subTest(text=text):

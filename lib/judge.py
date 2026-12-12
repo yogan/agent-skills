@@ -71,12 +71,41 @@ def read_reply(text):
     object is what was asked for, the wrapping says nothing."""
     s = (text or "").strip()
     a, b = s.find("{"), s.rfind("}")
-    s = s[a:b + 1] if 0 <= a < b else ""
     try:
-        got = json.loads(s)
+        got = json.loads(s[a:b + 1] if 0 <= a < b else "")
+    except ValueError:
+        got = _closed(s[a:] if a >= 0 else "")
+    return got if isinstance(got, dict) else None
+
+
+def _closed(s):
+    """A reply that left its last braces open, read with them closed, or None. A model may
+    stop one brace short after its last answer, every answer in it whole. Only braces are
+    supplied, and only where the reply stops right after an object it closed: one cut off
+    inside a list, a number or a string may have been about to say more, and stays unread,
+    as does anything else wrong with it."""
+    s = re.sub(r"\s*`{3}\s*$", "", s.strip())       # a code fence closed after the object
+    open_, quoted, escaped = [], False, False
+    for ch in s:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+        elif ch in "{[":
+            open_.append("}" if ch == "{" else "]")
+        elif ch in "}]" and open_:
+            open_.pop()
+    if quoted or not 0 < len(open_) <= 3 or "]" in open_ or not s.endswith("}"):
+        return None
+    try:
+        return json.loads(s + "".join(reversed(open_)))
     except ValueError:
         return None
-    return got if isinstance(got, dict) else None
 
 
 def text(answer, key, required=True):
