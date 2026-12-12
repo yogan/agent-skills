@@ -1489,6 +1489,99 @@ test('a call cut off by a reload of the mod leaves nothing marked as being judge
   expect(judgingOf({ run: null, topics: [] }, 'load-2')).toEqual([])
 })
 
+// The author's pushes, matched by the mod's call against the topics they may answer: the
+// script's answers in order, one per call (`asks`), and the state each store leaves behind
+// (`after`, the n-th store's), read by every later `refresh` and `state`.
+const PUSH = 'push-0a1b2c3d4e5f'
+const matching = (on: On, first: string, asks: object[], after: string[], unjudged: string[][] = []) => {
+  const states = [first]
+  let asked = 0
+  let stores = 0
+  const w = world(on, states, {
+    refresh: { get stdout() { return states[0] as string } },
+    'judge-prompt': { get stdout() { return JSON.stringify(asks[Math.min(asked++, asks.length - 1)]) } },
+    'judge-store': {
+      get stdout() {
+        const left = unjudged[stores] ?? []
+        states[0] = after[Math.min(stores++, after.length - 1)] as string
+        return JSON.stringify({ stored: [], stale: [], unjudged: left })
+      },
+    },
+  })
+  const calls = modelCall(on, { isAnswered: true, text: '{}' })
+  return { w, calls, states }
+}
+const pressCheck = async ($: Engine) => {
+  const panel = await $.ui.mount({ ...PANEL, surface: 'terminal' })
+  await panel.press({ key: 'check-now' })
+  await settle()
+  await panel.unmount()
+}
+const matchAsk = (push: string, held: string[] = []) =>
+  ({ prompt: `Match ${push}.`, items: { [push]: push }, topics: held, own: [], pushes: [push], held, max_tokens: 900 })
+
+test("a push still to match is the call's work on its own, with no answer to judge", async ($, on) => {
+  const waiting = stateOf(null, [topic('t1', 'open')], { judge: { topics: [], own: [], pushes: [PUSH] } })
+  const { w, calls } = matching(on, waiting, [matchAsk(PUSH)], [stateOf(null, [topic('t1', 'open')], { judge: { topics: [], own: [], pushes: [] } })])
+  await openReview($, w, view('t1'))
+  await pressCheck($)
+  expect(calls.map(c => c.prompt)).toEqual([`Match ${PUSH}.`])
+  expect(w.ran.filter(r => r.argv[2] === 'judge-store').length).toBe(1)
+})
+
+test('the topic a match held is judged by the next call at once, its card waiting meanwhile', async ($, on) => {
+  const answered = { ...topic('t2', 'needs_ack'), inbox: 'new', news: ['reply'] }
+  const at = (judge: object) => stateOf('t1', [topic('t1', 'open'), answered], { in_round: true, judge: { own: [], ...judge }, inbox: inbox({ replies: ['t2'], first: 't2' }) })
+  const judgeT2 = { prompt: 'Judge t2.', items: { t2: 'm2' }, topics: ['t2'], own: [], pushes: [], held: [], max_tokens: 1700 }
+  const { w, calls } = matching(on, at({ topics: ['t2'], pushes: [PUSH] }), [matchAsk(PUSH, ['t2']), judgeT2],
+    [at({ topics: ['t2'], pushes: [] }), at({ topics: [], pushes: [] })])
+  // The match's store held back, then the second call's prompt: the topic is opened while
+  // the match runs, and stays as it is once the match is stored and its verdict not yet asked.
+  let stored = () => {}
+  let asked = () => {}
+  w.holds['judge-store'] = [new Promise<void>(done => { stored = done })]
+  w.holds['judge-prompt'] = [Promise.resolve(), new Promise<void>(done => { asked = done })]
+  await openReview($, w, view('t1'))
+  const panel = await $.ui.mount({ ...PANEL, surface: 'terminal' })
+  await panel.press({ key: 'check-now' })
+  await settle()
+  await panel.press({ key: 'row-t2' })
+  await panel.unmount()
+  stored()
+  await settle()
+  expect(calls.map(c => c.prompt)).toEqual([`Match ${PUSH}.`])
+  // Its card waits for the verdict, rather than showing the topic as it stood before the match.
+  expect(w.ran.filter(r => r.argv[2] === 'quote' && r.argv[3] === 't2' && !r.argv.includes('--focus')).length).toBe(0)
+  const card = await $.ui.mount({ plugin: 'review-ui', component: 'Placed', surface: 'terminal', props: { plugin: 'review-ui', id: w.placed[w.placed.length - 1] } } as never)
+  expect(JSON.stringify(await card.findAll({ type: 'Text' }))).toContain("Judging the author's answer…")
+  await card.unmount()
+  asked()
+  await settle()
+  // The next call came by itself, with no update check between, and the card took the verdict.
+  expect(calls.map(c => c.prompt)).toEqual([`Match ${PUSH}.`, 'Judge t2.'])
+  expect(w.ran.filter(r => r.argv[2] === 'refresh').length).toBe(1)
+  expect(w.ran.some(r => r.argv[2] === 'quote' && r.argv[3] === 't2' && !r.argv.includes('--focus'))).toBe(true)
+})
+
+test('a push the call could not match is the chat\'s: the mod does not ask it again', async ($, on) => {
+  const waiting = stateOf(null, [topic('t1', 'open')], { judge: { topics: [], own: [], pushes: [PUSH] } })
+  const { w, calls } = matching(on, waiting, [matchAsk(PUSH)], [waiting], [[PUSH]])
+  await openReview($, w, view('t1'))
+  await pressCheck($)
+  await pressCheck($)
+  expect(calls.length).toBe(1)
+  expect(w.ran.filter(r => r.argv[2] === 'judge-prompt').length).toBe(1)
+})
+
+test('calls that keep leaving work for the next stop after a few in a row', async ($, on) => {
+  const pushes = ['push-111111111111', 'push-222222222222', 'push-333333333333', 'push-444444444444', 'push-555555555555']
+  const at = (i: number) => stateOf(null, [topic('t1', 'open')], { judge: { topics: [], own: [], pushes: [pushes[i] as string] } })
+  const { w, calls } = matching(on, at(0), pushes.map(p => matchAsk(p)), pushes.slice(1).map((_, i) => at(i + 1)))
+  await openReview($, w, view('t1'))
+  await pressCheck($)
+  expect(calls.map(c => c.prompt)).toEqual(pushes.slice(0, 3).map(p => `Match ${p}.`))
+})
+
 test("another reviewer's thread that needs you offers the agent's advice first; Close marks it read after the last", async ($, on) => {
   const peer = { ...topic('t6', 'needs_ack'), source: 'peer', peer: true }
   const w = world(on, [stateOf('t6', [{ ...peer, peer_view: { says: 'needs' as const, advice: 'reply' as const } }])])

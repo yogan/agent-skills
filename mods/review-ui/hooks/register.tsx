@@ -741,55 +741,93 @@ const RUN = Math.random().toString(36).slice(2)
 let isCalling = false
 // How long the call may take: past it, what it was asked about is the chat's.
 const JUDGE_MS = 180_000
-type JudgeAsk = { prompt?: string; items?: Record<string, string>; topics?: string[]; own?: string[]; max_tokens?: number }
+// `pushes`: the author's pushes it matches against the topics they may answer; `held`: those
+// topics, judged by the call after it, once the match is stored (findings.py `judge_prompt`).
+type JudgeAsk = { prompt?: string; items?: Record<string, string>; topics?: string[]; own?: string[]; pushes?: string[]; held?: string[]; max_tokens?: number }
 
 // The topics a call of this load is judging now, as the sidebar and the cards say it.
 const judgingNow = (j: ReviewJudging): string[] => judgingOf(j, RUN)
 
-const startJudging = async ($: EngineInterface, s: ReviewSession, r: ReviewState) => {
-  const j = r.judge
-  if (!j || isCalling) return
+// How many calls may follow each other without an update check between them. A call that
+// matched a push leaves the topics it matched to be judged against that push, so a second
+// call follows at once; the cap holds wherever each call leaves new work for the next.
+const CALLS_IN_A_ROW = 3
+
+// One call on what `j` has left to judge: the items it asked about, or null where it asked
+// nothing (all of it failed before, or the script had nothing to ask). `done`: what a call
+// just before it in the same row asked about, left out as well: an answer stored and still
+// to judge says the state moved on meanwhile, and the next update check asks again.
+const judgeOnce = async ($: EngineInterface, s: ReviewSession, j: NonNullable<ReviewState['judge']>, done: string[]): Promise<string[] | null> => {
   const was = await read($, judging)
-  // What it could not judge before goes to the chat, when the person opens it; not again here.
-  const failed = was.failed.filter(x => j.topics.includes(x) || j.own.includes(x))
-  if ([...j.topics, ...j.own].every(x => failed.includes(x))) {
+  const all = [...j.topics, ...j.own, ...(j.pushes ?? [])]
+  // What it could not judge before goes to the chat, when the person opens it (a push to
+  // match: the chat's `updates` lists it); not again here.
+  const failed = was.failed.filter(x => all.includes(x))
+  const skip = [...new Set([...failed, ...done.filter(x => all.includes(x))])]
+  if (all.every(x => skip.includes(x))) {
     if (was.run || failed.length !== was.failed.length) await update($, judging, () => ({ run: null, topics: [], own: [], failed }))
-    return
+    return null
   }
-  isCalling = true
-  let judged: string[] = []
+  const asked = await runScript($, s, ['judge-prompt', ...skip.flatMap(x => ['--skip', x])])
+  let ask: JudgeAsk = {}
+  try { ask = JSON.parse(asked.stdout) as JudgeAsk } catch { /* nothing asked */ }
+  if (asked.exitCode !== 0 || !ask.prompt || !ask.items) {
+    await update($, judging, () => ({ run: null, topics: [], own: [], failed }))
+    return null
+  }
+  await update($, judging, () => ({ run: RUN, topics: ask.topics ?? [], own: ask.own ?? [], failed }))
+  let reply = ''
   try {
-    const asked = await runScript($, s, ['judge-prompt', ...failed.flatMap(x => ['--skip', x])])
-    let ask: JudgeAsk = {}
-    try { ask = JSON.parse(asked.stdout) as JudgeAsk } catch { /* nothing asked */ }
-    if (asked.exitCode !== 0 || !ask.prompt || !ask.items) {
-      await update($, judging, () => ({ run: null, topics: [], own: [], failed }))
-      return
+    const got = await $.model.complete({ model: await $.session.model(), prompt: ask.prompt, maxTokens: ask.max_tokens, timeoutMs: JUDGE_MS })
+    reply = got.isAnswered ? got.text : ''
+    await keepCall($, ask.prompt, reply)
+  } catch {
+    // the engine refused to send it: nothing is judged
+  }
+  // Stored by the script, which leaves alone what moved on meanwhile and says what it
+  // could not store: a reply missing an item, malformed, or none at all.
+  const stored = await runScript($, s, ['judge-store'], undefined, 60_000, JSON.stringify({ items: ask.items, reply }))
+  let left = Object.keys(ask.items)
+  try {
+    if (stored.exitCode === 0) left = (JSON.parse(stored.stdout) as { unjudged?: string[] }).unjudged ?? []
+  } catch { /* stored nothing that can be told: all of it is the chat's */ }
+  // The topics held for after the match stay marked as being judged until the next call
+  // takes them up: a card of one placed meanwhile waits for its verdict, rather than showing
+  // the topic as it stood before the match.
+  const held = ask.held ?? []
+  await update($, judging, () => ({ run: held.length ? RUN : null, topics: held, own: [], failed: [...new Set([...failed, ...left])] }))
+  return Object.keys(ask.items)
+}
+
+const startJudging = async ($: EngineInterface, s: ReviewSession, r: ReviewState) => {
+  if (!r.judge || isCalling) return
+  isCalling = true
+  const judged: string[] = []
+  let now: ReviewState | null = null
+  try {
+    // After each call, its answers read back: where they left more to judge (the topics a
+    // match made news of, those held for it), the next call goes at once rather than at the
+    // next update check minutes later. What a call failed on is never asked again (`failed`).
+    let j: ReviewState['judge'] = r.judge
+    for (let n = 0; j && n < CALLS_IN_A_ROW; n += 1) {
+      const asked = await judgeOnce($, s, j, judged)
+      if (!asked) break
+      judged.push(...asked)
+      const got = await refresh($, s)
+      if (!got) break
+      now = got
+      j = got.judge
+      // The cards of what it judged come up with the judgment between calls already; those
+      // still held for the next call wait (`fillPending`).
+      await fillPending($, s)
     }
-    judged = Object.keys(ask.items)
-    await update($, judging, () => ({ run: RUN, topics: ask.topics ?? [], own: ask.own ?? [], failed }))
-    let reply = ''
-    try {
-      const got = await $.model.complete({ model: await $.session.model(), prompt: ask.prompt, maxTokens: ask.max_tokens, timeoutMs: JUDGE_MS })
-      reply = got.isAnswered ? got.text : ''
-      await keepCall($, ask.prompt, reply)
-    } catch {
-      // the engine refused to send it: nothing is judged
-    }
-    // Stored by the script, which leaves alone what moved on meanwhile and says what it
-    // could not store: a reply missing an item, malformed, or none at all.
-    const stored = await runScript($, s, ['judge-store'], undefined, 60_000, JSON.stringify({ items: ask.items, reply }))
-    let left = Object.keys(ask.items)
-    try {
-      if (stored.exitCode === 0) left = (JSON.parse(stored.stdout) as { unjudged?: string[] }).unjudged ?? []
-    } catch { /* stored nothing that can be told: all of it is the chat's */ }
-    await update($, judging, () => ({ run: null, topics: [], own: [], failed: [...new Set([...failed, ...left])] }))
   } finally {
+    // Held topics the next call did not take up (the cap, a failed read): no longer judged.
+    await update($, judging, x => (x.run === RUN ? { ...x, run: null, topics: [], own: [] } : x))
     isCalling = false
   }
   // Its judgments read back: a card already up for a topic it judged comes up again, now
   // with the judgment.
-  const now = await refresh($, s)
   if (!now) return
   await fillPending($, s)
   await cardForNews($)
@@ -811,10 +849,12 @@ const keepCall = async ($: EngineInterface, prompt: string, reply: string) => {
 }
 
 // Each card that waited for the judgment gets the topic's card, in its place: the judged one,
-// or where the agent could not judge it, what there is (the band then offers Judge).
+// or where the agent could not judge it, what there is (the band then offers Judge). One a
+// call of this load is still judging (a topic held for the call after a push's match) waits on.
 const fillPending = async ($: EngineInterface, s: ReviewSession) => {
+  const still = judgingNow(await read($, judging))
   for (const [id, text] of Object.entries(await read($, placed))) {
-    if (!text.startsWith(PENDING)) continue
+    if (!text.startsWith(PENDING) || still.includes(text.slice(PENDING.length))) continue
     const q = await runScript($, s, ['quote', text.slice(PENDING.length)])
     const view = viewOf(q.stdout)
     if (q.exitCode === 0 && view) {

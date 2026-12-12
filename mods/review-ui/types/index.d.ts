@@ -209,12 +209,13 @@ export type ReviewState = {
   proposals?: ReviewProposal[]
   own_threads?: ReviewOwnThread[]
   // review-mr: whether a round runs (the user opened the inbox, and something is left), the
-  // inbox, and what the mod has to judge by its model call.
+  // inbox, and what the mod has to judge by its model call: `pushes`, review-mr's author's
+  // pushes still to match against the topics they may answer (a call of their own).
   in_round?: boolean
   // rework-mr: the pass that runs, a plan for every open topic first, then the fixes.
   pass?: 'plan' | 'fix'
   inbox?: ReviewInbox
-  judge?: { topics: string[]; own: string[] }
+  judge?: { topics: string[]; own: string[]; pushes?: string[] }
   // The topics the agent was asked to explain, kept by the mod (not the scripts).
   explained?: string[]
   // The topics the mod's model call could not judge, kept by the mod.
@@ -229,8 +230,10 @@ export type ReviewProposal = {
 
 // The mod's model call judging news, and what it was asked about; `run`: the mod's load that
 // made it, null while none runs (a call made before the mod was loaded again is gone);
-// `failed`: what it was asked about and did not store, which the user's opening of it hands
-// to the chat instead.
+// `topics`: those it judges, and between a call that matched a push and the one that follows
+// it, the topics held for that one; `failed`: what it was asked about and did not store
+// (a topic, a comment of the user's own, a push to match), which the user's opening of it
+// hands to the chat instead.
 export type ReviewJudging = { run: string | null; topics: string[]; own: string[]; failed: string[] }
 
 // The draft the newest card showed: what a Post press posts, and refuses past.

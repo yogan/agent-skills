@@ -189,9 +189,12 @@ says none of them.
   judged by `$.model.complete` instead: one call, no tools, the session's own model, with
   the script's prompt carrying everything to judge (`judge-prompt`) and the script storing
   the answers (`judge-store`). It leaves no trace in the transcript and nothing to hand
-  back; its cost is counted in the session's own. Anything needing the repository (a rework
-  plan) stays in the chat. A reload of the mod cuts a running call off, so the call is
-  recorded under the mod's load and one from an earlier load counts as gone.
+  back; its cost is counted in the session's own. An author's push is matched against the
+  topics it may answer in such a call, and those topics are judged by the next one, made
+  right after the match is stored (a few calls in a row at most, nothing asked twice).
+  Anything needing the repository (a rework plan) stays in the chat. A reload of the mod
+  cuts a running call off, so the call is recorded under the mod's load and one from an
+  earlier load counts as gone.
 - A running session keeps the SKILL.md it loaded: a script's arguments must stay usable by
   the older text, and a prompt the mod sends carries the whole contract it relies on.
 
