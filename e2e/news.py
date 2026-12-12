@@ -21,6 +21,9 @@ MR !2, which you re-review; main moves under it:
     python3 e2e/news.py rebase-fix  # Alice rebases !2 onto main and pushes one commit that fixes
                                     # t2 (the prefetch's errors) well and t4 (the repeated key)
                                     # only partly, and answers on t2 alone
+    python3 e2e/news.py stale-global  # Alice changes her mind on t3 (no staleTime): she pushes
+                                      # one into the global queryConfig (react-query.ts), a
+                                      # file no comment is on, with no word in the thread
 
 MR !3, your own; Bob (reviewer-bot) reviews it:
 
@@ -57,7 +60,8 @@ Which commands exclude each other:
   still the fix; a push made after it stops until the commit is taken in.
 - `author-answers` and `author-resolve` need `author-asks` first, and `author-answers` a reply
   of yours in that thread: her answer answers it.
-- Everything else goes in any order: `both` touches nothing the others do, nor do
+- Everything else goes in any order: `both` touches nothing the others do, nor
+  `stale-global` what `main` and `rebase-fix` do, nor do
   `fixes-on-top`, `peer-resolve` and Alice's own thread each other's.
 
 Every command checks everything first and only then changes anything, so a refused command
@@ -316,6 +320,12 @@ LIST_KEY = "    ...config,\n    queryKey: ['discussions'],\n"
 LIST_KEY_FIXED = "    ...config,\n    queryKey: getDiscussionsQueryOptions().queryKey,\n"
 T2 = {"file": PROTECTED, "about": r"prefetch fails"}
 T2_REPLY = "Done: only a 404 becomes null now; anything else is rethrown and fails the route."
+# t3 (no staleTime) answered after all, though she had deferred it to a follow-up MR: in the
+# global query config, as her reply said, a file the MR does not otherwise touch and no comment
+# is on. Only a match can tie the push to its topic.
+QUERY_CONFIG = "src/lib/react-query.ts"
+NO_STALE = "    retry: false,\n  },\n} satisfies DefaultOptions;"
+STALE = "    retry: false,\n    staleTime: 30 * 1000,\n  },\n} satisfies DefaultOptions;"
 
 
 def plan_main():
@@ -352,6 +362,12 @@ def plan_rebase_fix():
                       "fails: !2 is not as fixture.py seeds it.")
     return pushed + [(f"!{IID2}: author-bot replied on t2 (the prefetch's errors) alone",
                       lambda _s: fx.reply(IID2, d["id"], "author-bot", T2_REPLY))]
+
+
+def plan_stale_global():
+    """A commit of Alice's on top of !2's branch, pushed, and nothing said in t3's thread."""
+    return change(IID2, fx.MR2_BRANCH, "author-bot", {QUERY_CONFIG: (NO_STALE, STALE)},
+                  "keep queries fresh for 30 seconds", "stale-global")
 
 
 # ---------------------------------------------------------------- MR !3
@@ -630,7 +646,7 @@ def plan_author_resolve():
 
 COMMANDS = {
     "reply": plan_reply, "push": plan_push, "fix": plan_fix, "both": plan_both,
-    "main": plan_main, "rebase-fix": plan_rebase_fix,
+    "main": plan_main, "rebase-fix": plan_rebase_fix, "stale-global": plan_stale_global,
     "approve": plan_approve, "settle": plan_settle, "merge": plan_merge,
     "more": lambda: plan_more(MORE, "more"), "doubt": lambda: plan_more(DOUBT, "doubt"),
     "suggest": plan_suggest,

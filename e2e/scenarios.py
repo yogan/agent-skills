@@ -107,6 +107,17 @@ EVERY_JUDGED = ("python3 -c \"import json,os,time\n"
                 " time.sleep(5)\n"
                 "print(n,'of',len(ts))\"")
 
+# Every push of MR !2's review matched against the topics it may answer, asked until none is
+# left or 4 minutes have passed: the model's match runs in the background, so a recording
+# without its answer would leave the pushes unmatched and the scenario passing without them.
+ALL_MATCHED = ("python3 -c \"import json,time\n"
+               "p='${MR_SKILLS_STATE:-$HOME/.claude}/review-mr/$SLUG--mr2/findings.json'\n"
+               "for _ in range(48):\n"
+               " n=len(json.load(open(p)).get('to_match') or [])\n"
+               " if not n: break\n"
+               " time.sleep(5)\n"
+               "print(n,'to match')\"")
+
 # MR !3 worked through to the merge; a part of it is a scenario of its own (`try-pushed-fix`).
 REWORK_FIX = [
             Prompt("/rework-mr !3", timeout=600),
@@ -763,6 +774,7 @@ REVIEW_NOTES = [
             Expect(r"Is one client per session", window=HUNK, absent=True),
             Expect(AGENT_SAYS, region="main", absent=True, wait=15),
             Expect(rf"{NOTE_CARD} #1 · src/lib/query-client\.ts:\d+", region="main"),
+            Check(ALL_MATCHED, r"^0 to match$", timeout=300),
 ]
 
 # The self-review checkout (fixture.py's `build_self_review`): its one commit in the viewer, a
@@ -854,10 +866,11 @@ SCENARIOS = [
             # it wraps, so its end is on screen instead of a "…".
             Click(" t2 ", offset=1, region="panel"),
             Expect(r"\}\) => \{", region="panel", wait=30),
+            Check(ALL_MATCHED, r"^0 to match$", timeout=300),
         ]),
     Scenario(
-        "rereview-news", "MR !2 waiting: main moves, Alice rebases onto it with a fix, and News names the topics whose lines the push changed",
-        REVIEW2, needs_rig=True, mods=[MOD], recording="rereview-2", steps=[
+        "rereview-news", "MR !2 waiting: main moves, Alice rebases onto it with a fix, and News names the topics the match finds it answers",
+        REVIEW2, needs_rig=True, mods=[MOD], steps=[
             Prompt("/review-mr !2", timeout=600),
             Panel(True),
             Expect(r"\bNews\b", region="panel", wait=60),
@@ -866,13 +879,36 @@ SCENARIOS = [
             Expect(r"Alice pushed · t", region="panel", wait=120),
             Check(f"{NEWS} main", r"main moved"),
             Check(f"{NEWS} rebase-fix", r"replied"),
-            # The rebase with the fix: its line names the topics whose lines it changed, not
-            # every topic on a file it touched (t5's import is forty lines from the fix).
-            Expect(r"Alice rebased and pushed", region="panel", wait=240),
-            Expect(r"rebased and pushed[^\n]*\bt5\b", region="panel", absent=True),
-            # t2's fix is beside its comment's line: named once judged its fix. (t4's is too,
-            # but rereview-2's recording has no judgment of t4's news to play.)
-            Expect(r"rebased and pushed · t2\b", region="panel", wait=240),
+            # The rebase's fixes are beside t2's and t4's lines, on none of them: the push is
+            # news only once the model matched it, and its line then names the topics it
+            # answers, not every topic on a file it touched (t5's import is forty lines from
+            # the fix). Only the author's own change is matched, never main's.
+            Expect(r"Alice rebased and pushed · t2, t4\b", region="panel", wait=240),
+            Expect(r"rebased and pushed[^\n]*\bt[35]\b", region="panel", absent=True),
+        ]),
+    Scenario(
+        "rereview-elsewhere", "MR !2 waiting: Alice answers the staleTime thread in a file no comment is on, and the match makes the push its fix",
+        REVIEW2, needs_rig=True, mods=[MOD], steps=[
+            Prompt("/review-mr !2", timeout=600),
+            Panel(True),
+            Expect(r"\bNews\b", region="panel", wait=60),
+            # The update check has seen the fixture's pushes before the new one comes, so the
+            # new push's line is its own.
+            Expect(r"Alice pushed · t", region="panel", wait=120),
+            Check(f"{NEWS} stale-global", r"keep queries fresh"),
+            # No commented line changed: the push is news only once the model matched it, and
+            # its line names the staleTime topic alone.
+            Expect(r"Alice pushed · t3[^,\w\n]*│", region="panel", wait=240),
+            Expect(r"Alice pushed ·[^\n]*\bt3\b[^\n]*,|Alice pushed ·[^\n]*, t3\b", region="panel", absent=True),
+            # Its card: the push as the topic's fix, judged against the push's change.
+            Click(" t3 ", offset=1, region="panel"),
+            Expect(current("t3"), region="panel", wait=30),
+            Expect(r"Alice pushed a fix · .*diff", region="screen", wait=60),
+            Expect(r"Verdict: Settled", region="screen", wait=240),
+            # The sidebar opens on the file it was matched in, the global config, and lists it
+            # under the comment's own file, which the push left as it was.
+            Expect(r"^│?[^\n]*\+ +staleTime: 30 \* 1000,", region="panel", wait=30),
+            Expect(r"Show in hunk[^\n]*\+1 −0\n(?:[^\n]*\n)*?[^\n]*src/lib/react-query\.ts +\+1 −0", region="panel"),
         ]),
     Scenario(
         "rereview-peers", "MR !5: other reviewers' threads, one card after another, and one closes by itself once resolved",

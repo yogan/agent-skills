@@ -171,6 +171,18 @@ class TestNews(unittest.TestCase):
         self.assertEqual(self.run_news(rig, "rebase-fix")[0], 0)
         self.assertEqual(rig.done, ["rebase", "commit", "push", ("reply", "T2")])
 
+    def test_stale_global_pushes_the_query_config_alone_once(self):
+        rig = Rig(self.build, self.files(**{news.QUERY_CONFIG: "x\n" + news.NO_STALE}))
+        self.assertEqual(self.run_news(rig, "stale-global")[0], 0)
+        self.assertEqual(rig.done, ["commit", "push"])   # no word in any thread
+        with open(os.path.join(self.build, news.QUERY_CONFIG)) as f:
+            self.assertEqual(f.read(), "x\n" + news.STALE)
+        again = Rig(self.build, self.files(**{news.QUERY_CONFIG: "x\n" + news.STALE}))
+        code, out = self.run_news(again, "stale-global")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(again.done, [])
+        self.assertIn("`stale-global` ran before", out)
+
     def test_suggest_commits_on_mr3s_branch_once(self):
         rig = Rig(self.build, self.files(**{news.SUGGEST_ON: news.SUGGESTED[0]}))
         self.assertEqual(self.run_news(rig, "suggest")[0], 0)
