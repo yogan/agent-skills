@@ -699,6 +699,30 @@ python3 $SD/findings.py todo --iid <n>     # only what needs you (✎ + ◐)
 auto-surfaces threads you didn't open: a peer reviewer's (💬) or the author's own (🖊️), so they
 land in your lists and can be `merge`d with your findings.
 
+`updates` also lists, on stderr for you alone, each push still to match: a push of the author's
+own code that changed no commented line, with its files and the topics it may answer. Read the
+push (its link) and those topics' threads, then store which it answers, wherever in it the
+answer is (beside the lines, a test, a config); a change that only shares a file with a comment
+answers nothing:
+
+```bash
+python3 $SD/findings.py match <push> <t…> --files <file>,… --how '<what in the push answers them>' --iid <n>
+python3 $SD/findings.py match <push> --none --iid <n>
+```
+
+A topic it answers has the push as its fix, in those files: `diff <t>` shows them.
+
+**When the user says the matching or a judgment got it wrong, put it right in the state**, then
+judge the topic again (`verdict`) in light of it. A push that is a topic's fix after all, or is not
+(the model's match, a verdict, or a push that only touched the commented lines), whether it was
+matched before or not, goes through `fix`. It stands: no later match or verdict undoes it. Topics
+themselves have `set --state reset|acked`, `drop` and `merge`, and the verdict is `verdict`:
+
+```bash
+python3 $SD/findings.py fix <t> <push> --files <file>,… --how '<what in the push answers it>' --iid <n>
+python3 $SD/findings.py fix <t> <push> --not --iid <n>
+```
+
 For each `◐ needs-ack` (author replied and/or resolved), present it **one at a time**. **Read
 the thread first — it is the source of truth for what was agreed.** The opener already ends
 with the current topic's full thread, so do not run `quote` for that topic again; continue
@@ -817,10 +841,11 @@ sentences, code in all three in backticks. A `more` names its case, the card's v
 `not-fixed`, `partly-fixed`, `fix-wrong`, or `comment-wrong` when the author did as asked and the
 comment itself was mistaken. Its text ends on one next step (a reply asking for X, accepting a
 follow-up MR, …): **Send follow-up** hands that step back to you to draft. A push counts as a
-topic's where it changed the file the comment is on, on its lines or beside them, also in a
-rebase; one beside them is listed as "a change to its file" until judged. Where it has nothing to
-do with the comment, say so with `--unrelated-push` (with `wait`, where nothing else answers the
-comment): it is then no longer the topic's. A push that removed the commented lines and added
+topic's where it changed the lines the comment is on, also in a rebase, or where the match found
+it answers the comment elsewhere (the mod's model call matches each push; one it could not,
+`updates` lists for `match`). Where a push matched to the topic has nothing to do with the
+comment after all, say so with `--unrelated-push` (with `wait`, where nothing else answers the
+comment): it is then no longer the topic's, until a later verdict finds the author answered. A push that removed the commented lines and added
 the same code elsewhere moved it: `diff <t>` says where it went, and pushes there count as the
 topic's from then on. The move is found by matching lines, so where the code it names is not the
 commented code, say so with `--wrong-move`: the topic then stays on the comment's file. Another reviewer's thread is theirs to settle, and the user watches it: the judgment is
@@ -859,5 +884,5 @@ details can be collapsed or hidden.
 repo. `python3`. (`clip.sh` copies to the clipboard via macOS `pbcopy`; where that is
 missing the copy is skipped and nothing else changes.) Build blocks: the `explain-branch` and `review-branch`
 skills installed. `findings.py` subcommands: sync·todo·present·resume·updates·bodies·quote·draft·diff·view·point·notes·hunk-window·reply·candidates·
-import·add·set·drop·merge·link·posted·own-review·own·own-context·own-analysis·propose·verdict·peer·head·base·branch·set-head·worktree·explainer·seed·prune·path·begun·lang
+import·add·set·drop·merge·link·posted·own-review·own·own-context·own-analysis·propose·verdict·match·peer·head·base·branch·set-head·worktree·explainer·seed·prune·path·begun·lang
 (run any with `-h`).

@@ -3450,12 +3450,19 @@ class TestAnswersInCode(unittest.TestCase):
               {"head_commit_sha": "c0", "created_at": "2026-11-04T09:00:00Z"}]
         beside = [{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -12,0 +13,2 @@\n+x\n+y\n"}]
         back = [{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -13,2 +12,0 @@\n-x\n-y\n"}]
+        asked = []
+
+        def compare(ctx, a, b):
+            asked.append((a, b))
+            return back if (a, b) == ("c1", "c0") else beside
         with patch.object(F, "mr_head", return_value="c1"), patch.object(F, "versions", return_value=vs), \
-                patch.object(F, "_compare", side_effect=lambda ctx, a, b: back if (a, b) == ("c1", "c0") else beside), \
+                patch.object(F, "_compare", side_effect=compare), \
                 patch.object(F, "_gl_compare", return_value={"stat": "`+2/−0` · 1 file"}):
             F.check_pushes(self.state, None, 1, "b0")
-        self.assertEqual(self.t["watch"], {"sha": "c0", "first": 11, "last": 11})
-        self.assertEqual(self.t["pushed"]["from"], "c0")
+        # Compared from c0, where it was written: the push beside its lines is the match's to
+        # judge (`walk_fixes`), no news by itself.
+        self.assertIn(("c0", "c1"), asked)
+        self.assertNotIn("pushed", self.t)
 
     def test_a_push_beside_another_reviewer_s_lines_is_no_news_of_it(self):
         """Clara's thread was on an import; Alice's fix changed the loader forty lines down,
@@ -3463,7 +3470,7 @@ class TestAnswersInCode(unittest.TestCase):
         self.t["source"] = "peer"
         self.push("@@ -40,0 +41,2 @@\n+x\n+y\n")
         self.assertNotIn("pushed", self.t)
-        self.assertEqual((self.state["pushes"][0]["topics"], self.state["pushes"][0]["beside"]), ([], []))
+        self.assertEqual(self.state["pushes"][0]["topics"], [])
 
     def test_a_later_push_that_left_the_lines_alone_is_no_news_of_the_topic(self):
         """A push noted for the topic and not answered yet: the next push, elsewhere, was
@@ -3489,25 +3496,34 @@ class TestAnswersInCode(unittest.TestCase):
         self.assertEqual(self.t["watch"], {"sha": "c1", "first": 11, "last": 11})
         self.assertEqual(self.state["pushes"][0]["topics"], [])
 
-    def test_a_push_to_the_comment_s_file_beside_its_lines_is_news_to_judge(self):
-        """The fix was a `.catch` two lines below the comment: the verdict was right, and
-        nothing on screen showed the push it was about, as only a push on the commented
-        lines counted as the topic's."""
+    def test_a_push_to_the_comment_s_file_beside_its_lines_is_no_news_until_matched(self):
+        """By file alone, a push named every topic on the file it touched; whether a change
+        beside the lines answers the comment is the match's to say (`store_match`)."""
         self.push("@@ -2,0 +3,2 @@\n+x\n+y\n")
-        self.assertEqual(F.topic_status(self.state, self.t), "needs_ack")
-        self.assertTrue(self.t["pushed"]["near"])
-        # Not named by the push until judged its fix: by file alone, it named every topic
-        # on the file.
-        self.assertEqual((self.state["pushes"][0]["topics"], self.state["pushes"][0]["beside"]), ([], ["t1"]))
+        self.assertEqual(F.topic_status(self.state, self.t), "open")
+        self.assertNotIn("pushed", self.t)
+        self.assertEqual(self.state["pushes"][0]["topics"], [])
         self.assertEqual(F.push_topics(self.state, self.state["pushes"][0]), [])
-        prompt = judge_prompt(self.state)[0]
-        self.assertIn("though not to its lines", prompt)
-        self.assertIn("*push beside its lines*", prompt)
-        _, asked = judge_prompt(self.state)
-        self.t["fixes"] = [{"before": "c0", "after": "c1", "near": True}]
-        judge_store(self.state, asked, {"t1": {"verdict": "wait", "asked": "A.", "did": "Added an import.",
-                                               "text": "Not about the comment.", "unrelated_push": True}})
-        self.assertEqual(F.fixes_of(self.t), [])            # no longer the topic's push
+
+    def test_a_push_noted_beside_the_lines_before_matching_is_no_news_by_itself(self):
+        """Noted as news before pushes were matched: the next check lets it go, and the
+        match decides."""
+        self.t["pushed"] = {"from": "c0", "to": "c1", "at": "2026-11-05T10:00:00Z", "near": True,
+                            "mark": F.decision_mark(self.state, self.t)}
+        self.state["seen_head"] = "c1"
+        self.push("", head="c1")
+        self.assertNotIn("pushed", self.t)
+        self.assertEqual(F.topic_status(self.state, self.t), "open")
+
+    def test_a_push_on_the_lines_keeps_the_pushes_the_match_found_before_it(self):
+        """The verdict reads which pushes the match found answer it (`matched_push`): a later
+        push on the lines adds to the news, it does not erase them."""
+        self.t["pushed"] = {"from": "c0", "to": "c1", "at": "2026-11-05T10:00:00Z", "matched": ["push-c1"]}
+        self.t["pushed"]["mark"] = F.decision_mark(self.state, self.t)
+        self.state["seen_head"] = "c1"
+        self.push(TouchedDiff.REWRITE, head="c2")
+        self.assertEqual((self.t["pushed"]["to"], self.t["pushed"]["matched"]), ("c2", ["push-c1"]))
+        self.assertTrue(F.matched_push(self.state, self.t))
 
     def test_a_push_beside_the_lines_judged_to_be_about_something_else_is_waited_out(self):
         self.push("@@ -2,0 +3,2 @@\n+x\n+y\n")
@@ -3516,11 +3532,14 @@ class TestAnswersInCode(unittest.TestCase):
         self.assertEqual(F.topic_status(self.state, self.t), "open")
         self.assertEqual(F.fixes_of(self.t), [])
 
-    def test_a_push_beside_the_lines_judged_to_answer_the_comment_is_its_fix(self):
+    def test_a_push_noted_beside_the_lines_before_matching_and_judged_its_fix_is_named(self):
+        """A News line from before pushes were matched named the topics a push changed beside
+        their lines (`beside`) once a verdict judged it their fix."""
         self.push("@@ -2,0 +3,2 @@\n+x\n+y\n")
+        self.state["pushes"][0]["beside"] = ["t1"]
         self.t["fixes"] = [{"before": "c0", "after": "c1", "near": True}]
         F.store_verdict(self.state, self.t, "settled", "The guard above the line covers it.")
-        self.assertEqual(F.fixes_of(self.t), [{"before": "c0", "after": "c1"}])
+        self.assertEqual(F.fixes_of(self.t), [{"before": "c0", "after": "c1", "beside": True}])
         self.assertEqual(F.push_topics(self.state, self.state["pushes"][0]), ["t1"])
 
     def test_a_rebase_that_moved_the_lines_without_the_author_is_no_news(self):
@@ -3548,10 +3567,10 @@ class TestAnswersInCode(unittest.TestCase):
             F.check_pushes(self.state, None, 1, "b1")
         self.assertTrue(self.state["pushes"][-1]["rebase"])
 
-    def test_a_rebase_that_came_with_a_change_to_the_file_names_its_topic(self):
-        """Alice rebased onto main and fixed two topics in the same push: News said "rebased ·
-        changes 2 of its files" and named no topic, and the topic whose file changed beside
-        its lines stayed waiting, unjudged."""
+    def test_a_rebase_that_came_with_a_change_to_the_file_counts_the_author_s_own_files(self):
+        """Alice rebased onto main and changed a topic's file in the same push: the line says
+        how many of the MR's own files it changed. Whether the change beside the topic's
+        lines answers it is the match's (`walk_fixes`, `store_match`)."""
         before = [{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -1 +1 @@\n-x\n+y\n"}]
         after = [{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -1 +1 @@\n-x\n+y\n@@ -30 +30 @@\n-p\n+q\n"}]
         head_to_head = [{"new_path": "a.ts", "old_path": "a.ts", "diff": "@@ -30 +30 @@\n-p\n+q\n"}]
@@ -3562,8 +3581,8 @@ class TestAnswersInCode(unittest.TestCase):
                 patch.object(F, "_gl_compare", return_value=None), \
                 patch.object(F, "mr_object", return_value={"target_branch": "main"}):
             F.check_pushes(self.state, None, 1, "b1")
-        self.assertEqual(F.topic_status(self.state, self.t), "needs_ack")
-        self.assertEqual(self.state["pushes"][0]["beside"], ["t1"])
+        # Beside its lines: the match's to judge, not news by itself.
+        self.assertEqual(F.topic_status(self.state, self.t), "open")
         self.assertEqual((self.state["pushes"][0]["own"], self.state["pushes"][0]["onto"]), (1, "main"))
 
     def test_a_push_that_renames_a_topic_s_file_touches_the_topic(self):
@@ -5221,6 +5240,487 @@ class TestAuthorFixes(unittest.TestCase):
                          [("A", "B", None)])
 
 
+class TestMatchingPushes(unittest.TestCase):
+    """A push that answers a topic elsewhere than on its lines is put to the model with the
+    topics waiting on the author, and what it matched is the topic's fix and news. The
+    example: a comment on `src/limits.ts` asks for the limit to come from the pipeline; the
+    author changed `ci/pipeline.yml` and said nothing."""
+
+    CTX = {"enc": "g%2Fp", "web": "https://gl/g/p", "slug": "g-p"}
+    CI = {"new_path": "ci/pipeline.yml", "old_path": "ci/pipeline.yml", "diff": "@@ -4 +4 @@\n-  MAX: 10\n+  MAX: 50\n"}
+    CI2 = {"new_path": "ci/pipeline.yml", "old_path": "ci/pipeline.yml", "diff": "@@ -5 +5 @@\n-  MIN: 1\n+  MIN: 2\n"}
+    BESIDE = {"new_path": "src/limits.ts", "old_path": "src/limits.ts", "diff": "@@ -3 +3 @@\n-x\n+y\n"}
+    ON = {"new_path": "src/limits.ts", "old_path": "src/limits.ts", "diff": "@@ -40 +40 @@\n-old\n+new\n"}
+    NOTES = {"new_path": "docs/notes.md", "old_path": "docs/notes.md", "diff": "@@ -1 +1 @@\n-a\n+b\n"}
+    HOW = "Sets `MAX` in the pipeline's variables."
+
+    def setUp(self):
+        mock = patch.dict(os.environ, {"REVIEW_UI_DRAWN": "1"})
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.state = {"iid": 7, "author": "Lang, Robin", "author_username": "robin.l",
+                      "mr_web_url": "https://gl/g/p/-/merge_requests/7",
+                      "threads": {"d1": {"mine": True, "file": "src/limits.ts", "line": 40, "side": "new",
+                                         "head_sha": "A", "resolved": False, "awaiting": "author",
+                                         "url": "https://gl/n1",
+                                         "notes": [{"body": "Read the limit from the pipeline instead.",
+                                                    "mine": True, "at": "2026-11-05T09:00:00Z"}]}},
+                      "topics": [{"id": "t1", "thread_ids": ["d1"], "summary": "limit from the pipeline",
+                                  "state": None, "source": "llm"}]}
+        self.t = self.state["topics"][0]
+        self.versions = [{"id": 1, "head_commit_sha": "A", "base_commit_sha": "M",
+                          "created_at": "2026-11-05T08:00:00Z"}]
+        self.diffs = {}
+
+    def push(self, sha, vid, diffs, base="M"):
+        prev = self.versions[0]["head_commit_sha"]
+        self.versions.insert(0, {"id": vid, "head_commit_sha": sha, "base_commit_sha": base,
+                                 "created_at": f"2026-11-05T1{vid}:00:00Z"})
+        self.diffs[(prev, sha)] = diffs
+
+    def patches(self):
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(F, "_compare", side_effect=lambda ctx, a, b: self.diffs.get((a, b))))
+        stack.enter_context(patch.object(F, "_push_commits", return_value=None))
+        stack.enter_context(patch.object(F, "api", return_value={}))
+        stack.enter_context(patch.object(F, "get_worktree", return_value=None))
+        return stack
+
+    def walk(self):
+        with self.patches():
+            F.walk_fixes(self.state, self.CTX, 7, vs=list(self.versions))
+
+    def ask(self):
+        """The judging call's prompt and what it asks about, the topics' own diffs stood in for."""
+        with self.patches(), patch.object(F, "render_topic_diff", return_value="(the author's diff)"):
+            return F.judge_prompt(self.state, self.CTX, 7) or {}
+
+    def store(self, asked, reply):
+        with self.patches():
+            return judge_store(self.state, asked, reply)
+
+    def matched(self, files=("ci/pipeline.yml",)):
+        asked = self.ask()["items"]
+        return self.store(asked, {"push-B": {"t1": {"files": list(files), "how": self.HOW}}})
+
+    def test_a_push_in_another_file_waits_for_the_match_and_is_no_news_until_then(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        (r,) = self.state["to_match"]
+        self.assertEqual((r["id"], r["candidates"], r["files"], r["before"]), ("push-B", ["t1"], ["ci/pipeline.yml"], "A"))
+        self.assertEqual(F.fixes_of(self.t), [])
+        self.assertNotIn("pushed", self.t)
+        self.assertEqual(F.judge_list(self.state)["pushes"], ["push-B"])
+        self.walk()                                     # put to it once
+        self.assertEqual(len(self.state["to_match"]), 1)
+
+    def test_the_match_makes_a_fix_in_another_file_the_topic_s_fix_and_news(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        got = self.ask()
+        self.assertEqual(got["items"], {"push-B": "push-B"})
+        self.assertEqual(got["pushes"], ["push-B"])
+        self.assertIn("## push-B: a push of Robin's", got["prompt"])
+        self.assertIn("Which of these topics does it answer: t1.", got["prompt"])
+        self.assertIn("+  MAX: 50", got["prompt"])
+        self.assertIn("Read the limit from the pipeline instead.", got["prompt"])
+        self.assertIn("### t1: limit from the pipeline, on src/limits.ts:40", got["prompt"])
+        self.assertEqual(self.store(got["items"], {"push-B": {"t1": {"files": ["ci/pipeline.yml"], "how": self.HOW}}}),
+                         {"stored": ["push-B"], "stale": [], "unjudged": []})
+        (f,) = F.fixes_of(self.t)
+        self.assertEqual((f["before"], f["after"], f["matched"], f["paths"], f["how"]),
+                         ("A", "B", True, ["ci/pipeline.yml"], self.HOW))
+        self.assertEqual(self.state["to_match"], [])
+        # News of the push, to judge next, and named on its line in the News box.
+        self.assertEqual(F.news_of(self.state, self.t)[0], ["push"])
+        self.assertEqual(F.needs_verdict(self.state), ["t1"])
+        (line,) = self.state["pushes"]
+        self.assertEqual(F.push_topics(self.state, line), ["t1"])
+        # Its verdict is judged against the change in the matched file.
+        since = [self.CI, self.NOTES]
+        with patch.object(F, "_compare", return_value=since), patch.object(F, "mr_head", return_value="B"), \
+                patch.object(F, "versions", return_value=self.versions):
+            self.t["start_sha"] = "A"
+            text = F.render_topic_diff(self.state, self.CTX, 7, "t1")
+        self.assertIn("--- ci/pipeline.yml", text)
+        self.assertNotIn("docs/notes.md", text)
+        self.assertIn(f"answers it in `ci/pipeline.yml`: {self.HOW}", text)
+        prompt = self.ask()["prompt"]
+        self.assertIn("*push matched*", prompt)
+        self.assertIn(f"pushed a change matched to the comment, though not on its lines ({self.HOW})", prompt)
+        self.assertIn("the files a push matched to it answers it in", prompt)
+
+    def test_a_topic_a_push_may_answer_is_judged_after_the_match(self):
+        self.state["threads"]["d1"].update(awaiting="you", last_at="2026-11-05T12:30:00Z")
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.assertEqual(F.needs_verdict(self.state), ["t1"])
+        got = self.ask()
+        self.assertEqual((list(got["items"]), got["topics"], got["held"]), (["push-B"], ["t1"], ["t1"]))
+        self.assertNotIn("\n## t1:", got["prompt"])
+        got = self.ask() if self.store(got["items"], {"push-B": {}})["stored"] else {}
+        self.assertEqual(list(got["items"]), ["t1"])          # judged once the match is in
+
+    def test_a_push_on_the_lines_is_the_fix_at_once_with_no_match(self):
+        self.push("B", 2, [self.ON, self.CI])
+        self.walk()
+        self.assertEqual(self.state.get("to_match"), [])
+        (f,) = F.fixes_of(self.t)
+        self.assertNotIn("matched", f)
+
+    def test_a_rebase_that_changed_none_of_the_author_s_own_code_asks_nothing(self):
+        self.push("B", 2, [self.CI], base="N")
+        self.diffs[("M", "A")] = self.diffs[("N", "B")] = [self.NOTES]
+        self.walk()
+        self.assertEqual(self.state.get("to_match"), [])
+
+    def test_a_rebase_is_put_to_the_match_by_the_author_s_own_files_alone(self):
+        upstream = {"new_path": "web/app.ts", "old_path": "web/app.ts", "diff": "@@ -9 +9 @@\n-p\n+q\n"}
+        self.push("B", 2, [self.CI, upstream], base="N")
+        self.diffs[("M", "A")] = [self.NOTES]
+        self.diffs[("N", "B")] = [self.NOTES, self.CI]
+        self.walk()
+        (r,) = self.state["to_match"]
+        self.assertEqual((r["files"], r["rebase"]), (["ci/pipeline.yml"], True))
+        # Not rebased in git here: the file by its whole change in the MR, or head to head
+        # where that is smaller, said which.
+        with self.patches():
+            (e,) = F.push_files(self.state, self.CTX, r)
+        self.assertEqual((e["path"], e["note"]), ("ci/pipeline.yml", F._WHOLE))
+        self.diffs[("N", "B")] = [self.NOTES, {**self.CI, "diff": self.CI["diff"] + "@@ -9 +9 @@\n-z\n+w\n"}]
+        with self.patches():
+            (e,) = F.push_files(self.state, self.CTX, r)
+        self.assertEqual(e["note"], F._HEAD_TO_HEAD)
+        with self.patches():
+            self.assertIn("came with a rebase", self.ask()["prompt"])
+
+    def test_another_reviewer_s_thread_is_not_put_to_the_match(self):
+        self.state["threads"]["d1"].update(mine=False, author="Brandt, Kim")
+        self.t.update(source="peer", by="Kim")
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.assertEqual(self.state.get("to_match"), [])
+        # Without the mod too, where nobody watches it (`updates` walks then).
+        del self.t["match_walk"]
+        with patch.dict(os.environ, {"REVIEW_UI_DRAWN": "0"}):
+            self.walk()
+        self.assertEqual(self.state.get("to_match"), [])
+
+    def test_a_closed_topic_is_no_candidate_and_a_push_left_with_none_asks_nothing(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.t.update(state="acked", acked_at="2026-11-05T13:00:00Z")
+        self.assertEqual(F.to_match(self.state), [])
+        self.assertIsNone(self.ask().get("prompt"))
+
+    def test_a_change_beside_the_lines_the_match_does_not_name_is_let_go_for_good(self):
+        self.push("B", 2, [self.BESIDE])
+        self.walk()
+        self.assertTrue(F.fixes_of(self.t)[0]["near"])           # listed as a change to its file
+        self.store(self.ask()["items"], {"push-B": {}})
+        self.assertEqual(F.fixes_of(self.t), [])
+        self.assertNotIn("pushed", self.t)
+        # A later verdict that finds the author answered it judged what it was shown, a later
+        # push of theirs, not this one: it does not bring this one back.
+        F.store_verdict(self.state, self.t, "more", "Partly.", case="partly-fixed")
+        F.store_verdict(self.state, self.t, "settled", "Done.")
+        self.assertEqual(F.fixes_of(self.t), [])
+
+    def test_a_verdict_leaves_a_change_beside_the_lines_to_the_match_while_it_waits(self):
+        self.push("B", 2, [self.BESIDE])
+        self.walk()
+        F.store_verdict(self.state, self.t, "settled", "Fine.")
+        self.assertTrue(F.fixes_of(self.t)[0]["near"])
+        self.matched(files=["src/limits.ts"])
+        (f,) = F.fixes_of(self.t)
+        self.assertEqual((f.get("near"), f["matched"], f["paths"]), (None, True, ["src/limits.ts"]))
+
+    def test_a_matched_push_a_verdict_calls_unrelated_is_ruled_out_until_a_later_one_takes_it_back(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.matched()
+        F.store_verdict(self.state, self.t, "wait", "About something else.", unrelated=True)
+        self.assertEqual(F.fixes_of(self.t), [])
+        F.store_verdict(self.state, self.t, "settled", "The pipeline sets it now.")
+        self.assertEqual([f["paths"] for f in F.fixes_of(self.t)], [["ci/pipeline.yml"]])
+
+    def test_a_push_ruled_out_before_matching_is_matched_once_on_catching_up(self):
+        """Walked before pushes were matched: the fix in another file was never seen, and
+        the change beside the lines was ruled out by a verdict. The first walk after puts
+        the pushes since the comment to the match once."""
+        self.push("B", 2, [self.BESIDE, self.CI])
+        self.t["fixes"] = [{"before": "A", "after": "B", "near": True, "off": True}]
+        self.t["fix_walk"] = {"sha": "B", "places": [{"file": "src/limits.ts", "first": 40, "last": 40}]}
+        self.walk()
+        (r,) = self.state["to_match"]
+        self.assertEqual((r["id"], r["candidates"]), ("push-B", ["t1"]))
+        self.matched()
+        (f,) = F.fixes_of(self.t)
+        self.assertEqual((f["matched"], f["paths"], f.get("off")), (True, ["ci/pipeline.yml"], None))
+        self.walk()
+        self.assertEqual(self.state["to_match"], [])
+
+    def test_a_push_a_rejected_move_ruled_out_stays_ruled_out(self):
+        self.t["fixes"] = [{"before": "A", "after": "B", "near": True, "off": "move"}]
+        F.store_verdict(self.state, self.t, "settled", "Fine.")
+        self.assertEqual(F.fixes_of(self.t), [])
+
+    def test_a_match_naming_a_file_it_was_not_asked_about_stores_nothing(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        asked = self.ask()["items"]
+        for answer in ({"t1": {"files": ["src/other.ts"], "how": self.HOW}},
+                       {"t1": {"files": ["ci/pipeline.yml"]}}):
+            self.assertEqual(self.store(asked, {"push-B": answer})["unjudged"], ["push-B"])
+        self.assertEqual(F.fixes_of(self.t), [])
+        self.assertEqual(len(self.state["to_match"]), 1)
+
+    def test_a_topic_the_push_was_not_asked_about_is_left_out_of_its_match(self):
+        # The prompt shows every pending push's topics together, and a real answer named, for
+        # one push, a topic only the other push was asked about: the push's whole answer was
+        # lost, and the push stayed unmatched for good.
+        self.push("B", 2, [self.CI])
+        self.walk()
+        asked = self.ask()["items"]
+        done = self.store(asked, {"push-B": {"t9": {"files": ["ci/pipeline.yml"], "how": self.HOW},
+                                             "t1": {"files": ["ci/pipeline.yml"], "how": self.HOW}}})
+        self.assertEqual(done["stored"], ["push-B"])
+        self.assertEqual([f.get("paths") for f in F.fixes_of(self.t)], [["ci/pipeline.yml"]])
+        self.assertEqual(self.state["to_match"], [])
+
+    def test_a_second_push_matched_to_a_judged_topic_asks_for_its_verdict_again(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.matched()
+        F.store_verdict(self.state, self.t, "more", "Only `MAX`.", case="partly-fixed")
+        self.assertIsNotNone(F.verdict_of(self.state, self.t))
+        self.push("C", 3, [self.CI2])
+        self.walk()
+        asked = self.ask()["items"]
+        self.store(asked, {"push-C": {"t1": {"files": ["ci/pipeline.yml"], "how": "Sets `MIN`."}}})
+        self.assertIsNone(F.verdict_of(self.state, self.t))
+        self.assertEqual([f["after"] for f in F.fixes_of(self.t)], ["B", "C"])
+
+    def test_pushes_one_call_cannot_carry_wait_for_the_next(self):
+        self.push("B", 2, [self.CI])
+        self.push("C", 3, [self.CI2])
+        self.walk()
+        with patch.object(F, "PUSHES_PER_CALL_CHARS", 10):
+            self.assertEqual(list(self.ask()["items"]), ["push-B"])
+
+    def test_a_news_line_stays_while_its_push_waits_for_the_match(self):
+        self.push("B", 2, [self.CI])
+        self.state["pushes"] = [{"head": "B", "from": "A", "url": "u", "topics": [], "at": "x"}]
+        self.walk()
+        self.assertEqual(self.state["to_match"][0]["line"], "B")
+        F.prune_pushes(self.state)
+        self.assertEqual(len(self.state["pushes"]), 1)
+        self.matched()
+        self.assertEqual((len(self.state["pushes"]), self.state["pushes"][0]["matched"]), (1, ["t1"]))
+
+    def test_the_chat_matches_with_one_command(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        text = F.render_to_match(self.state)
+        self.assertIn("- push-B https://gl/g/p/-/merge_requests/7/diffs?diff_id=2&start_sha=A: "
+                      "`ci/pipeline.yml` · may answer t1", text)
+        self.assertIn("findings.py match <push>", text)
+
+        def run(*argv):
+            with patch.object(F, "resolve_state", return_value=(self.CTX, 7, "/s", self.state)), \
+                    patch.object(F, "save"), patch.object(F, "api", return_value={}), \
+                    patch.object(F, "current_user", return_value="kim"), \
+                    patch.object(sys, "argv", ["findings.py", "match", *argv, "--iid", "7"]), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                try:
+                    F.main()
+                except SystemExit as e:
+                    return err.getvalue(), e.code
+            return out.getvalue(), None
+        self.assertEqual(run("push-B", "t1", "--files", "src/other.ts", "--how", self.HOW)[1], 1)
+        self.assertEqual(run("push-B", "t9", "--files", "ci/pipeline.yml", "--how", self.HOW)[1], 1)
+        # A topic closed since it was put to the match is refused, not reported stored.
+        self.t["state"], self.t["acked_at"] = "acked", "2026-11-06T00:00:00Z"
+        self.state["to_match"][0]["candidates"].append("t2")
+        self.state["topics"].append({"id": "t2", "thread_ids": ["d1"], "summary": "x", "state": None, "source": "llm"})
+        self.assertEqual(run("push-B", "t1", "--files", "ci/pipeline.yml", "--how", self.HOW)[1], 1)
+        self.state["topics"].pop()
+        self.state["to_match"][0]["candidates"].remove("t2")
+        self.t.pop("state"), self.t.pop("acked_at")
+        self.assertEqual(run("push-B")[1], 1)
+        out, code = run("push-B", "t1", "--files", "ci/pipeline.yml", "--how", self.HOW)
+        self.assertEqual((out.strip(), code), (f"push-B: answers {F.tref('t1')}", None))
+        self.assertEqual([f["paths"] for f in F.fixes_of(self.t)], [["ci/pipeline.yml"]])
+        self.assertEqual(F.render_to_match(self.state), "")
+        self.push("C", 3, [self.CI2])
+        self.walk()
+        self.assertEqual(run("push-C", "--none"), ("push-C: answers none of its topics\n", None))
+        self.assertEqual(len(F.fixes_of(self.t)), 1)
+
+    def user_fix(self, push="push-B", files=(), how=None, not_its=False):
+        with self.patches():
+            return F.user_fix(self.state, self.CTX, 7, self.t, push, files, how, not_its,
+                              vs=list(self.versions))
+
+    def test_the_user_makes_a_push_the_match_passed_over_a_topic_s_fix_and_it_stands(self):
+        # The match found the push answers nothing; the user knows better. A later verdict
+        # calling it unrelated does not undo what they said.
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.store(self.ask()["items"], {"push-B": {}})
+        self.assertEqual((F.fixes_of(self.t), self.state["to_match"]), ([], []))
+        self.assertEqual(self.user_fix("push-B", ["ci/pipeline.yml"], self.HOW), "push-B")
+        (f,) = F.fixes_of(self.t)
+        self.assertEqual((f["paths"], f["how"], f["after"], f["before"]), (["ci/pipeline.yml"], self.HOW, "B", "A"))
+        self.assertIn("push-B", F.pushed_of(self.state, self.t)["matched"])
+        F.store_verdict(self.state, self.t, "wait", "About something else.", unrelated=True)
+        self.assertEqual(len(F.fixes_of(self.t)), 1)
+
+    def test_the_user_says_a_matched_push_is_not_the_topic_s_fix_and_it_stands(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.matched()
+        self.user_fix("B", not_its=True)                    # by its head commit, too
+        self.assertEqual(F.fixes_of(self.t), [])
+        self.assertIsNone(F.pushed_of(self.state, self.t))     # no news of it either
+        # A verdict that finds the author answered takes a ruled-out push back; not this one.
+        F.store_verdict(self.state, self.t, "settled", "The pipeline sets it now.")
+        self.assertEqual(F.fixes_of(self.t), [])
+        # Nor does a match of the same push asked again.
+        rec = {"id": "push-B", "after": "B", "before": "A", "candidates": ["t1"], "files": ["ci/pipeline.yml"]}
+        F.store_match(self.state, self.CTX, rec, {"t1": {"files": ["ci/pipeline.yml"], "how": self.HOW}})
+        self.assertEqual(F.fixes_of(self.t), [])
+        # The user's word again puts it back.
+        self.user_fix("push-B", ["ci/pipeline.yml"], self.HOW)
+        self.assertEqual(len(F.fixes_of(self.t)), 1)
+
+    def test_the_user_says_a_push_on_the_lines_is_not_the_topic_s_fix(self):
+        self.push("B", 2, [self.ON])
+        self.walk()
+        self.assertEqual(len(F.fixes_of(self.t)), 1)
+        self.user_fix("push-B", not_its=True)
+        self.assertEqual(F.fixes_of(self.t), [])
+        F.store_verdict(self.state, self.t, "settled", "Done.")
+        self.assertEqual(F.fixes_of(self.t), [])
+
+    def test_the_user_s_fix_of_a_push_still_waiting_takes_their_topic_from_the_match_alone(self):
+        self.state["threads"]["d2"] = {**self.state["threads"]["d1"], "file": "src/other.ts", "url": "https://gl/n2"}
+        self.state["topics"].append({"id": "t2", "thread_ids": ["d2"], "summary": "another point",
+                                     "state": None, "source": "llm"})
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.assertEqual([r["candidates"] for r in F.to_match(self.state)], [["t1", "t2"]])
+        self.user_fix("push-B", ["ci/pipeline.yml"], self.HOW)
+        self.assertEqual([r["candidates"] for r in F.to_match(self.state)], [["t2"]])
+        self.assertEqual(len(F.fixes_of(self.t)), 1)
+
+    def test_praise_is_not_put_to_the_match(self):
+        self.t["kind"] = "praise"
+        self.push("B", 2, [self.CI])
+        self.walk()
+        self.assertEqual(F.to_match(self.state), [])
+
+    def test_the_user_s_word_on_a_push_finds_the_news_line_two_pushes_share(self):
+        # Two pushes between two checks: one News line, from before the first to the second.
+        self.state["pushes"] = [{"at": "2026-11-05T13:00:00Z", "head": "C", "from": "A", "topics": []}]
+        self.push("B", 2, [self.CI])
+        self.push("C", 3, [self.NOTES])
+        self.walk()
+        self.user_fix("push-B", ["ci/pipeline.yml"], self.HOW)
+        self.assertEqual([(q["head"], q.get("matched")) for q in self.state["pushes"]], [("C", ["t1"])])
+        self.user_fix("push-B", not_its=True)
+        self.assertEqual([(q["head"], q.get("matched")) for q in self.state["pushes"]], [("C", [])])
+
+    def test_the_fix_command_says_what_is_wrong_with_what_it_was_given(self):
+        self.push("B", 2, [self.CI])
+        self.walk()
+
+        def run(*argv):
+            with self.patches(), patch.object(F, "versions", return_value=list(self.versions)), \
+                    patch.object(F, "resolve_state", return_value=(self.CTX, 7, "/s", self.state)), \
+                    patch.object(F, "save"), patch.object(F, "current_user", return_value="kim"), \
+                    patch.object(sys, "argv", ["findings.py", "fix", *argv, "--iid", "7"]), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                try:
+                    F.main()
+                except SystemExit as e:
+                    return err.getvalue(), e.code
+            return out.getvalue(), None
+        for argv in (("t1", "push-C", "--not"),                                   # no such push
+                     ("t1", "push-B"),                                            # neither
+                     ("t1", "push-B", "--files", "ci/pipeline.yml"),              # no how
+                     ("t1", "push-B", "--files", "src/other.ts", "--how", self.HOW),  # not its file
+                     ("t9", "push-B", "--not")):                                  # no topic
+            with self.subTest(argv=argv):
+                self.assertEqual(run(*argv)[1], 1)
+        self.assertEqual(F.fixes_of(self.t), [])
+        out, code = run("t1", "push-B", "--files", "ci/pipeline.yml", "--how", self.HOW)
+        self.assertIsNone(code)
+        self.assertIn("push-B: ", out)
+        self.assertEqual(len(F.fixes_of(self.t)), 1)
+
+    def test_updates_walks_the_versions_and_tells_the_agent_what_is_left_to_match(self):
+        self.push("B", 2, [self.CI])
+        with self.patches(), patch.dict(os.environ, {"REVIEW_UI_DRAWN": "0"}), \
+                patch.object(F, "resolve_state", return_value=(self.CTX, 7, "/s", self.state)), \
+                patch.object(F, "save"), patch.object(F, "current_user", return_value="kim"), \
+                patch.object(F, "versions", return_value=list(self.versions)), \
+                patch.object(F, "fetch_threads", return_value={}), patch.object(F, "sync"), \
+                patch.object(F, "render_updates", return_value="**1 push(es) since your last review**"), \
+                patch.object(sys, "argv", ["findings.py", "updates", "--iid", "7"]), \
+                redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            F.main()
+        self.assertIn("1 push(es) since", out.getvalue())
+        self.assertNotIn("push-B", out.getvalue())          # the agent's to act on, not to paste
+        self.assertIn("- push-B ", err.getvalue())
+
+    def test_the_sidebar_and_the_viewer_show_a_matched_fix_in_its_own_file(self):
+        with tempfile.TemporaryDirectory() as wt:
+            git = lambda *a: subprocess.run(["git", "-C", wt, *a], check=True,  # noqa: E731
+                                            capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+                git("config", k, v)
+
+            def commit(changes, msg):
+                for path, text in changes.items():
+                    os.makedirs(os.path.dirname(os.path.join(wt, path)), exist_ok=True)
+                    with open(os.path.join(wt, path), "w") as fh:
+                        fh.write(text)
+                git("add", ".")
+                git("commit", "-qm", msg)
+                return git("rev-parse", "HEAD")
+            a = commit({"src/limits.ts": "export const max = 10\n", "ci/pipeline.yml": "MAX: 10\n",
+                        "docs/notes.md": "a\n"}, "base")
+            b = commit({"ci/pipeline.yml": "MAX: 50\n", "docs/notes.md": "b\n"}, "the push")
+            self.versions[0]["head_commit_sha"] = a
+            self.state["threads"]["d1"]["head_sha"] = a
+            self.push(b, 2, [self.CI, self.NOTES])
+            self.walk()
+            asked = self.ask()["items"]
+            self.store(asked, {f"push-{b[:12]}": {"t1": {"files": ["ci/pipeline.yml"], "how": self.HOW}}})
+            F.keep_author_fixes(self.state, wt, 7)
+            with patch.object(F, "get_worktree", return_value=wt):
+                f = F.picked_fix(self.state, self.t)
+            self.assertEqual(f["ends"], (a, b))
+            self.assertEqual(F.fix_refs.stat(wt, f["ends"], f["paths"]), [("ci/pipeline.yml", 1, 1)])
+            self.assertEqual(F.fix_refs.view_args(f["ends"], f["paths"]),
+                             ["diff", f"{a}..{b}", "--", "ci/pipeline.yml"])
+            view = {"file": "ci/pipeline.yml", "line": 1, "side": "new", "rows": [["+", None, 1, "x"]], "at": [1, 1]}
+            with patch.object(F, "resolve_state", return_value=(self.CTX, 7, "/s", self.state)), \
+                    patch.object(F, "get_worktree", return_value=wt), \
+                    patch.object(F, "current_user", return_value="kim"), \
+                    patch.object(F.code_view, "view", return_value=dict(view)), \
+                    patch.object(sys, "argv", ["findings.py", "code", "t1", "--iid", "7"]), \
+                    redirect_stdout(io.StringIO()) as out:
+                F.main()
+            got = json.loads(out.getvalue())
+            # The sidebar opens on the matched file, as the push changed it, the comment's own
+            # file beside it unchanged; the push's other file is not the topic's.
+            self.assertEqual((got["fix_files"], got["file"], got["mode"]),
+                             ([["src/limits.ts", 0, 0], ["ci/pipeline.yml", 1, 1]], "ci/pipeline.yml", "pushed"))
+
+
 FUNC = ["def shipping_cost(order):",
         "    weight = sum(item.weight for item in order.items)",
         "    if weight > order.carrier.limit:",
@@ -5322,7 +5822,7 @@ class TestCodeMovedAway(unittest.TestCase):
         self.assertIn("The commented code moved to `carriers.py`:42 in push 2.", text)
         self.assertNotIn("other.py", text)
         self.assertLess(text.index("--- pricing.py"), text.index("--- carriers.py"))
-        with patch.object(F, "judge_list", return_value={"topics": ["t1"], "own": []}), \
+        with patch.object(F, "judge_list", return_value={"topics": ["t1"], "own": [], "pushes": []}), \
                 patch.object(F, "news_of", return_value=(["push"], None)), \
                 patch.object(F, "render_topic_diff", return_value="DIFF"):
             prompt = F.judge_prompt(self.state, self.CTX, 7)["prompt"]

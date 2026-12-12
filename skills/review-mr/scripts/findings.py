@@ -76,6 +76,8 @@ each only on a person's press):
   proposal [<discussion_id>]   a proposed match as its card (`own-review matched` shows the first)
   settle <discussion_id> merge|separate|link   on the press that answers a proposal
   verdict <t> settled|more|wait --text …   the agent's judgment of the author's answer (its card)
+  match <push> <t…> --files … --how …|--none   the agent's match of a push `updates` lists as
+                 still to match: the topics it answers, in which of its files
   resolve <t>    resolve <t>'s threads and ack it. Only on a person's press
   head           one-line push check (branch tip vs last-reviewed head)
   base           GitLab's own merge-base SHA for this MR (feed to review-branch)
@@ -133,6 +135,13 @@ from lib.mr_common import save as _save                          # noqa: E402
 from lib.snippet import MAX_BACKTRACK, open_construct            # noqa: E402
 
 from lib.mr_common import state_root  # noqa: E402
+
+# Beside this file, which a caller that loads it by path (the paste gate's tests) has not put
+# on the path.
+_SCRIPTS = os.path.dirname(os.path.realpath(__file__))
+if _SCRIPTS not in sys.path:
+    sys.path.append(_SCRIPTS)
+import push_change  # noqa: E402
 
 STATE_ROOT = state_root("review-mr")
 # Where this skill keeps what is its own in a repository (`lib/fix_refs.py`).
@@ -2424,6 +2433,10 @@ def answer_mark(state, t):
     push = pushed_of(state, t)
     if push:
         marks.append(push["to"])          # an answer in code, by the push it came with
+        if push.get("matched"):
+            # Each push matched to it since: a second one is a new answer, though the head
+            # the topic's news was noted at stayed the same.
+            marks.append(push["matched"])
     return hashlib.sha1(json.dumps(marks).encode()).hexdigest()[:12]
 
 
@@ -2575,7 +2588,7 @@ def check_pushes(state, ctx, iid, base):
     def origin(x):
         return comment_origin(x, mr_versions, compare)
 
-    touched, beside = [], []
+    touched = []
     for t in state["topics"]:
         if not t["thread_ids"]:
             continue
@@ -2585,6 +2598,12 @@ def check_pushes(state, ctx, iid, base):
         if not w:
             continue
         p = t.get("pushed")
+        if p and p.get("near"):
+            # Noted before pushes were matched, for changing the comment's file beside its
+            # lines: no news by itself any more. The match decides whether it answers the
+            # topic (`store_match`), which makes it news then.
+            t.pop("pushed")
+            p = None
         sc = t.get("code_seen")
         if sc and sc.get("mark") != decision_mark(state, t):
             # The user acted on the topic after a round showed them this code: whatever a
@@ -2629,31 +2648,23 @@ def check_pushes(state, ctx, iid, base):
         places = ([p for p in walk_places(fw) if not p.get("left")]
                   if fw and fw.get("sha") == since and any(p.get("via") for p in walk_places(fw))
                   else [{"file": x["file"], "first": first, "last": last}])
-        hit = near = False
+        # Only a change to the commented lines is news at once. One elsewhere — beside the
+        # lines, in another file — is the match's to judge (`walk_fixes` notes the push for
+        # it, `store_match` makes it news where it answers the topic): by file alone, a push
+        # named every topic on the file it touched.
+        hit = False
         for q in places:
             d = _file_diff(diffs, q["file"])
             on = code_view.touched((d or {}).get("diff"), q["first"], q["last"])[0]
             if on and authored is not None and q["file"] not in authored:
                 on = False                # the rebase moved it, not the author
             hit = hit or on
-            # The author's push changed the file elsewhere: an answer in code is as often
-            # beside the commented lines as on them (a `.catch` two lines down, a guard
-            # above), so the topic is the user's to look at too, and the agent judges
-            # whether the change concerns it. After a rebase only where the MR's own change
-            # to the file is known to differ: what the target branch brought along is
-            # nobody's answer. Not for another reviewer's thread: nobody judges a push for
-            # one, and a change elsewhere in its file is no news of it.
-            near = near or (not on and bool(((d or {}).get("diff") or "").strip())
-                            and t.get("source") not in ("peer", "author")
-                            and (not rebased or (authored is not None and q["file"] in authored)))
-        near = near and not hit
-        if hit or near:
+        if hit:
+            # The pushes the match found answer it stay named: the verdict reads them so.
             t["pushed"] = {"from": (p or {}).get("from") or w["sha"], "to": head,
-                           "at": now_iso()}
-            if near:
-                t["pushed"]["near"] = True
+                           "at": now_iso(), **({"matched": p["matched"]} if (p or {}).get("matched") else {})}
             t["pushed"]["mark"] = decision_mark(state, t)
-            (beside if near else touched).append(t["id"])
+            touched.append(t["id"])
         elif not p:
             w.update(sha=head, first=a, last=b)
     if seen and seen != head:
@@ -2664,9 +2675,9 @@ def check_pushes(state, ctx, iid, base):
         # size would count the target branch's commits it brought along.
         state.setdefault("pushes", []).append({
             "at": now_iso(), "head": head, "from": seen, "stat": (stat or {}).get("stat"),
-            # The topics whose lines it changed; those it changed beside their lines are
-            # its own once the agent judged it their fix (`push_topics`).
-            "topics": touched, "beside": beside, "rebase": rebased,
+            # The topics whose lines it changed; those it answers elsewhere are its own once
+            # the match found so (`matched`, `store_match`).
+            "topics": touched, "rebase": rebased,
             # What it was rebased onto, for the line that says so.
             "onto": (mr_object(ctx, iid) or {}).get("target_branch") if rebased else None,
             "same": (stat or {}).get("paths") == [],
@@ -2727,7 +2738,8 @@ def store_verdict(state, t, says, text, did=None, asked=None, case=None, unrelat
     if says == "more" and case:
         t["verdict"]["case"] = case
     settle_moves(t, wrong_move)
-    settle_near_fixes(t, says, case, unrelated)
+    settle_near_fixes(t, says, case, unrelated,
+                      waiting={r["after"] for r in to_match(state) if t["id"] in r["candidates"]})
     if says == "wait":
         t["draft"] = None               # waiting is choosing not to send it
         t.pop("draft_on", None)
@@ -2881,14 +2893,16 @@ def news_of(state, t):
 
 
 def push_topics(state, p):
-    """The topics push `p` is news of: those whose lines it changed, and those it changed
-    beside their lines that the agent judged it a fix of (`settle_near_fixes`). A change
-    elsewhere in a comment's file names its topic only then: by file alone, a push named
-    every topic on the file it touched."""
+    """The topics push `p` is news of: those whose lines it changed, and those the match
+    found it answers elsewhere (`store_match`). A change elsewhere names its topic only then:
+    by file alone, a push named every topic on the file it touched. A line noted before
+    pushes were matched names those it changed beside their lines (`beside`) that a verdict
+    judged it a fix of."""
     judged = [t["id"] for t in state["topics"] if t["id"] in (p.get("beside") or [])
               and any(f.get("after") == p.get("head") and not (f.get("near") or f.get("off"))
                       for f in t.get("fixes") or [])]
-    return [t["id"] for t in state["topics"] if t["id"] in (p.get("topics") or []) + judged]
+    named = (p.get("topics") or []) + (p.get("matched") or []) + judged
+    return [t["id"] for t in state["topics"] if t["id"] in named]
 
 
 def inbox_json(state, topics):
@@ -2957,17 +2971,23 @@ def _last_other(state, tid):
 
 def prune_pushes(state):
     """Forget each push that is no news any more: every topic it touched opened since. One
-    not yet linked to its diff stays, for `link_pushes`."""
+    not yet linked to its diff stays, for `link_pushes`, and so does one still to be matched
+    against the topics (`to_match`): the match may make it news of one."""
     flagged = {t["id"] for t in state["topics"] if inbox_of(state, t) in ("new", "fyi")}
+    waiting = {r.get("line") for r in state.get("to_match") or []}
     state["pushes"] = [p for p in state.get("pushes") or [] if not p.get("url")
-                       or flagged & set((p.get("topics") or []) + (p.get("beside") or []))]
+                       or p.get("head") in waiting
+                       or flagged & set((p.get("topics") or []) + (p.get("beside") or [])
+                                        + (p.get("matched") or []))]
 
 
 def judge_list(state):
     """What the mod has judged by one model call (`judge_prompt`): the topics whose answer has
-    no verdict yet, and the user's own comments not matched to a topic yet."""
+    no verdict yet, the user's own comments not matched to a topic yet, and the author's
+    pushes not yet matched against the topics they may answer (`to_match`)."""
     return {"topics": needs_verdict(state),
-            "own": unsettled_own(state) if own_review_closed(state) else []}
+            "own": unsettled_own(state) if own_review_closed(state) else [],
+            "pushes": [r["id"] for r in to_match(state)] if ui.drawn() else []}
 
 
 def _said_by(state, n):
@@ -3006,11 +3026,19 @@ _ANSWER_FORMS = {
         "the author agreed and the change is still to come: the topic goes back to waiting on "
         "them. An item marked *give asked* also takes \"asked\": \"<one sentence: the problem the "
         "comment raised and what it asked for, e.g. `save()` drops its promise, so a failed write "
-        "goes unnoticed; asked for an `await`.>\". An item marked *push beside its lines* may add "
+        "goes unnoticed; asked for an `await`.>\". An item marked *push matched* may add "
         "\"unrelated_push\": true where the pushed change has nothing to do with the comment (with "
         "`wait` where nothing else answers it). An item marked *code moved* may add "
         "\"wrong_move\": true where the code it names as where the commented code went is not "
         "that code: the topic then stays on the comment's file."),
+    "push": (
+        "A push of the author's, to match against the topics listed with it: which of them it "
+        "answers, wherever in the push the answer is (on the commented lines, elsewhere in the "
+        "file, in another file such as a test, a config or a caller). A topic it answers, "
+        "partly answers or attempts to answer: {\"<topic id>\": {\"files\": [\"<a file of the "
+        "push that holds the answer>\", ...], \"how\": \"<one sentence: what in the push answers "
+        "it>\"}, ...}, with only those topics; {} where it answers none. A change that only "
+        "shares a file with a comment answers nothing."),
     "peer": (
         'Another reviewer\'s thread, theirs to settle, which the user watches: {"view": "fyi" | '
         '"needs", "why": "<1-2 sentences: what it says>"}. `needs` only when it is the user\'s '
@@ -3037,14 +3065,246 @@ _ANSWER_FORMS = {
 }
 
 
+def matched_push(state, t):
+    """Whether the push news of `t` is one the match found answers it elsewhere than on its
+    lines (`store_match`), or one noted before matching for changing its file beside them: a
+    verdict may call it unrelated (`settle_near_fixes`)."""
+    p = pushed_of(state, t) or {}
+    return bool(p.get("matched") or p.get("near"))
+
+
+# Not rebased in git, a rebased push's file is shown by its whole change in the MR, or head
+# to head where that is the smaller: either may hold more than the push, and says so.
+_WHOLE = "the file's whole change in the merge request, not only this push's"
+_HEAD_TO_HEAD = ("head to head, smaller than the file's whole change in the merge request: "
+                 "may hold changes the rebase brought from the target branch")
+
+
+def _rebased_patch(state, rec, paths):
+    """`{path: hunks}` of a rebased push's files as the sidebar shows a rebased fix: the head
+    before it rebased onto the new base (`fix_refs.rebased`), diffed against the head it made,
+    in the review worktree; None where the worktree lacks a commit or the rebase conflicts."""
+    wt = get_worktree(state.get("slug") or "", state.get("iid"))
+    if not (wt and os.path.isdir(wt) and all(fix_refs.has_commit(wt, s) for s in
+                                              (rec["before"], rec["after"], rec.get("base")))):
+        return None
+    start = fix_refs.rebased(wt, rec["before"], rec.get("base"))
+    if start == rec["before"]:
+        return None
+    return push_change.split_patch(fix_refs.patch(wt, (start, rec["after"]), paths))
+
+
+def push_files(state, ctx, rec):
+    """The author's own change in push `rec` (a `to_match` record), as `push_change` takes
+    it, or None where GitLab could not say. A rebase: only the files whose own change it
+    changed (`_own_push`), each as the push changed it where the commits are at hand, else
+    by the smaller of its whole change in the MR and its head-to-head diff, said which."""
+    if not rec.get("rebase"):
+        diffs = _compare(ctx, rec["before"], rec["after"])
+        return None if diffs is None else push_change.from_gitlab(diffs)
+    was = _compare(ctx, rec.get("before_base"), rec["before"])
+    now = _compare(ctx, rec.get("base"), rec["after"])
+    if was is None or now is None:
+        return None
+    b, a = _own_files(was), _own_files(now)
+    authored = sorted(p for p in set(b) | set(a) if b.get(p) != a.get(p))
+    whole = {(d.get("new_path") or d.get("old_path")): d for d in now}
+    h2h = {(d.get("new_path") or d.get("old_path")): d for d in _compare(ctx, rec["before"], rec["after"]) or []}
+    names = sorted({q for p in authored for d in (whole.get(p), h2h.get(p)) if d
+                    for q in (d.get("old_path"), d.get("new_path")) if q} | set(authored))
+    rebased = _rebased_patch(state, rec, names)
+    out = []
+    for p in authored:
+        if rebased is not None:
+            meta = whole.get(p) or h2h.get(p) or {"new_path": p}
+            (e,) = push_change.from_gitlab([{**meta, "diff": rebased.get(p, "")}])
+            out.append(e)
+            continue
+        own = push_change.from_gitlab([whole[p]], note=_WHOLE) if p in whole else []
+        head = push_change.from_gitlab([h2h[p]], note=_HEAD_TO_HEAD) if p in h2h else []
+        if own and head and (push_change.changed_lines(head[0]["diff"])
+                             < push_change.changed_lines(own[0]["diff"])):
+            own = []
+        # Its own change gone from the MR (the author undid it): only head to head shows it.
+        out += own or head or push_change.from_gitlab([{"new_path": p, "diff": ""}])
+    return out
+
+
+def push_text(state, ctx, rec):
+    """The author's own change in push `rec` as the model reads it (`push_change.render`)."""
+    files = push_files(state, ctx, rec)
+    if files is None:
+        return ("GitLab could not give this push's change. The files it changed: "
+                + ", ".join(f"`{p}`" for p in rec.get("files") or []) + ".")
+    return push_change.render(files)
+
+
+# The pushes one call matches: their texts together at most this many characters, so a
+# review that catches up on many pushes at once (`note_to_match`) asks in several calls
+# rather than in one too large for the model. Always at least one.
+PUSHES_PER_CALL_CHARS = push_change.TEXT_LIMIT
+
+
+def _pushes_to_ask(state, ctx, iid, ids):
+    """The `to_match` records of `ids` one call asks about, oldest first, each with its text
+    (`push_text`) as `text`."""
+    out, size = [], 0
+    for r in to_match(state):
+        if r["id"] not in ids:
+            continue
+        text = push_text(state, ctx, r)
+        if out and size + len(text) > PUSHES_PER_CALL_CHARS:
+            break
+        out.append({**r, "text": text})
+        size += len(text)
+    return out
+
+
+def _push_items(state, pushes, items, kinds):
+    """The prompt's part for the pushes to match: each with its change, then every topic
+    they may answer once, whole."""
+    if not pushes:
+        return []
+    author = first_name(state.get("author")) or "the author"
+    out = []
+    for r in pushes:
+        items[r["id"]] = r["id"]
+        kinds["push"].append(r["id"])
+        how = (" It came with a rebase onto a new base: only the files whose own change in "
+               "the merge request it changed are here." if r.get("rebase") else "")
+        out += [f"## {r['id']}: a push of {author}'s", "",
+                f"Which of these topics does it answer: {', '.join(r['candidates'])}.{how}", "",
+                judge.fenced("diff", r["text"], push_change.TEXT_LIMIT), ""]
+    out += ["## The topics these pushes may answer", ""]
+    for tid in dict.fromkeys(c for r in pushes for c in r["candidates"]):
+        t = topic_for(state, tid)
+        x = state["threads"].get(t["thread_ids"][0]) or {}
+        # By its whole path: the answer names files of the push, which may share a name.
+        where = (f"{x['file']}:{x['line']}" if x.get("line") else x["file"]) if x.get("file") else MR_LEVEL
+        out += [f"### {tid}: {t.get('summary') or 'a comment'}, on {where}", ""]
+        if t.get("asked"):
+            out += [f"What the comment asked, as recapped before: {t['asked']}", ""]
+        out += [judge.fenced("thread", _whole_threads(state, t)), ""]
+    return out
+
+
+def store_match(state, ctx, rec, matches, by_user=False):
+    """Store what matching push `rec` found (`matches`: `{topic: {"files", "how"}}` for each
+    candidate it answers), as the model call stores it (`judge_store`) and the chat's
+    `match` does. Each topic it answers gets the push as a fix (`matched`, `how`, and as
+    `paths` the files it named, so the sidebar and the viewer show those), and the push as
+    news (`pushed`), named on the push's line in the News box. A candidate it does not answer
+    gets nothing; a record of the push from before matching (`near`) is let go, for a later
+    verdict to take back where it finds the author answered (`settle_near_fixes`). A record
+    the user decided (`by_user`, `user_fix`) is left as they said, unless `by_user`: their
+    word now, which takes any record of the push on the topic, one they let go included, and
+    leaves one that changed the topic's lines as it is, the fix it already was."""
+    at = None
+    line = None
+    for tid in rec["candidates"]:
+        t = topic_for(state, tid)
+        if not t:
+            continue
+        mine = [f for f in t.get("fixes") or [] if f.get("after") == rec["after"]]
+        if not by_user and any(f.get("by_user") or f.get("off") == "user" for f in mine):
+            continue
+        if by_user and any(not (f.get("near") or f.get("beside") or f.get("matched") or f.get("off"))
+                           for f in mine):
+            continue                              # it changed the lines: the fix already
+        old = next((f for f in mine if by_user or f.get("near") or f.get("beside")
+                    or f.get("matched") or ruled_out(f)), None)
+        m = matches.get(tid)
+        if not m:
+            if old and not old.get("off"):
+                # Let go for good: a verdict judges the change it is shown, and a push the
+                # match passed over is not shown, so none can vouch for it. The user can
+                # (`user_fix`).
+                old.update(off=True, ruled_out="match")
+            continue
+        if at is None:
+            at = (push_time(ctx, {"created_at": rec.get("at"), "head_commit_sha": rec["after"]})
+                  if ctx else rec.get("at")) or now_iso()
+        named = set(m["files"]) | {(rec.get("renames") or {}).get(p) for p in m["files"]} \
+            | {n for n, o in (rec.get("renames") or {}).items() if o in m["files"]}
+        f = old if old is not None else {"before": rec["before"], "after": rec["after"], "at": at,
+                                         "url": rec.get("url")}
+        for k in ("near", "beside", "off", "ruled_out", "of", "span"):
+            f.pop(k, None)
+        # The push whole, narrowed to the files named: which of its commits hold the answer
+        # is not known, as it is for one that changed the lines (`its_commits`).
+        f.update(matched=True, how=m["how"], paths=sorted(p for p in named if p),
+                 mixed=bool(rec.get("rebase")), rebase=bool(rec.get("rebase")), commits=None)
+        if by_user:
+            f["by_user"] = True
+        if rec.get("rebase"):
+            f["base"] = rec.get("base")
+        if old is None:
+            fixes = t.setdefault("fixes", [])
+
+            # In push order: a fix is kept and shown by its place among the topic's.
+            def order(g):
+                got = fix_refs.from_diff_url(g.get("url"))
+                return got[1] if got else 0
+            k = next((k for k, g in enumerate(fixes) if order(g) > (rec.get("vid") or 0)), len(fixes))
+            fixes.insert(k, f)
+        news = pushed_of(state, t) or {}
+        t["pushed"] = {"from": news.get("from") or rec["before"],
+                       "to": news.get("to") or state.get("seen_head") or rec["after"],
+                       "at": max(x for x in (news.get("at"), at) if x),
+                       "matched": [*(news.get("matched") or []), rec["id"]]}
+        t["pushed"]["mark"] = decision_mark(state, t)
+        if line is None:
+            line = next((q for q in state.get("pushes") or [] if q.get("head") == rec.get("line")), None)
+        if line is None:
+            # A push from before this check (matched on catching up, or in the chat): a line
+            # of its own, as a check would have made it.
+            line = {"at": at, "head": rec["after"], "from": rec["before"], "stat": rec.get("stat"),
+                    "topics": [], "rebase": bool(rec.get("rebase")), "onto": None, "same": False,
+                    "own": len(rec.get("files") or []) if rec.get("rebase") else None,
+                    "url": rec.get("url")}
+            state.setdefault("pushes", []).append(line)
+        line.setdefault("matched", [])
+        if tid not in line["matched"]:
+            line["matched"].append(tid)
+    if not by_user:                 # the user's word is on one topic: the rest still wait
+        state["to_match"] = [r for r in state.get("to_match") or [] if r["id"] != rec["id"]]
+
+
+def parse_match(rec, a, others="refuse"):
+    """The model's answer `a` for push `rec` as `store_match` takes it; judge.Malformed where
+    it is not one: a match naming no file of the push, or, unless `others` is "ignore", a
+    topic it was not asked about. The model call ignores those: the prompt shows every
+    pending push's topics together, so an answer may name a topic another push was asked
+    about (one this push already is the fix of, by its lines), and the topics it was asked
+    about are still answered. The `match` command refuses them, to say what was mistyped."""
+    out = {}
+    for tid, v in a.items():
+        if tid not in rec["candidates"]:
+            if others == "ignore":
+                continue
+            raise judge.Malformed(f"{tid} was not asked about for {rec['id']}")
+        if not isinstance(v, dict) or not isinstance(v.get("files"), list):
+            raise judge.Malformed(f"no files for {tid}")
+        files = [p for p in v["files"] if isinstance(p, str) and p in (rec.get("files") or [])]
+        if not files:
+            raise judge.Malformed(f"no file of {rec['id']} named for {tid}")
+        out[tid] = {"files": files, "how": judge.text(v, "how")}
+    return out
+
+
 def judge_prompt(state, ctx, iid, skip=()):
     """The prompt the mod sends to the session's model when the update check found news,
     with the material for every item in it, and what each item was asked on (lib/judge.py):
     None where nothing is to judge. `skip`: the items a call failed on before, which the chat
     takes instead."""
     j = {k: [x for x in v if x not in skip] for k, v in judge_list(state).items()}
-    if not (j["topics"] or j["own"]):
+    if not (j["topics"] or j["own"] or j["pushes"]):
         return None
+    pushes = _pushes_to_ask(state, ctx, iid, j["pushes"])
+    # A topic a push asked here may answer is judged once the match is stored (the mod asks
+    # again right after): judged now, its verdict would miss the change the match finds.
+    held = [x for x in j["topics"] if any(x in r["candidates"] for r in pushes)]
+    j["topics"] = [x for x in j["topics"] if x not in held]
     author = first_name(state.get("author")) or "the author"
     me = state.get("me")
     # Who the user is on GitLab: a comment mentioning them is addressed to the user. After the
@@ -3053,7 +3313,7 @@ def judge_prompt(state, ctx, iid, skip=()):
     out = [f"News arrived on GitLab merge request !{iid}, which the user is reviewing: {author} "
            "wrote the merge request, the user is its reviewer. Judge each item below, so that "
            f"its card carries your judgment when the user opens it.{you}", "", judge.RULES, ""]
-    items, kinds = {}, {"answer": [], "peer": [], "author": [], "own": []}
+    items, kinds = {}, {"answer": [], "peer": [], "author": [], "own": [], "push": []}
     for tid in j["topics"]:
         t = topic_for(state, tid)
         items[tid] = answer_mark(state, t)
@@ -3069,17 +3329,17 @@ def judge_prompt(state, ctx, iid, skip=()):
             continue
         kinds["answer"].append(tid)
         kinds_now, _ = news_of(state, t)
-        near = bool((pushed_of(state, t) or {}).get("near"))
-        what = (("the author pushed a change to the file the comment is on, though not to its "
-                 "lines, and said nothing: it may answer the comment from beside it, or be "
-                 "about something else" if near else
+        matched = matched_push(state, t)
+        hows = [f["how"] for f in fixes_of(t) if f.get("matched") and f.get("how")]
+        pushed = ("pushed a change matched to the comment, though not on its lines"
+                  + (f" ({' '.join(hows)})" if hows else "")) if matched else None
+        what = ((f"the author {pushed}, and said nothing" if matched else
                  "the author pushed a change to the lines the comment is on, and said nothing")
                 if kinds_now == ["push"] else
-                "the author answered, and pushed a change to the comment's file (not its lines)"
-                if near else "the author answered")
+                f"the author answered, and {pushed}" if matched else "the author answered")
         moves = moves_said(t)
         marks = [m for m, on in (("give asked", not t.get("asked")),
-                                 ("push beside its lines", near),
+                                 ("push matched", matched),
                                  ("code moved", unjudged_move(t))) if on]
         out += [f"## {tid}: {name or 'an answered comment'}"
                 + (f" (*{'*, *'.join(marks)}*)" if marks else ""), "",
@@ -3089,8 +3349,11 @@ def judge_prompt(state, ctx, iid, skip=()):
         out += ["", judge.fenced("thread", _whole_threads(state, t)), "",
                 "What the author changed since the comment, in the comment's file and wherever "
                 "its code moved:" if moves else
+                "What the author changed since the comment, in the comment's file and the files "
+                "a push matched to it answers it in:" if any(f.get("matched") for f in fixes_of(t)) else
                 "What the author changed in the comment's file since the comment:",
                 judge.fenced("diff", render_topic_diff(state, ctx, iid, tid)), ""]
+    out += _push_items(state, pushes, items, kinds)
     for th in j["own"]:
         kinds["own"].append(th)
         items[th] = "own"
@@ -3106,7 +3369,10 @@ def judge_prompt(state, ctx, iid, skip=()):
             "card draws them as code. " + judge.CARD_VOICE, ""]
     out += [f"- {', '.join(ids)}: {_ANSWER_FORMS[k]}" for k, ids in kinds.items() if ids]
     out += ["", judge.ANSWER]
-    return judge.request("\n".join(out), items, j["topics"], j["own"])
+    asked = judge.request("\n".join(out), items, [*j["topics"], *held], j["own"])
+    # The pushes it matches, and the topics held for after the match: being judged all the
+    # same, as the sidebar says it, though not asked here (`items`).
+    return {**asked, "pushes": [r["id"] for r in pushes], "held": sorted(held)}
 
 
 def judge_fresh(state, item, mark):
@@ -3115,13 +3381,22 @@ def judge_fresh(state, item, mark):
     j = judge_list(state)
     if item in j["own"]:
         return mark == "own"
+    if item in j["pushes"]:
+        return mark == item
     t = topic_for(state, item) if item in j["topics"] else None
     return bool(t) and answer_mark(state, t) == mark
 
 
 def judge_store(state, ctx, iid, item, a):
     """Store the model's answer `a` for `item`, as the chat's own commands store it (`verdict`,
-    `peer`, `propose`, `add --thread`); judge.Malformed where it is not the answer asked for."""
+    `peer`, `propose`, `add --thread`, `match`); judge.Malformed where it is not the answer
+    asked for."""
+    rec = next((r for r in to_match(state) if r["id"] == item), None)
+    if rec:
+        # Read against what was asked: a topic closed since was asked about all the same.
+        asked = next(r for r in state["to_match"] if r["id"] == item)
+        store_match(state, ctx, rec, parse_match(asked, a, others="ignore"))
+        return
     if item in unsettled_own(state):
         x = state["threads"][item]
         summary = judge.text(a, "summary")
@@ -3152,9 +3427,8 @@ def judge_store(state, ctx, iid, item, a):
     did, text = judge.text(a, "did"), judge.text(a, "text")
     asked = judge.text(a, "asked", required=not t.get("asked"))
     case = judge.choice(a, "case", tuple(VERDICT_CASES)) if says == "more" else None
-    near = bool((pushed_of(state, t) or {}).get("near"))
     store_verdict(state, t, says, text, did=did, asked=None if t.get("asked") else asked,
-                  case=case, unrelated=near and a.get("unrelated_push") is True,
+                  case=case, unrelated=matched_push(state, t) and a.get("unrelated_push") is True,
                   wrong_move=unjudged_move(t) and a.get("wrong_move") is True)
 
 
@@ -3781,6 +4055,25 @@ def render_updates(state, ctx, iid):
     return "\n".join(out)
 
 
+def render_to_match(state):
+    """The pushes still to match against the topics they may answer (`to_match`), one line
+    each with its files and its topics, and how to store the match; '' where none waits."""
+    pending = to_match(state)
+    if not pending:
+        return ""
+    out = [f"{len(pending)} push(es) still to match: for each, read the push (its link) and the "
+           "listed topics' threads, then store which topics it answers, wherever in the push "
+           "the answer is (a change that only shares a file with a comment answers nothing):",
+           "  findings.py match <push> <t…> --files <file>,… --how '<one sentence: what in the "
+           "push answers them>'   |   findings.py match <push> --none"]
+    for r in pending:
+        files = r.get("files") or []
+        shown = ", ".join(f"`{f}`" for f in files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
+        out.append(f"- {r['id']}{' (rebase)' if r.get('rebase') else ''} {r.get('url') or ''}: "
+                   f"{shown} · may answer {', '.join(r['candidates'])}")
+    return "\n".join(out)
+
+
 def render_topic_diff(state, ctx, iid, tid, show=False, inline_limit=80):
     """What the author changed for one topic since you posted it, server-side via the
     compare API (force-push-safe): the comment's file, and every file a push moved its code
@@ -3810,6 +4103,9 @@ def render_topic_diff(state, ctx, iid, tid, show=False, inline_limit=80):
     out = [f"**{tref(tid)}** — author changes since you posted "
            f"(`{start[:12]}` → `{(cur or '')[:12]}`)", url]
     out += [f"_{m}_" for m in moves_said(t)]
+    out += [f"_A push matched to it answers it in {', '.join(f'`{p}`' for p in f['paths'])}"
+            + (f": {f['how']}" if f.get("how") else "") + "_"
+            for f in fixes_of(t) if f.get("matched") and f.get("paths")]
     diffs = _compare(ctx, start, cur)
     if diffs is None:
         out.append("_(couldn't fetch the diff — open the URL)_")
@@ -4557,8 +4853,8 @@ def walk_fixes(state, ctx, iid, vs=None):
                 now.append(there)                 # followed, not watched (`walk_places`)
                 continue
             # The change touched the place's file: its lines (`hit`), or elsewhere in it
-            # (`near`, as `check_pushes` notes it: the agent judges whether it concerns the
-            # comment, `settle_near_fixes`). Not for a topic closed (`fixes_closed`): a later
+            # (`near`: listed as a change to the file until the match says whether it answers
+            # the comment, `store_match`). Not for a topic closed (`fixes_closed`): a later
             # change to its file is no answer to it.
             near = not hit and bool((text or "").strip()) and not fixes_closed(state, t)
             if (hit or near) and rebase:
@@ -4747,6 +5043,223 @@ def walk_fixes(state, ctx, iid, vs=None):
 
     for t in state["topics"]:
         walk_topic(t)
+    note_to_match(state, chron, compare, web)
+
+
+# ---------------------------------------------------------------- matching pushes
+#
+# A push that changed a topic's lines is its fix at once (`walk_fixes`). An answer in code is
+# as often elsewhere: beside the lines, in a test, in a config another file reads. So every
+# other push of the author's own code is put to the model with the topics still waiting on
+# the author, and it says which of them the push answers and in which files (`judge_prompt`,
+# or the chat's `match`). What it matched is the topic's fix like a hit, and news of it.
+
+
+def match_candidate(state, t):
+    """Whether a push of the author's may be matched against `t`: the user's own topic,
+    posted, waiting on the author or answered and not closed yet. Not another reviewer's
+    thread nor the MR author's own: nobody judges an answer on one; nor praise, which asks
+    for nothing."""
+    return (bool(t["thread_ids"]) and t.get("state") != "dropped" and t.get("kind") != "praise"
+            and t.get("source") not in INBOUND and not peer_waiting(state, t)
+            and not joined(state, t) and topic_status(state, t) in ("open", "needs_ack"))
+
+
+def to_match(state):
+    """The pushes still to match, oldest first, each with its candidate topics as they stand
+    now: a topic closed or dropped since is none any more, and a push left with none asks
+    nothing."""
+    out = []
+    for r in state.get("to_match") or []:
+        cands = [tid for tid in r["candidates"]
+                 if (t := topic_for(state, tid)) and match_candidate(state, t)]
+        if cands:
+            out.append({**r, "candidates": cands})
+    return out
+
+
+def _comment_version(x, t, chron, compare):
+    """The head of the MR's version `t`'s comment was written on: where its position says,
+    carried back where GitLab moved it on since (`comment_origin`); for a comment on no line,
+    the newest version recorded before it."""
+    if x.get("file") and x.get("line") and x.get("side") == "new" and x.get("head_sha"):
+        return (comment_origin(x, chron, compare) or (x["head_sha"],))[0]
+    said = instant(((x.get("notes") or [{}])[0]).get("at"))
+    before = [v for v in chron if said and instant(v.get("created_at"))
+              and instant(v.get("created_at")) <= said]
+    return before[-1].get("head_commit_sha") if before else (x.get("head_sha") or t.get("start_sha"))
+
+
+def _own_files(diffs):
+    """{path: the file's hunks, headers aside} of a compare: what the author's own change to
+    each file is, told apart across a rebase by comparing it between two versions."""
+    return {(d.get("new_path") or d.get("old_path")): _HUNK_HEADER_RE.sub("", d.get("diff") or "")
+            for d in diffs}
+
+
+def _own_push(prev, cur, compare):
+    """The files of the author's own code the push from version `prev` to `cur` changed, and
+    its size: `{"files": [...], "renames": {new: old}, "stat"}`, `files` empty where it changed
+    none (a pure rebase, a squash, a reword), None where GitLab could not say. After a rebase
+    only the files whose own change differs between the two versions, as `check_pushes`
+    decides it: the rest is what the target branch brought along."""
+    if cur.get("base_commit_sha") == prev.get("base_commit_sha"):
+        diffs = compare(prev.get("head_commit_sha"), cur.get("head_commit_sha"))
+        if diffs is None:
+            return None
+        picked = diffs
+    else:
+        was = compare(prev.get("base_commit_sha"), prev.get("head_commit_sha"))
+        now = compare(cur.get("base_commit_sha"), cur.get("head_commit_sha"))
+        if was is None or now is None:
+            return None
+        b, a = _own_files(was), _own_files(now)
+        authored = {p for p in set(b) | set(a) if b.get(p) != a.get(p)}
+        picked = [d for d in now + was if (d.get("new_path") or d.get("old_path")) in authored]
+        picked = [d for k, d in enumerate(picked)
+                  if (d.get("new_path") or d.get("old_path")) not in
+                  {(e.get("new_path") or e.get("old_path")) for e in picked[:k]}]
+    entries = push_change.from_gitlab(picked)
+    add = sum(1 for d in picked for ln in (d.get("diff") or "").splitlines() if ln[:1] == "+")
+    dele = sum(1 for d in picked for ln in (d.get("diff") or "").splitlines() if ln[:1] == "-")
+    return {"files": push_change.paths(entries),
+            "renames": {e["path"]: e["old_path"] for e in entries
+                        if e.get("old_path") and e["old_path"] != e["path"]},
+            "stat": diffsize.text(len(picked), add, dele) if picked else None}
+
+
+def note_to_match(state, chron, compare, web):
+    """Note each push since a topic's comment that changed the author's own code and not the
+    topic's lines as one to match against it (`state["to_match"]`: a record per push, with
+    the topics it is to be matched against). A push that changed the lines is the topic's
+    fix already (`walk_fixes`), no model needed.
+
+    Each topic keeps the push it got to (`match_walk`), so a push is put to it once. One noted
+    before pushes were matched starts at its comment's version: its pushes since reach the
+    match once, a fix in another file that a verdict had found unrelated to it included.
+    Walked only as far as its fix walk got, so the pushes that changed its lines are known.
+    A topic not waiting (closed, dropped, another reviewer's) walks on without being put to:
+    a push made while it was closed is no answer to it."""
+    if not chron:
+        return
+    at = {v.get("head_commit_sha"): k for k, v in enumerate(chron)}
+    head = chron[-1].get("head_commit_sha")
+    own = {}
+    pending = {r["id"]: r for r in state.get("to_match") or []}
+
+    def line_of(k):
+        return news_line_of(state, chron, k)
+
+    for t in state["topics"]:
+        if not t["thread_ids"] or t.get("state") == "dropped":
+            continue
+        x = state["threads"].get(t["thread_ids"][0]) or {}
+        if "match_walk" not in t:
+            t["match_walk"] = _comment_version(x, t, chron, compare)
+        w = t.get("fix_walk")
+        k, stop = at.get(t["match_walk"]), at.get(w["sha"] if w else head)
+        if k is None or stop is None:
+            continue
+        candidate = match_candidate(state, t)
+        for n in range(k + 1, stop + 1):
+            prev, cur = chron[n - 1], chron[n]
+            after = cur.get("head_commit_sha")
+            hit = any(f.get("after") == after and not (f.get("near") or f.get("beside") or f.get("off")
+                                                       or f.get("matched"))
+                      for f in t.get("fixes") or [])
+            if candidate and not hit:
+                key = (prev.get("head_commit_sha"), after)
+                if key not in own:
+                    own[key] = _own_push(prev, cur, compare)
+                if own[key] is None:
+                    break                         # GitLab could not say: the next check asks
+                if own[key]["files"]:
+                    r = pending.setdefault(f"push-{after[:12]}",
+                                           push_record(prev, cur, own[key], web, line_of(n)))
+                    if t["id"] not in r["candidates"]:
+                        r["candidates"].append(t["id"])
+            t["match_walk"] = after
+    state["to_match"] = sorted(pending.values(), key=lambda r: (r.get("vid") or 0))
+    live = {r["id"] for r in to_match(state)}
+    state["to_match"] = [r for r in state["to_match"] if r["id"] in live]
+
+
+def news_line_of(state, chron, k):
+    """The head of the News box's line that holds the push making version `k` of `chron`
+    (the MR's versions, oldest first): the check that saw it, whose line runs from before it
+    to it or past it, as two pushes between two checks share one line. None where no check
+    saw it."""
+    at = {v.get("head_commit_sha"): n for n, v in enumerate(chron)}
+    best = None
+    for p in state.get("pushes") or []:
+        hi, lo = at.get(p.get("head")), at.get(p.get("from"))
+        if hi is not None and hi >= k and (lo < k if lo is not None else hi == k) \
+                and (best is None or hi < at[best]):
+            best = p["head"]
+    return best
+
+
+def push_record(prev, cur, own, web, line):
+    """The record of the push from version `prev` to `cur` that matching takes (`to_match`,
+    `store_match`): `own` the author's own change in it (`_own_push`), `line` the head of the
+    News box's line that holds it, and the topics it is to be matched against."""
+    after = cur.get("head_commit_sha")
+    return {"id": f"push-{after[:12]}", "before": prev.get("head_commit_sha"), "after": after,
+            "vid": cur.get("id"), "at": cur.get("created_at"),
+            "rebase": cur.get("base_commit_sha") != prev.get("base_commit_sha"),
+            "base": cur.get("base_commit_sha"), "before_base": prev.get("base_commit_sha"),
+            "url": f"{web}/diffs?diff_id={cur.get('id')}&start_sha={prev.get('head_commit_sha')}",
+            **own, "line": line, "candidates": []}
+
+
+def user_fix(state, ctx, iid, t, push, files=(), how=None, not_its=False, vs=None):
+    """The user's word on whether `push` (push-<sha> or a commit hash of the push's head) is
+    `t`'s fix, for when the matching or a verdict got it wrong: with `files` and `how` the push
+    becomes its fix in those files, as a match makes it; with `not_its` every record of the
+    push on `t` is let go, a change to its lines included. Any push of the MR, matched before
+    or not. Either stands against every later judgment (`by_user`): a verdict or a match does
+    not undo what the user said. Returns the push's id; dies where there is no such push."""
+    sha = push[len("push-"):] if push.startswith("push-") else push
+    chron = list(reversed((versions(ctx, iid) if vs is None else vs) or []))
+    k = next((k for k, v in enumerate(chron) if k and sha
+              and (v.get("head_commit_sha") or "").startswith(sha)), None)
+    if k is None:
+        die(f"no push of the merge request made {push}: name it as `updates` or the card's "
+            "diff link does (push-<sha>), or by its head commit")
+    after = chron[k]["head_commit_sha"]
+    rid = f"push-{after[:12]}"
+    for r in state.get("to_match") or []:
+        if r["id"] == rid and t["id"] in r["candidates"]:
+            r["candidates"].remove(t["id"])          # decided: never put to the match again
+    line_head = news_line_of(state, chron, k)
+    if not_its:
+        for f in t.get("fixes") or []:
+            if f.get("after") == after:
+                f.pop("by_user", None)
+                f.update(off="user")
+        p = t.get("pushed") or {}
+        if rid in (p.get("matched") or []):
+            p["matched"].remove(rid)
+        if p and not fixes_of(t):
+            t.pop("pushed")                 # news of a push the user said is not its
+        for line in state.get("pushes") or []:
+            if line.get("head") == line_head:
+                for key in ("matched", "topics"):
+                    if t["id"] in (line.get(key) or []):
+                        line[key].remove(t["id"])
+        return rid
+    own = _own_push(chron[k - 1], chron[k], lambda a, b: _compare(ctx, a, b))
+    if own is None:
+        die("GitLab could not say what the push changed: try again in a moment")
+    rec = push_record(chron[k - 1], chron[k], own, _mr_web(state, ctx, iid), line_head)
+    rec["candidates"] = [t["id"]]
+    try:
+        matches = parse_match(rec, {t["id"]: {"files": list(files), "how": how}})
+    except judge.Malformed as e:
+        changed = ", ".join(rec["files"]) or "none of the author's own files"
+        die(f"{e}: the push changed {changed}")
+    store_match(state, ctx, rec, matches, by_user=True)
+    return rid
 
 
 def fixes_closed(state, t):
@@ -4792,7 +5305,7 @@ def settle_moves(t, wrong=False):
         f.pop("moved_to")
         for g in t["fixes"]:
             if g.get("via") and all(m in v for v in g["via"]):
-                g["off"] = True
+                g["off"] = "move"         # the code's, not a judgment's: no verdict takes it back
         if w:
             w["places"] = [{k: v for k, v in p.items() if not (k == "left" and v == m)}
                            for p in places if m not in p.get("via", [])]
@@ -4818,13 +5331,16 @@ def unjudged_move(t):
 
 def topic_files(state, t):
     """The files `t`'s code has been in: the comment's first, then every file a push moved
-    it to that the agent did not reject, under its name now. What its diff, the judge and
-    the sidebar show of the topic."""
+    it to that the agent did not reject, under its name now, then every file a push matched
+    to it answers it in (`store_match`). What its diff, and so its verdict, shows of the
+    topic: a fix in another file is judged by that file's change."""
     out = [topic_file(state, t)[0]]
     for f in fixes_of(t):
         out += [q["file"] for q in f.get("moved_to") or []]
     if t.get("fix_walk"):
         out += [p["file"] for p in walk_places(t["fix_walk"]) if p.get("via")]
+    for f in fixes_of(t):
+        out += f.get("paths") or [] if f.get("matched") else []
     return [f for k, f in enumerate(out) if f and f not in out[:k]]
 
 
@@ -4844,9 +5360,10 @@ def moves_said(t):
 
 def fixes_of(t):
     """The author's fixes to `t` since its comment, oldest first: one per push that changed
-    its lines (in the comment's file, or wherever a push moved them), or that file where the
-    agent did not find that change to be about something else (`walk_fixes`,
-    `settle_near_fixes`), and not one found only where a move the agent rejected led
+    its lines (in the comment's file, or wherever a push moved them), one the match found
+    answers it elsewhere (`store_match`), or one that changed that file where no judgment
+    found that change to be about something else (`walk_fixes`, `settle_near_fixes`), and
+    not one found only where a move the agent rejected led
     (`settle_moves`). A topic from before they were recorded has its
     one noted push, if any (`t["pushed"]`)."""
     if t.get("fixes"):
@@ -4856,20 +5373,49 @@ def fixes_of(t):
              "legacy": True}] if p.get("from") and p.get("to") else []
 
 
-def settle_near_fixes(t, says, case=None, unrelated=False):
-    """Once the agent judged the answer on `t`: each push noted for changing the comment's
-    file (or one its code moved to) but not its lines is its fix where the verdict found the
-    author did something about
-    the comment, and not its push where it did not (the author only agreed, nothing is
-    fixed, or the agent said the change is about something else). Until then such a push is
-    listed as a change to the file, which is all that is known of it."""
+def ruled_out(f):
+    """Whether fix record `f` was ruled out by a verdict, which a later verdict may take back
+    (`settle_near_fixes`); a record noted before that was told apart is one that changed the
+    comment's file beside its lines (`near`). Not one a match passed over (`store_match`),
+    which no verdict saw, one the user ruled out (`user_fix`), nor one a rejected move ruled
+    out (`settle_moves`): that is the code, not a judgment of the answer."""
+    return (bool(f.get("off")) and f.get("off") not in ("move", "user")
+            and f.get("ruled_out") != "match"
+            and bool(f.get("ruled_out") or f.get("near") or f.get("beside")))
+
+
+def settle_near_fixes(t, says, case=None, unrelated=False, waiting=()):
+    """Once the agent judged the answer on `t`, the pushes noted for it that changed no line
+    of the comment's. Every judgment decides afresh: one that finds the author did something
+    about the comment (`settled`, or `more` with a case other than not-fixed) and does not
+    call the push `unrelated` takes back each such push an earlier judgment ruled out; one
+    that finds nothing done (the author only agreed, nothing is fixed) or calls the push
+    unrelated rules out those still standing, a push matched to the topic only where it is
+    called unrelated. A push still `waiting` for the match (its new head) is the match's to
+    decide, and left alone. A push noted for changing the comment's file beside its lines
+    and never matched is the topic's fix where the verdict finds the author answered, and
+    stays one a judgment made (`beside`), for the next to decide again. What the user said
+    of a push (`user_fix`) no judgment decides again."""
     its = not (unrelated or says == "wait" or case == "not-fixed")
     for f in t.get("fixes") or []:
-        if f.get("near") and not f.get("off"):
+        if f.get("after") in waiting or f.get("by_user") or f.get("off") == "user":
+            continue                              # the match's to decide, or the user's word
+        if f.get("off"):
+            if its and ruled_out(f):
+                for k in ("off", "ruled_out"):
+                    f.pop(k, None)
+                if f.pop("near", None):
+                    f["beside"] = True
+            continue
+        if f.get("matched"):
+            if unrelated:
+                f.update(off=True, ruled_out=True)
+        elif f.get("near") or f.get("beside"):
             if its:
-                f.pop("near")
+                f.pop("near", None)
+                f["beside"] = True
             else:
-                f["off"] = True
+                f.update(off=True, ruled_out=True)
 
 
 def fix_key(t, n):
@@ -5659,6 +6205,27 @@ def main():
     pk.add_argument("how", choices=("merge", "separate", "link"))
     pk.add_argument("--iid", type=int)
 
+    pm = sub.add_parser("match", help="your match of an author's push that `updates` lists as "
+                        "still to match: the topics it answers, or --none")
+    pm.add_argument("push", help="the push, as `updates` names it (push-<sha>)")
+    pm.add_argument("topics", nargs="*", help="the topics it answers, of those listed with it")
+    pm.add_argument("--files", help="comma-separated: the files of the push that hold the answer")
+    pm.add_argument("--how", help="one English sentence: what in the push answers them")
+    pm.add_argument("--none", action="store_true", help="it answers none of the topics listed")
+    pm.add_argument("--iid", type=int)
+
+    pfx = sub.add_parser("fix", help="on the user's word only, where the matching or a verdict "
+                         "got it wrong: <push> is <t>'s fix after all (--files, --how), or is "
+                         "not (--not); any push of the MR, and no later judgment undoes it")
+    pfx.add_argument("topic")
+    pfx.add_argument("push", help="push-<sha> as `updates` or the card's diff link names it, or "
+                     "the push's head commit")
+    pfx.add_argument("--files", help="comma-separated: the files of the push that hold the answer")
+    pfx.add_argument("--how", help="one English sentence: what in the push answers it")
+    pfx.add_argument("--not", dest="not_its", action="store_true",
+                     help="the push is not the topic's fix, a change to its lines included")
+    pfx.add_argument("--iid", type=int)
+
     pp = sub.add_parser("peer", help="the agent's view of another reviewer's thread: for the "
                         "user's information, or needs them")
     pp.add_argument("topic")
@@ -5948,8 +6515,46 @@ def main():
         save(path, state)                 # a current topic it claimed, when none was
     elif cmd == "updates":
         sync(state, fetch_threads(ctx, iid, me, author), ctx, iid)
+        # The pushes still to match against the topics they may answer: noted where versions
+        # are walked, which the update check does where cards are drawn.
+        walk_fixes(state, ctx, iid)
         save(path, state)
         emit(state, render_updates(state, ctx, iid))
+        # Yours to act on, not to paste: on stderr, as `quote`'s notes to you are.
+        pending = render_to_match(state)
+        if pending:
+            print(pending, file=sys.stderr)
+    elif cmd == "match":
+        rec = next((r for r in to_match(state) if r["id"] == args.push), None) or die(
+            f"no push {args.push} waits to be matched; `updates` lists those that do. Where the "
+            "user says a push matched before is a topic's fix, or is not, that is `fix`")
+        if args.none == bool(args.topics):
+            die("name the topics the push answers, or --none where it answers none of them")
+        if args.topics and not (args.files and args.how):
+            die("--files and --how go with the topics it answers")
+        files = [f.strip() for f in (args.files or "").split(",") if f.strip()]
+        try:
+            # Against the topics it may still answer (`to_match`): one closed since is refused
+            # rather than reported stored.
+            matches = parse_match(rec, {tid: {"files": files, "how": args.how} for tid in args.topics})
+        except judge.Malformed as e:
+            die(f"{e}: the topics and files are those `updates` lists with {args.push}")
+        store_match(state, ctx, rec, matches)
+        save(path, state)
+        print(f"{args.push}: " + (f"answers {', '.join(tref(x) for x in matches)}" if matches
+                                  else "answers none of its topics"))
+    elif cmd == "fix":
+        t = topic_for(state, args.topic) or die(f"no topic {args.topic}")
+        if not t["thread_ids"] or t.get("source") in INBOUND or peer_waiting(state, t):
+            die(f"{tref(args.topic)} is no comment of yours: the author's answer on it is not yours to judge")
+        files = [f.strip() for f in (args.files or "").split(",") if f.strip()]
+        if args.not_its == bool(files and args.how):
+            die("give --files and --how where the push is the topic's fix, --not where it is not")
+        rid = user_fix(state, ctx, iid, t, args.push, files, args.how, args.not_its)
+        save(path, state)
+        again = (f" Judge its answer again with this in mind: `verdict {args.topic} …`"
+                 if topic_status(state, t) == "needs_ack" else "")
+        print(f"{rid}: {'not ' if args.not_its else ''}{tref(args.topic)}'s fix, as the user said.{again}")
     elif cmd == "resume":
         # The complete opener for an in-progress review, in one call: pushes since your
         # baseline THEN the overview table THEN the current topic.
