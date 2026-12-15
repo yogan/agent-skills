@@ -196,8 +196,19 @@ const viewOutput = (stdout: string): string => {
 export const viewOf = (stdout: unknown): View | undefined =>
   typeof stdout === 'string' ? oneView(viewOutput(withoutNote(stdout))) : undefined
 
+// A view's text without terminal escapes and control characters. The engine refuses a whole
+// card whose text holds one and draws the raw row instead, and with the card go the step's
+// buttons it hosts. A view can carry a command's output (a failing check's log, coloured by
+// its tool), so nothing the scripts print is trusted to be plain: an escape sequence goes
+// whole, as its bare introducer would leave `[1m` behind, then any control character left
+// but a line break or a tab.
+const ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
+export const printable = (text: string): string =>
+  text.replace(ESCAPE, '').replace(/\r\n/g, '\n').replace(CONTROL, '')
+
 // The view of output that ends on its manifest (`viewOutput`).
-const oneView = (stdout: string): View | undefined => {
+const oneView =(stdout: string): View | undefined => {
   // Every view the scripts print ends on its manifest. Output without a whole one is the
   // model reading a view through `sed`, `head` or `grep`: its own research, not a view.
   // So the manifest is what makes a card: whatever replaces the paste gate's must keep an
@@ -215,7 +226,7 @@ const oneView = (stdout: string): View | undefined => {
     if (at < 0) return undefined
     if (at > 0) text = lines.slice(at).join('\n')
   }
-  text = text.trim()
+  text = printable(text).trim()
   if (!text) return undefined
   // Diff notes have no topic of their own to be research for: the person sees them always.
   if (manifest.notes?.length) {

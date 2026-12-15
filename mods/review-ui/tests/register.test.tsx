@@ -152,6 +152,20 @@ test('a view is drawn as markdown in place of its row, marker gone, on every sur
   }
 })
 
+// A failing check's log on a fix card, coloured by its tool: the engine refuses a card whose
+// text holds a control character, and draws the raw row with the manifest instead.
+test('a view holding a coloured command output is still drawn as a card, the escapes gone', async ($, on) => {
+  engineRow(on)
+  await reviewing($)
+  const log = '```text\nScanning 12 files...\r\n\x1b[1m\x1b[32mSuccess! No issues found.\x1b[m\n\x1b]8;;http://x\x07a link\x1b]8;;\x07\n```'
+  const ui = await $.ui.mount({ ...row('python3 $SD/threads.py quote t1', `${VIEW}\n\n${log}` + manifest({})), surface: 'terminal' })
+  const md = (await ui.findAll({ type: 'Markdown' })).map(m => String(m.text)).join('\n')
+  expect(md).toContain('Scanning 12 files...\nSuccess! No issues found.\na link')
+  expect(/[\x00-\x08\x0b-\x1f\x7f]/.test(md)).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /engine row/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('every view command of both skills is drawn', async ($, on) => {
   engineRow(on)
   await reviewing($)

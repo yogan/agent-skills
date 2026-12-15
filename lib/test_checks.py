@@ -199,6 +199,13 @@ class TestRun(Case):
         stamp = checks.run(self.r.root, rec, ["d.txt"])
         self.assertEqual(stamp["output"], "a.txt,d.txt,")
 
+    def test_a_coloured_output_is_kept_plain(self):
+        """A tool colouring its output into a pipe: the escapes would reach the fix's card,
+        which is then not drawn at all."""
+        rec = self.r.record(tests=r'printf "one\r\n\033[1m\033[32mtwo\033[m\n"; exit 1')
+        self.r.write("a.txt", "one fixed\n")
+        self.assertEqual(checks.run(self.r.root, rec)["output"], "one\ntwo")
+
     def test_a_fix_committed_already_is_measured_from_where_it_starts(self):
         """Committed, its files are none against HEAD: from where it starts they are its own,
         on commits on top and on a branch rewritten alike (a tree difference)."""

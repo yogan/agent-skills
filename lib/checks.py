@@ -435,12 +435,24 @@ def fix_files(root, against="HEAD"):
     return [f for f in out.splitlines() if f]
 
 
+# A terminal's escape sequences, whole, as a tool that colours its output prints them even
+# into a pipe: the output is read by the agent and shown on the fix's card, neither of which
+# draws them, and a card whose text holds a control character is not drawn at all.
+_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _tail(text):
+    """A check's output as kept: plain text, its last TAIL lines."""
+    text = _CONTROL.sub("", _ESCAPE.sub("", text).replace("\r\n", "\n")).rstrip()
+    return "\n".join(text.splitlines()[-TAIL:])
+
+
 def _run(root, cmd, base="HEAD"):
     files = "\n".join(fix_files(root, base))
     r = subprocess.run(["sh", "-c", cmd], cwd=root, capture_output=True, text=True,
                        env=_tools_env(root, **{FIX_FILES: files}))
-    text = (r.stdout + r.stderr).rstrip()
-    return r.returncode == 0, "\n".join(text.splitlines()[-TAIL:])
+    return r.returncode == 0, _tail(r.stdout + r.stderr)
 
 
 def _glob(pattern):
@@ -532,8 +544,7 @@ def _hook(root, event, *args, stdin=None):
             feed = [f"--to-stdin={os.path.join(d, 'stdin')}"]
         r = subprocess.run(["git", "-C", root, "hook", "run", "--ignore-missing", *feed, event,
                             "--", *args], capture_output=True, text=True, env=_tools_env(root))
-    text = (r.stdout + r.stderr).rstrip()
-    return r.returncode == 0, "\n".join(text.splitlines()[-TAIL:])
+    return r.returncode == 0, _tail(r.stdout + r.stderr)
 
 
 def _subject(root, sha):
