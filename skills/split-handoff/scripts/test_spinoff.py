@@ -9,6 +9,7 @@ never really called: `launch` takes the runner and the environment as parameters
 """
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -345,8 +346,127 @@ class TestLaunch(unittest.TestCase):
         self.assertEqual(S.agent_command("go", {}), ["claude", "go"])
 
     def test_opencode_starts_opencode(self):
-        cmd = S.agent_command("go", {"OPENCODE": "1"})
-        self.assertEqual(cmd, ["opencode", "--prompt", "go"])
+        self.assertEqual(S.agent_command("go", {"OPENCODE": "1"}), ["opencode", "--prompt", "go"])
+        self.assertEqual(S.agent_command("go", {"OPENCODE": "1"}, session_id="ses_123"),
+                         ["opencode", "-s", "ses_123", "--prompt", "go"])
+
+    def test_parse_opencode_model(self):
+        self.assertEqual(S.parse_opencode_model("anthropic/claude-sonnet-4-5"),
+                         {"providerID": "anthropic", "id": "claude-sonnet-4-5"})
+        self.assertEqual(S.parse_opencode_model("anthropic/claude-sonnet-4-5#high"),
+                         {"providerID": "anthropic", "id": "claude-sonnet-4-5", "variant": "high"})
+        self.assertEqual(S.parse_opencode_model("openrouter/google/gemini-2.5-pro#medium"),
+                         {"providerID": "openrouter", "id": "google/gemini-2.5-pro",
+                          "variant": "medium"})
+        self.assertEqual(S.parse_opencode_model("anthropic/claude-sonnet-4-5#"),
+                         {"providerID": "anthropic", "id": "claude-sonnet-4-5"})
+        for bad in (None, "", "opus", "/claude", "anthropic/"):
+            with self.subTest(model=bad):
+                self.assertIsNone(S.parse_opencode_model(bad))
+
+    def test_opencode_launch_precreates_session_with_model_and_title(self):
+        calls = []
+        base_run = self.runner(calls, stdout="3 @9")
+
+        def run(argv, **kwargs):
+            if argv[:2] == ["opencode", "api"]:
+                calls.append(argv)
+                return SimpleNamespace(returncode=0,
+                                       stdout=json.dumps({"data": {"id": "ses_abc123"}}),
+                                       stderr="")
+            return base_run(argv, **kwargs)
+
+        p = {**self.P, "title": "rounding", "session": "Fix rounding of recipe weights"}
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                unittest.mock.patch.object(S.tab, "CACHE", os.path.join(d, "titles.json")), \
+                contextlib.redirect_stderr(err):
+            S.launch(p, {"OPENCODE": "1", "TMUX": "1", "TMUX_PANE": "%1"}, run,
+                     model="anthropic/claude-sonnet-4-5")
+        self.assertEqual(err.getvalue(), "")
+        api_call = next(c for c in calls if c[:2] == ["opencode", "api"])
+        self.assertEqual(api_call[:5], ["opencode", "api", "POST", "/api/session", "-d"])
+        self.assertEqual(json.loads(api_call[5]), {
+            "location": {"directory": "/w/app.wt/x"},
+            "model": {"providerID": "anthropic", "id": "claude-sonnet-4-5"},
+            "title": "Fix rounding of recipe weights",
+        })
+        new = next(c for c in calls if c[:2] == ["tmux", "new-window"])
+        self.assertIn("opencode -s ses_abc123 --prompt ", new[-1])
+
+    def test_opencode_launch_passes_model_variant_and_works_outside_tmux(self):
+        calls = []
+
+        def run(argv, **_):
+            calls.append(argv)
+            if argv[:2] == ["opencode", "api"]:
+                return SimpleNamespace(returncode=0,
+                                       stdout=json.dumps({"data": {"id": "ses_var456"}}),
+                                       stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            outcome = S.launch(self.P, {"OPENCODE": "1"}, run,
+                               model="openrouter/google/gemini-2.5-pro#high")
+        self.assertEqual(err.getvalue(), "")
+        api_call = next(c for c in calls if c[:2] == ["opencode", "api"])
+        self.assertEqual(json.loads(api_call[5]), {
+            "location": {"directory": "/w/app.wt/x"},
+            "model": {"providerID": "openrouter", "id": "google/gemini-2.5-pro",
+                      "variant": "high"},
+            "title": "x",
+        })
+        self.assertIn("cd /w/app.wt/x && opencode -s ses_var456 --prompt ", outcome)
+
+    def test_opencode_launch_without_model_skips_api(self):
+        calls = []
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            S.launch(self.P, {"OPENCODE": "1", "TMUX": "1", "TMUX_PANE": "%1"},
+                     self.runner(calls))
+        self.assertEqual(err.getvalue(), "")
+        self.assertFalse(any(c[:2] == ["opencode", "api"] for c in calls))
+        new = next(c for c in calls if c[:2] == ["tmux", "new-window"])
+        self.assertTrue(new[-1].startswith("opencode --prompt "))
+
+    def test_opencode_launch_falls_back_on_unprefixed_model(self):
+        calls = []
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            S.launch(self.P, {"OPENCODE": "1", "TMUX": "1", "TMUX_PANE": "%1"},
+                     self.runner(calls), model="opus")
+        self.assertIn("providerID/modelID", err.getvalue())
+        self.assertFalse(any(c[:2] == ["opencode", "api"] for c in calls))
+        new = next(c for c in calls if c[:2] == ["tmux", "new-window"])
+        self.assertTrue(new[-1].startswith("opencode --prompt "))
+
+    def test_opencode_launch_falls_back_on_api_error(self):
+        cases = (
+            ("nonzero", lambda: SimpleNamespace(returncode=1, stdout="", stderr="server down")),
+            ("oserror", lambda: (_ for _ in ()).throw(FileNotFoundError("opencode"))),
+            ("bad-json", lambda: SimpleNamespace(returncode=0, stdout="not json", stderr="")),
+            ("no-id", lambda: SimpleNamespace(returncode=0, stdout='{"data": {}}', stderr="")),
+        )
+        for label, api_result in cases:
+            with self.subTest(case=label):
+                calls = []
+                base_run = self.runner(calls)
+
+                def run(argv, **kwargs):
+                    if argv[:2] == ["opencode", "api"]:
+                        calls.append(argv)
+                        return api_result()
+                    return base_run(argv, **kwargs)
+
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    outcome = S.launch(self.P, {"OPENCODE": "1", "TMUX": "1", "TMUX_PANE": "%1"},
+                                       run, model="anthropic/claude-sonnet-4-5")
+                self.assertIn("warning:", err.getvalue())
+                self.assertIn("started in tmux window 3", outcome)
+                new = next(c for c in calls if c[:2] == ["tmux", "new-window"])
+                self.assertTrue(new[-1].startswith("opencode --prompt "))
 
     def test_a_checkout_task_is_told_it_shares_the_checkout(self):
         p = {"name": "x", "dir": "/src/skills", "branch": "main", "handoff": "/h/x-handoff.md"}

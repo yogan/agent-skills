@@ -40,6 +40,7 @@ Run: `python3 spinoff.py plan --name fix-rounding --title rounding --branch fix/
      `python3 spinoff.py plan --name migrate-workspace --dir ~/src`
 """
 import argparse
+import json
 import os
 import re
 import shlex
@@ -85,15 +86,66 @@ def handoff_dir(cwd=None):
     return os.path.expanduser(configured) if configured else tempfile.gettempdir()
 
 
-def agent_command(prompt, env=None, model=None, name=None):
+def parse_opencode_model(model):
+    """Parse OpenCode's `providerID/modelID[#variant]` into a `Model.Ref` dict, or None."""
+    if not model:
+        return None
+    base, _, variant = model.strip().partition("#")
+    provider_id, sep, model_id = base.partition("/")
+    if not sep or not provider_id or not model_id:
+        return None
+    ref = {"providerID": provider_id, "id": model_id}
+    if variant:
+        ref["variant"] = variant
+    return ref
+
+
+def create_opencode_session(directory, model, title=None, run=subprocess.run):
+    """Pre-create an OpenCode session in `directory` with `model` (and `title`) via
+    `POST /api/session`, returning its session id, or None on invalid model / API error."""
+    model_ref = parse_opencode_model(model)
+    if not model_ref:
+        print(f"warning: ignoring --model {model!r} for OpenCode "
+              "(expected providerID/modelID[#variant]); using default model", file=sys.stderr)
+        return None
+    payload = {"location": {"directory": directory}, "model": model_ref}
+    if title:
+        payload["title"] = title
+    argv = ["opencode", "api", "POST", "/api/session", "-d", json.dumps(payload)]
+    try:
+        proc = run(argv, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"warning: opencode api failed ({exc}); falling back to default model",
+              file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        print(f"warning: opencode api refused ({detail}); falling back to default model",
+              file=sys.stderr)
+        return None
+    try:
+        data = json.loads(proc.stdout)
+        session_id = data["data"]["id"] if isinstance(data, dict) else None
+    except (ValueError, KeyError, TypeError):
+        session_id = None
+    if not isinstance(session_id, str) or not session_id:
+        print("warning: opencode api returned no session id; falling back to default model",
+              file=sys.stderr)
+        return None
+    return session_id
+
+
+def agent_command(prompt, env=None, model=None, name=None, session_id=None):
     """The same agent that is running this skill, started with `prompt` as its first
     message. OpenCode sets OPENCODE in its tool environment; anything else is Claude Code.
     `model` keeps the new session on the current one's model: without it Claude Code
     starts on the configured default, which an organisation can pin to another model.
+    OpenCode has no `--model` flag on its interactive CLI, so `launch` pre-creates the
+    session via `opencode api` and passes its `session_id` here.
     `name` is the Claude Code session's own name (its prompt box, `/resume`)."""
     env = os.environ if env is None else env
     if env.get("OPENCODE"):
-        return ["opencode", "--prompt", prompt]
+        return ["opencode"] + (["-s", session_id] if session_id else []) + ["--prompt", prompt]
     return (["claude"] + (["--model", model] if model else [])
             + (["--name", name] if name else []) + [prompt])
 
@@ -208,8 +260,12 @@ def launch(p, env=None, run=subprocess.run, model=None):
     it. Returns the line to report; outside tmux, the command for the user to run."""
     env = os.environ if env is None else env
     title = title_of(p)
-    cmd = agent_command(prompt_for(p), env, model, p.get("session") or title)
+    session_name = p.get("session") or title
     where = p.get("worktree") or p["dir"]
+    session_id = None
+    if env.get("OPENCODE") and model:
+        session_id = create_opencode_session(where, model, session_name, run=run)
+    cmd = agent_command(prompt_for(p), env, model, session_name, session_id=session_id)
     # A Claude Code background session has lost both variables; `own_pane` finds the pane
     # it is shown in, where there is one (see lib/tmux.py).
     def lookup(argv):
@@ -295,7 +351,8 @@ def main(argv=None):
                     help="start <main checkout>.wt when the repository keeps no worktrees yet")
     ap.add_argument("--commit-pending", action="store_true",
                     help="with --dir: the side task commits the checkout's uncommitted changes")
-    ap.add_argument("--model", help="model for the new Claude Code session, e.g. this one's")
+    ap.add_argument("--model", help="model for the new session (Claude Code model id, or "
+                    "OpenCode providerID/modelID[#variant])")
     a = ap.parse_args(argv)
     if a.title and len(a.title.strip()) > tab.MAX:
         ap.error(f"--title {a.title!r}: at most {tab.MAX} characters, for the tmux tab bar")
