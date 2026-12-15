@@ -283,6 +283,23 @@ class TestRun(Case):
         stamp = checks.run(self.r.root, rec)
         self.assertFalse(stamp["ok"])
         self.assertIn("b.txt", stamp["output"])
+        # The files checked are not the files there now.
+        self.assertNotEqual(stamp["tree"], checks.snapshot(self.r.root))
+
+    def test_a_failure_keeps_the_files_it_ran_on(self):
+        """A push past a failed check, the person's call, needs to know the files are still
+        the ones the checks failed on: the stamp had no tree."""
+        self.r.hook("pre-commit", FORMAT)
+        rec = self.r.record(tests="exit 1")
+        self.r.write("a.txt", "one fixed   \n")
+        stamp = checks.run(self.r.root, rec)
+        self.assertEqual((stamp["ok"], stamp["failed"]), (False, "all checks"))
+        self.assertEqual(stamp["tree"], checks.snapshot(self.r.root))
+        # Stopped in the early hooks, before the checks: the files as they stopped.
+        rec = self.r.record(pre_commit="exit 1")
+        stamp = checks.run(self.r.root, rec)
+        self.assertEqual((stamp["ok"], stamp["failed"]), (False, "pre-commit hook"))
+        self.assertEqual(stamp["tree"], checks.snapshot(self.r.root))
 
     def test_an_edit_after_the_checks_reads_as_another_tree(self):
         rec = self.r.record()
@@ -353,6 +370,38 @@ class TestPush(Case):
         stamp = self.fix(rec)
         self.push(rec, stamp)
         self.assertEqual(self.r.ran(), ["pre-commit", "pre-push", "pre-commit", "commit-msg", "pre-push"])
+
+    def test_a_fix_whose_checks_failed_runs_the_real_hooks_even_where_trusted(self):
+        """Pushed anyway, no early run passed to stand for the hooks: they run for real."""
+        self.hooks()
+        self.r.record(tests="exit 1")
+        checks.trust(self.r.root)
+        rec = checks.load(self.r.root)
+        self.r.write("a.txt", "one fixed\n")
+        stamp = checks.run(self.r.root, rec)
+        self.assertFalse(stamp["ok"])
+        before = sh(self.r.root, "git", "rev-parse", "HEAD")
+        checks.commit_fixup(self.r.root, rec, stamp, self.r.target, unchecked=True)
+        checks.autosquash(self.r.root, self.r.target, stamp["tree"])
+        checks.push(self.r.root, rec, before, unchecked=True)
+        self.assertEqual(self.r.ran(), ["pre-commit", "pre-push", "pre-commit", "commit-msg", "pre-push"])
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "origin/main^{tree}"), stamp["tree"])
+
+    def test_a_real_hook_failing_on_a_fix_pushed_anyway_stops_it_and_blames_no_record(self):
+        self.r.hook("pre-push", '#!/bin/sh\ncat > /dev/null\n[ -e "{log}.armed" ] && exit 1\ntrue\n')
+        self.r.record(tests="exit 1")
+        checks.trust(self.r.root)
+        rec = checks.load(self.r.root)
+        self.r.write("a.txt", "one fixed\n")
+        stamp = checks.run(self.r.root, rec)
+        open(self.r.log + ".armed", "w").close()
+        before = sh(self.r.root, "git", "rev-parse", "HEAD")
+        checks.commit_fixup(self.r.root, rec, stamp, self.r.target, unchecked=True)
+        checks.autosquash(self.r.root, self.r.target, stamp["tree"])
+        with self.assertRaisesRegex(checks.Stop, "pre-push hook failed"):
+            checks.push(self.r.root, rec, before, unchecked=True)
+        self.assertEqual(sh(self.r.root, "git", "rev-parse", "origin/main"), before)
+        self.assertIsNone(checks.status(self.r.root)[1])
 
     def test_a_hook_that_fails_at_commit_after_passing_early_marks_the_record_wrong(self):
         self.r.hook("pre-commit", '#!/bin/sh\n[ -e "{log}.armed" ] && exit 1\ntrue\n')

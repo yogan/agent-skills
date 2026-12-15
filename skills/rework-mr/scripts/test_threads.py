@@ -2541,6 +2541,15 @@ class TestHandedOverPush(unittest.TestCase):
         T.save.assert_not_called()
         self.assertEqual(fresh["topics"][0]["push_token"], "abcd1234")
 
+    def test_whether_the_checks_may_fail_is_the_press_s_word_not_the_agent_s(self):
+        self.run_push({"id": "t1", "push_token": "abcd1234", "push_unchecked": True},
+                      "--committed", "--token", "abcd1234")
+        self.assertTrue(T.push_fix.call_args.args[6])
+        mock.patch.stopall()
+        self.run_push({"id": "t1", "push_token": "abcd1234"},
+                      "--committed", "--token", "abcd1234", "--unchecked")
+        self.assertFalse(T.push_fix.call_args.args[6])
+
     def test_push_takes_no_resolve(self):
         with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
             self.run_push({"id": "t1", "push_token": "abcd1234"}, "--resolve")
@@ -3800,6 +3809,64 @@ class TestPushFix(unittest.TestCase):
         with self.assertRaisesRegex(T.Handoff, "verify t1"):
             self.push()
         self.checks.commit_fixup.assert_not_called()
+
+    def failed(self):
+        """t1's checks failed on exactly the files there now: a local database missing."""
+        self.t1["checked"] = {"ok": False, "tree": "T1", "record": "R", "ran": ["pre-commit hook"],
+                              "new": [], "failed": "backend checks", "output": "no database"}
+
+    def test_a_fix_whose_checks_failed_is_pushed_anyway_with_the_real_hooks_and_told(self):
+        """A fix that only reworded a comment, one check failing on the person's own machine:
+        they chose to skip it, and the card had no way to push."""
+        self.failed()
+        self.assertEqual(T.checks_of(self.t1), "failed")
+        _, url = T.push_fix(self.ctx, 1, "/state", "t1", unchecked=True)
+        self.assertTrue(self.checks.commit_fixup.call_args.args[4])
+        self.assertTrue(self.checks.push.call_args.args[4])
+        # Its early runs did not pass, so nothing says they stand for the real hooks.
+        self.checks.trust.assert_not_called()
+        self.assertEqual(self.t1["pushes"][-1]["failing"], "backend checks")
+        self.assertNotIn("push_unchecked", self.t1)
+        with mock.patch.object(T, "_git", return_value=""):
+            line = next(x for x in T.story_steps(self.state, self.t1) if "pushed" in x)
+        self.assertIn("You pushed a fix with failing checks (backend checks) · [diff", line)
+
+    def test_a_push_anyway_needs_the_failure_on_exactly_these_files(self):
+        self.failed()
+        self.checks.snapshot.return_value = "OTHER"
+        self.assertEqual(T.checks_of(self.t1), "stale")
+        with self.assertRaisesRegex(T.Handoff, "Files changed since the checks ran"):
+            T.push_fix(self.ctx, 1, "/state", "t1", unchecked=True)
+        self.checks.snapshot.return_value = "T1"
+        self.checks.digest.return_value = "R2"
+        with self.assertRaisesRegex(T.Handoff, "checks changed since they ran"):
+            T.push_fix(self.ctx, 1, "/state", "t1", unchecked=True)
+        self.checks.digest.return_value = "R"
+        self.t1.pop("checked")
+        with self.assertRaisesRegex(T.Handoff, "verify t1"):
+            T.push_fix(self.ctx, 1, "/state", "t1", unchecked=True)
+        # A failure stamped before failures kept their files: nothing says what it ran on.
+        self.t1["checked"] = {"ok": False, "failed": "backend checks", "record": "R"}
+        with self.assertRaisesRegex(T.Handoff, "no failure to push past"):
+            T.push_fix(self.ctx, 1, "/state", "t1", unchecked=True)
+        self.checks.commit_fixup.assert_not_called()
+        self.checks.push.assert_not_called()
+
+    def test_a_push_anyway_handed_over_lets_git_run_the_hooks_and_keeps_the_choice(self):
+        self.failed()
+        self.t1["fix"]["fixup"] = ["abc123 feat: a", "def456 feat: b"]
+        trusted = mock.patch.object(T.checks, "skips_commit_hooks", return_value=True)
+        with trusted, self.assertRaises(T.Handoff) as e:
+            T.push_fix(self.ctx, 1, "/state", "t1", unchecked=True)
+        self.assertIn("pressed Push anyway for t1", str(e.exception))
+        self.assertNotIn("--no-verify", str(e.exception))
+        self.assertTrue(self.t1["push_unchecked"])
+        # The agent's commits made, its push goes on as the press's: unchecked.
+        self.checks._out.side_effect = lambda root, *a: "T1" if a[-1] == "HEAD^{tree}" else "NEW"
+        T.push_fix(self.ctx, 1, "/state", "t1", committed=True, unchecked=True)
+        self.assertTrue(self.checks.push.call_args.args[4])
+        self.assertEqual(self.t1["pushes"][-1]["failing"], "backend checks")
+        self.assertNotIn("push_unchecked", self.t1)
 
     def test_files_changed_since_the_checks_go_back_to_the_agent(self):
         self.checks.snapshot.return_value = "OTHER"
@@ -5111,6 +5178,30 @@ class TestPushFixGit(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), stamp["tree"])
         self.assertIn('You committed it as fixups of "feat: a and b" and "feat: c" instead of the '
                       "new commit planned", self.story())
+
+    def test_a_fix_pushed_anyway_stops_on_a_real_hook_and_never_trusts_the_record(self):
+        """Its checks failed, so its early runs stand for nothing: the repository's own
+        pre-push hook runs, and its failure stops the push as any push's does."""
+        self.r.hook("pre-push", '#!/bin/sh\ncat > /dev/null\n[ -e "{log}.armed" ] && exit 1\ntrue\n')
+        self.r.record(tests="echo no database; exit 1")
+        self.r.write("a.txt", "fixed\n")
+        stamp = T.checks.run(self.r.root, T.checks.load(self.r.root))
+        self.assertFalse(stamp["ok"])
+        self.t1["fix"] = {"did": "d", "fixup": [f"{self.r.target} feat: a and b"], "new": [],
+                          "stat": [], "compare": {}}
+        self.t1["checked"] = stamp
+        open(self.r.log + ".armed", "w").close()
+        anyway = lambda: T.push_fix({"web": "https://gitlab.example/g/p"}, 1, "/state", "t1",
+                                    unchecked=True)
+        with self.assertRaisesRegex(T.Handoff, "pre-push hook failed"):
+            anyway()
+        self.assertEqual(self.log(), ["feat: c", "feat: a and b"])
+        self.assertNotEqual(self.git("rev-parse", "origin/main^{tree}"), stamp["tree"])
+        os.remove(self.r.log + ".armed")
+        anyway()
+        self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), stamp["tree"])
+        self.assertFalse(T.checks.load(self.r.root).get("trusted"))
+        self.assertEqual(self.t1["pushes"][-1]["failing"], "all checks")
 
     def test_the_agent_s_commits_meet_the_commit_msg_hook(self):
         """An untrusted record: the hand-off has git run the hooks, and a message the hook

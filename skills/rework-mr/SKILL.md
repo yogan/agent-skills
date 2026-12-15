@@ -489,7 +489,11 @@ Per topic:
    local checks of the parts of the repository the fix touches (end-to-end tests are CI's), on
    the fix as it will be committed, and stores that they passed; the push runs none of them
    again on the same files. Fix what fails and run it again: a fix is shown only once its
-   checks pass. Where it says this repository's checks are not worked out yet, read the hooks
+   checks pass, unless the user says to skip a failure the fix does not cause (a check that
+   needs a local database, say): then show it as it is. Its card offers Push anyway, which
+   skips only that check and runs the real hooks at commit and push; never push it yourself
+   (without cards, step 4 takes `--unchecked`, on their word). Where it says this
+   repository's checks are not worked out yet, read the hooks
    and files it lists and store your reading as it shows: once per repository, kept until one
    of those files changes.
    **Then, silently, blame the changed hunks** and name the

@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { ReviewState } from '../types'
 import { expect, mock, test } from 'claude-code/testing'
 import { inboxMark } from '../hooks/panel.ts'
-import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, endOf, explainerPrompt, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, proposePrompt, sentenceOf, untilOf, waitingOf } from '../hooks/review.ts'
+import { boxLookOf, buttonsFor, CI_PROMPT, HUNK_PROBE_MS, didText, endOf, explainerPrompt, iconOf, inboxOf, isMergeWatched, judgingOf, kindCheck, notesOn, outcomeOf, proposePrompt, sentenceOf, untilOf, waitingOf } from '../hooks/review.ts'
 import { BAR_LOWER, BAR_UPPER, barPaint, type BarLook, type BarSpec } from '../hooks/sidebar.ts'
 
 // The test runtime's timer, which the engine's types leave out (a mod has no timers of its own).
@@ -4327,6 +4327,50 @@ test('rework-mr: a fix whose checks have not passed offers no push', async ($, o
   expect(w.prompts[0]).toContain('verify t1')
 })
 
+test('rework-mr: a fix whose checks failed on these files can be pushed anyway, never as the recommendation', async ($, on) => {
+  // Real run: a fix that only reworded a comment, one check failing for want of a local
+  // database; the person chose to skip it, and the card offered no way to push.
+  const fixed = reworkTopic('t1', 'fixed', { checks: 'failed' })
+  const w = world(on, [reworkState('t1', [fixed]), reworkState('t1', [{ ...fixed, step: 'reply', pushed: true }])],
+    { push: { stdout: 'pushed the fix for t1 with failing checks (backend checks): https://gitlab.example/d' } })
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Fix the checks', 'Review in hunk', 'Push anyway', 'Show sidebar'])
+  await ui.press({ key: 'push-anyway' })
+  await ui.unmount()
+  const push = w.ran.find(r => r.argv[2] === 'push')
+  expect(push?.argv.slice(2).join(' ')).toBe('push t1 --unchecked --iid 42')
+  expect(await isPress(w, push?.env)).toBe(true)
+  expect(w.prompts).toEqual([])
+})
+
+// Stale checks offer none either: 'a fix whose checks have not passed offers no push'.
+test('rework-mr: checks not run offer no push anyway', async ($, on) => {
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: null })])])
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Run the checks', 'Review in hunk', 'Show sidebar'])
+  await ui.unmount()
+})
+
+test('rework-mr: a push anyway stopped on commits the remote holds takes them in, still anyway', async ($, on) => {
+  const w = world(on, [reworkState('t1', [reworkTopic('t1', 'fixed', { checks: 'failed', push_behind: true })])])
+  await openRework($, w, reworkView('t1'))
+  const ui = await mountStep($, 'terminal')
+  expect(await labels(ui)).toEqual(['Fix the checks', 'Review in hunk', 'Take in and push anyway', 'Show sidebar'])
+  await ui.press({ key: 'take-in-anyway' })
+  await ui.unmount()
+  expect(w.ran.map(r => r.argv.slice(2).join(' '))).toContain('push t1 --take-in --unchecked --iid 42')
+})
+
+test('a push anyway is told with the checks that failed, as the story tells it', () => {
+  const press = { kind: 'push', unchecked: true } as const
+  expect(outcomeOf(press, 'pushed the fix for t1 with failing checks (backend checks): https://gitlab.example/d', '10:00'))
+    .toMatchObject({ text: 'You pushed a fix with failing checks (backend checks)', url: 'https://gitlab.example/d', label: 'diff' })
+  expect(outcomeOf({ kind: 'push' }, 'pushed the fix for t1: https://gitlab.example/d')?.text).toBe('You pushed a fix')
+  expect(didText(press, 't1')).toBe('t1: pushed the fix with its checks failing')
+})
+
 test('rework-mr: Ack and push only pushes, with no model turn, and the next card offers what to say', async ($, on) => {
   const fixed = reworkTopic('t1', 'fixed', { checks: 'passed' })
   const w = world(on, [reworkState('t1', [fixed]), reworkState('t1', [{ ...fixed, step: 'reply', pushed: true }])],
@@ -5337,7 +5381,7 @@ test('every step button has its icon, one per action in both skills', () => {
     'Follow up', 'Follow up', 'Fix it', 'Fix instead…', 'Change plan…', 'Propose a plan', 'Explain',
     'Explain further', 'Analyse more', 'Post', 'Send follow-up', 'Post + resolve',
     '“Fixed” + resolve', 'Check my post', 'Check again', 'Keep as posted', 'Review in hunk',
-    'Redo…', 'Run the checks', 'Fix the checks', 'Push', 'Push and resolve', 'Drop', 'Summarize', 'Merge into t3',
+    'Redo…', 'Run the checks', 'Fix the checks', 'Push', 'Push and resolve', 'Push anyway', 'Take in and push anyway', 'Drop', 'Summarize', 'Merge into t3',
     'Keep separate', 'Link as t3\'s comment', 'Judge', 'Ack', 'Accept', 'Accept + resolve', 'Resolve',
     'Not enough…', 'Wait for author', 'Nothing to add', 'Seen', 'Generate explainer',
     'My review is done', 'Next', 'Close', 'Analyse', 'Apply edit', 'Approve MR']

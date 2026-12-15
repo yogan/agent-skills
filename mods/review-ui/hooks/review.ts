@@ -38,8 +38,10 @@ export type Press =
   // rework-mr: the checked fix committed as a fixup, squashed and force-pushed by the
   // script, with no model turn. Only that: what is said in the thread is the next card's.
   // `take_in`: a push that stopped on commits the remote holds and the branch lacks (a
-  // suggestion applied on GitLab) puts them on top of the fix's first.
-  | { kind: 'push'; take_in?: true }
+  // suggestion applied on GitLab) puts them on top of the fix's first. `unchecked`: a fix
+  // whose checks failed, pushed anyway on the person's word: the failed check is skipped, the
+  // repository's real hooks run at commit and push.
+  | { kind: 'push'; take_in?: true; unchecked?: true }
   // rework-mr: a fix made while another topic was current, kept in git and taken out of the
   // working tree, the plan as agreed, and back to that topic; the fix returns with its own.
   | { kind: 'aside' }
@@ -257,6 +259,7 @@ const ICON: Record<string, string> = {
   'Redo…': '\u{F099B}', // md-restore
   'Run the checks': '\u{F0096}', 'Fix the checks': '\u{F0096}', // md-flask_outline
   'Push': '\u{F0552}', 'Push and resolve': '\u{F0552}', 'Ack and push': '\u{F0552}', 'Take in and push': '\u{F0552}', // md-upload
+  'Push anyway': '\u{F0552}', 'Take in and push anyway': '\u{F0552}', // md-upload
   'Put aside': '\u{F125A}', // md-archive_arrow_down_outline
   'Drop': '\u{F0A7A}', // md-trash_can_outline
   'Summarize': '\u{F0279}', // md-format_list_bulleted
@@ -756,10 +759,15 @@ const reworkButtons = (review: ReviewState): BandButton[] => {
       // is looked at before it is pushed.
       const hunk: BandButton = { key: 'hunk', label: 'Review in hunk', press: { kind: 'hunk' }, ...(topic.differs && !isOpen ? { isPrimary: true as const } : {}) }
       if (topic.checks !== 'passed') {
-        // Push only for a fix whose checks passed on exactly these files.
+        // Push for a fix whose checks passed on exactly these files, or, the person's call
+        // and never the recommendation, past checks that failed on exactly these files (a
+        // check that needs what only their machine lacks): stale or unrun checks say nothing.
         const again: BandButton = { key: 'check', label: topic.checks === 'failed' ? 'Fix the checks' : 'Run the checks',
           press: ask(`Run the checks for ${t} (\`verify ${t}\`), fix what fails, and show the fix again.`), isPrimary: true }
-        bs = [again, hunk]
+        const anyway: BandButton = topic.push_behind
+          ? { key: 'take-in-anyway', label: 'Take in and push anyway', press: { kind: 'push', take_in: true, unchecked: true } }
+          : { key: 'push-anyway', label: 'Push anyway', press: { kind: 'push', unchecked: true } }
+        bs = [again, hunk, ...(topic.checks === 'failed' ? [anyway] : [])]
       } else {
         // "Ack": the person approves the change; the press pushes it and does nothing else.
         const isReviewFirst = topic.differs === true && !isOpen
@@ -859,7 +867,7 @@ export const argsFor = (press: Press, topic: string, card: ReviewCard | null): s
     case 'hunk-pushed':
       return ['hunk-show', topic, '--pushed', ...(press.push ? ['--push', String(press.push)] : [])]
     case 'push':
-      return ['push', topic, ...(press.take_in ? ['--take-in'] : [])]
+      return ['push', topic, ...(press.take_in ? ['--take-in'] : []), ...(press.unchecked ? ['--unchecked'] : [])]
     case 'aside':
       return ['drop-fix', topic, '--aside', '--why', 'made while another topic was current; put aside for later']
     case 'drop':
@@ -956,9 +964,12 @@ export const outcomeOf = (press: Press, stdout: string, now?: string, wasPosted 
         ? { icon: iconOf(button) ?? null, when: now ?? null, text: 'You', url, label: verb, isInline: true, ...(press.resolve ? { after: 'and resolved it' } : {}) }
         : said(button, `You ${verb}${press.resolve ? ' and resolved it' : ''}`)
     }
-    case 'push':
-      // One wording for a push, the story's: "You pushed a fix".
-      return said('Push', 'You pushed a fix', { label: 'diff' })
+    case 'push': {
+      // One wording for a push, the story's: "You pushed a fix", and the checks that failed
+      // on one pushed anyway, as the script printed them (threads.py's `story_steps`).
+      const failing = /with failing checks \(([^)\n]*)\)/.exec(stdout)?.[1]
+      return said('Push', `You pushed a fix${failing ? ` with failing checks (${failing})` : ''}`, { label: 'diff' })
+    }
     case 'aside':
       return said('Put aside', 'You put it aside, kept in git for later')
     case 'apply-edit':
@@ -993,7 +1004,7 @@ export const didText = (press: Press, topic: string, into?: string): string => {
   if (press.kind === 'post' && press.early) return `${topic}: posted the reply ahead of its fix; the fix follows`
   if (press.kind === 'hunk') return `${topic}: opened the fix in the Hunk window`
   if (press.kind === 'hunk-pushed') return `${topic}: opened the pushed fix in the Hunk window`
-  if (press.kind === 'push') return `${topic}: ${press.take_in ? 'took in the commits the remote held, on top of the fix, and pushed' : 'pushed the fix'}`
+  if (press.kind === 'push') return `${topic}: ${press.take_in ? 'took in the commits the remote held, on top of the fix, and pushed' : 'pushed the fix'}${press.unchecked ? ' with its checks failing' : ''}`
   if (press.kind === 'aside') return `${topic}: put its fix aside (kept in git, the working tree as before), to come back when ${topic} is next; the plan stands`
   if (press.kind === 'post' && press.fixed) return `${topic}: posted “Fixed” with the diff link${press.resolve ? ' and resolved the thread' : ''}`
   if (press.kind === 'post' && press.resolve) return `${topic}: posted the reply and resolved the thread`

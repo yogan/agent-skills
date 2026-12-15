@@ -1386,7 +1386,9 @@ const cardForCurrent = async ($: EngineInterface) => {
   const isSameFace = !host?.face || !r.face || host.face === r.face
   if (host?.topic === r.current && (!host.step || host.step === now?.step) && isSameFace) return
   if (host?.topic === r.current && host.step === 'fixed' && now?.pushed && !(await read($, outcomes))[host.id]) {
-    const done = outcomeOf({ kind: 'push' }, now.diff_url ?? '', await pressTime($))
+    // Told as the script's own output tells it, the checks of a push anyway included.
+    const failing = now.pushed_failing ? ` with failing checks (${now.pushed_failing})` : ''
+    const done = outcomeOf({ kind: 'push' }, `${now.diff_url ?? ''}${failing}`, await pressTime($))
     if (done) await update($, outcomes, m => ({ ...m, [host.id]: done }))
   }
   await showStep($, s, r)

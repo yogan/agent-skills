@@ -496,9 +496,15 @@ def run(root, record, new=(), base="HEAD"):
     them, or a branch a rewrite replaced), so it runs what the same change uncommitted
     would. Returns a
     stamp: `{"ok", "tree", "record", "ran", "new"}`, with `"failed"` and `"output"` where
-    one failed."""
+    one failed. A failed stamp's tree is the files as they were checked (those the early
+    hooks left, where they got that far), so a push past the failure, the person's to choose,
+    can tell the files are still the ones shown; it stands for no check passing."""
     new = list(new)
     stamp = {"ok": False, "tree": None, "record": digest(record), "ran": [], "new": new}
+
+    def stopped(name, out):
+        stage(root, new)
+        return {**stamp, "tree": _out(root, "write-tree"), "failed": name, "output": out}
     stage(root, new)
     early = [h for h in record["hooks"] if h.get("early")]
     for _ in range(PASSES):
@@ -506,12 +512,12 @@ def run(root, record, new=(), base="HEAD"):
         for h in (h for h in early if h["rewrites"]):
             ok, out = _run(root, h["early"], base)
             if not ok:
-                return {**stamp, "failed": f"{h['event']} hook", "output": out}
+                return stopped(f"{h['event']} hook", out)
         stage(root, new)
         if _out(root, "write-tree") == before:
             break
     else:
-        return {**stamp, "failed": "hooks", "output": f"the hooks still changed files after {PASSES} runs"}
+        return stopped("hooks", f"the hooks still changed files after {PASSES} runs")
     tree = _out(root, "write-tree")
     steps = [(f"{h['event']} hook", h["early"]) for h in early if not h["rewrites"]]
     steps += [(f"{p['name']} checks", p["run"]) for p in parts_for(record, fix_files(root, base))]
@@ -519,11 +525,11 @@ def run(root, record, new=(), base="HEAD"):
     for name, cmd in steps:
         ok, out = _run(root, cmd, base)
         if not ok:
-            return {**stamp, "ran": ran, "failed": name, "output": out}
+            return {**stamp, "tree": tree, "ran": ran, "failed": name, "output": out}
         ran.append(name)
     stage(root, new)
     if _out(root, "write-tree") != tree:
-        return {**stamp, "ran": ran, "failed": "checks",
+        return {**stamp, "tree": tree, "ran": ran, "failed": "checks",
                 "output": "files changed while the checks ran: " + ", ".join(fix_files(root, tree))}
     return {**stamp, "ok": True, "tree": tree, "ran": ran}
 
@@ -551,24 +557,27 @@ def _subject(root, sha):
     return _out(root, "log", "-1", "--format=%s", sha) or ""
 
 
-def commit_fixup(root, record, stamp, target):
+def commit_fixup(root, record, stamp, target, unchecked=False):
     """Commit the staged fix as a fixup of `target`. The hooks run ahead of time are left
-    out where the record is trusted; what has no early run runs now. Raises Stop."""
+    out where the record is trusted; what has no early run runs now. `unchecked`: a fix
+    pushed though its checks failed, whose early runs stand for nothing, so the real hooks
+    run. Raises Stop."""
     stage(root, stamp.get("new") or [])
     if _out(root, "write-tree") != stamp["tree"]:
         raise Stop("the files to commit are not the ones the checks ran on")
     trusted = record.get("trusted")
     pre = hook_of(record, "pre-commit")
-    if pre and not (trusted and ahead(pre)):
+    if pre and (unchecked or not (trusted and ahead(pre))):
         ok, out = _hook(root, "pre-commit")
         if not ok:
-            if ahead(pre):
+            if ahead(pre) and not unchecked:
                 mark_wrong(root, "the pre-commit hook failed at commit though its early run passed")
             raise Stop(f"the pre-commit hook failed:\n{out}")
         stage(root, stamp.get("new") or [])
         if _out(root, "write-tree") != stamp["tree"]:
-            mark_wrong(root, "the pre-commit hook changed files its early run had left")
-            raise Stop("the pre-commit hook changed files the checks had passed; nothing was committed")
+            if not unchecked:
+                mark_wrong(root, "the pre-commit hook changed files its early run had left")
+            raise Stop("the pre-commit hook changed files the checks ran on; nothing was committed")
     gitdir = _path(root, _out(root, "rev-parse", "--git-dir"))
     msg = os.path.join(gitdir, "REWORK_FIXUP_MSG")
     with open(msg, "w") as fh:
@@ -872,11 +881,11 @@ def take_in(root, before, want=None):
     return theirs
 
 
-def push(root, record, before, want=None):
+def push(root, record, before, want=None, unchecked=False):
     """Force-push the branch to its upstream, `before` the commit it was rewritten from. The
     pre-push hook runs here only where the record is not trusted yet or has no early run for
-    it. `want` as for `upstream`. Raises Stop, Behind where the upstream holds commits
-    `before` lacks."""
+    it, or the fix's checks failed (`unchecked`, as for `commit_fixup`). `want` as for
+    `upstream`. Raises Stop, Behind where the upstream holds commits `before` lacks."""
     branch, up, remote, rbranch = upstream(root, want)
     theirs = _out(root, "rev-parse", "@{u}")
     # What --force-if-includes stands for. First without the reflogs it reads: what the
@@ -894,13 +903,13 @@ def push(root, record, before, want=None):
         raise Behind(f"{up} has commits your branch does not, so nothing is pushed:\n"
                      + "\n".join(f"- {x}" for x in lacking(root, theirs, before)))
     pre = hook_of(record, "pre-push")
-    if pre and not (record.get("trusted") and ahead(pre)):
+    if pre and (unchecked or not (record.get("trusted") and ahead(pre))):
         url = _out(root, "remote", "get-url", "--push", remote) or remote
         head = _out(root, "rev-parse", "HEAD")
         ok, out = _hook(root, "pre-push", remote, url,
                         stdin=f"refs/heads/{branch} {head} refs/heads/{rbranch} {theirs or '0' * 40}\n")
         if not ok:
-            if ahead(pre):
+            if ahead(pre) and not unchecked:
                 mark_wrong(root, "the pre-push hook failed at push though its early run passed")
             raise Stop(f"the pre-push hook failed; nothing is pushed:\n{out}")
     lease = f"--force-with-lease=refs/heads/{rbranch}:{theirs}" if theirs else "--force-with-lease"

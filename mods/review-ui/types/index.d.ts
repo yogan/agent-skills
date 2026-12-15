@@ -66,6 +66,8 @@ export type ReviewTopic = {
   outcome?: string | null
   pushed?: boolean
   diff_url?: string | null
+  // rework-mr: the checks that failed on its latest push, where the person pushed it anyway.
+  pushed_failing?: string | null
   // rework-mr: the reply about the pushed fix is posted (for its current push), and the
   // reviewer accepted the fix since, asking nothing more: it is only to resolve.
   fix_replied?: boolean

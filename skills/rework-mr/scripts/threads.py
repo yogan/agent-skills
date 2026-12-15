@@ -51,6 +51,7 @@ Subcommands:
   verify <t>  run the checks on <t>'s fix: its hooks ahead of time, then the fast local
               checks of the parts of the repository it touches
   push <t>    commit the checked fix as a fixup, squash and force-push, store the diff URL
+              (`--unchecked`: one whose checks failed, on the user's Push anyway)
   check-handles   internal — used by guard-reply.sh, no MR context needed
 """
 
@@ -1587,14 +1588,16 @@ def fixes_of(t):
     that link may show more than the fix (a push recorded before pushes were kept one by
     one, or one that carried a rebase or other commits along), `rebase` where the push came
     with a rebase, `differs` how the fix differed from the plan agreed, where the agent said
-    it did, `differs_at` when it said so, and `layout` how the commits the agent made for it
-    differed from the ones its card named."""
+    it did, `differs_at` when it said so, `layout` how the commits the agent made for it
+    differed from the ones its card named, and `failing` the checks that failed on a fix
+    the user pushed anyway."""
     out = []
     for n, p in enumerate(t.get("pushes") or [], 1):
         out.append({"pushes": [n], "before": p["before"], "start": p.get("start"),
                     "after": p["after"], "url": p.get("url"), "mixed": not p.get("clean"),
                     "at": p.get("at"), "differs": p.get("differs"), "differs_at": p.get("differs_at"),
-                    "rebase": bool(p.get("rebase")), **({"layout": p["layout"]} if p.get("layout") else {})})
+                    "rebase": bool(p.get("rebase")), **({"layout": p["layout"]} if p.get("layout") else {}),
+                    **({"failing": p["failing"]} if p.get("failing") else {})})
     return out
 
 
@@ -1771,7 +1774,10 @@ def story_steps(state, t, close=None):
     fixes = (kept_fixes(state, t) or [{"url": t["diff_url"]}]) if is_pushed_fix(t) or t.get("pushes") else []
     for k, f in enumerate(fixes, 1):
         nth = f" (push {k})" if len(fixes) > 1 else ""
-        events.append({"at": f.get("at"), "icon": ui.PUSHED_ICON, "text": f"You pushed a fix{nth}{said(f)}"})
+        # Pushed anyway, the checks that failed on it stay part of the story.
+        failing = f" with failing checks ({f['failing']})" if f.get("failing") else ""
+        events.append({"at": f.get("at"), "icon": ui.PUSHED_ICON,
+                       "text": f"You pushed a fix{nth}{failing}{said(f)}"})
         if f.get("differs"):
             # What the fix did beyond or instead of the plan stays part of the story once it
             # is pushed: the reviewer has not been told yet, and "Fixed" alone would not. By
@@ -2555,6 +2561,8 @@ def state_json(state):
             "outcome": t.get("outcome") or ("fix" if t.get("decision") else None),
             "pushed": bool(t.get("diff_url")),
             "diff_url": t.get("diff_url"),
+            # The checks that failed on its latest push, where the user pushed it anyway.
+            "pushed_failing": (fixes_of(t) or [{}])[-1].get("failing"),
             # The reply about the pushed fix is posted (for its current push), and the
             # reviewer accepted the fix since, asking nothing more: it is only to resolve.
             "fix_replied": fix_replied(t),
@@ -2930,7 +2938,7 @@ def start_fix_round(t, keep_checks=False):
     on the new fix itself (a fix shown on a plan that was to reply only)."""
     if (t.get("outcome") or "fix") == "fix" and t.get("diff_url"):
         for k in ("diff_url", "fix", *(() if keep_checks else ("checked",)), "push_token",
-                  "push_from", "push_committed", "push_stopped", "handed_from", "reply_early", "post_differs",
+                  "push_unchecked", "push_from", "push_committed", "push_stopped", "handed_from", "reply_early", "post_differs",
                   "early_posted", "reply_posted", "reply_posted_for", "fix_lost"):
             t.pop(k, None)
         if not t.get("reply_for"):
@@ -3189,8 +3197,8 @@ def drop_fix(state, iid, t, why, plan, outcome, new=(), aside=False):
         if committed and _git("reset", "--quiet", "--keep", start) is None:
             die(f"the fix is kept ({kept}), but the branch could not be put back to where the "
                 f"push started ({start[:8]}): `git status` says why")
-    for k in ("fix", "checked", "push_token", "push_from", "push_committed", "push_stopped",
-              "handed_from", "kept",
+    for k in ("fix", "checked", "push_token", "push_unchecked", "push_from", "push_committed",
+              "push_stopped", "handed_from", "kept",
               *(() if aside else ("reply_early", "agreed_change", "change", "answer_now"))):
         t.pop(k, None)
     if not aside:
@@ -3627,11 +3635,14 @@ def _fix_parts(state, t):
         # A stop on the remote's commits ends on their list, and the press below is what
         # to do about them: said once, not by the stop as well.
         why = stop.get("why", "").strip()
+        # A push anyway that stopped is pressed again by its own button (review-ui's).
+        anyway = " anyway" if t.get("push_unchecked") and checks_of(t) == "failed" else ""
         out += [ui.heading_md(ui.DIFFERS_ICON, "Made, not pushed: the push stopped"), "",
                 why if stop.get("behind") else f"{why.rstrip('.')}.", "",
-                ("Take in and push puts them on top of the fix's commits, as they are on the "
+                (f"Take in and push{anyway} puts them on top of the fix's commits, as they are on the "
                  "remote, and pushes." if stop.get("behind") else
-                 "Ack and push tries the push again, from the commits already made."), ""]
+                 f"{'Push anyway' if anyway else 'Ack and push'} tries the push again, from the "
+                 "commits already made."), ""]
     # What changed, in short: the plan is above it and the thread in the sidebar, so neither
     # is told again; the checks only where they did not pass, as passing is what a shown
     # fix means.
@@ -3856,19 +3867,20 @@ def repo_root():
 
 
 def checks_of(t):
-    """Where the checks of `t`'s fix stand: `passed` (on exactly the files there now, under
-    the repository's checks as they are), `stale` (files or checks changed since), `failed`,
-    or None (not run)."""
+    """Where the checks of `t`'s fix stand: `passed` or `failed` (on exactly the files
+    there now, under the repository's checks as they are), `stale` (files or checks changed
+    since), or None (not run). A failure stamped before failures kept their files' tree
+    stays `failed`: nothing says what it ran on."""
     c = t.get("checked")
     if not c:
         return None
-    if not c.get("ok"):
+    if not c.get("ok") and not c.get("tree"):
         return "failed"
     key = ("checks", t["id"])
     if key not in _WORKING:
         root = (_git("rev-parse", "--show-toplevel") or "").strip()
         rec, why = checks.status(root) if root else (None, "no repository")
-        _WORKING[key] = "passed" if (
+        _WORKING[key] = ("passed" if c.get("ok") else "failed") if (
             not why and checks.digest(rec) == c.get("record")
             and checks.snapshot(root, c.get("new") or []) == c.get("tree")) else "stale"
     return _WORKING[key]
@@ -3962,6 +3974,7 @@ def run_checks(root, tid, new, iid):
         t = topic_for(state, tid)
         t["checked"] = {**stamp, "at": int(time.time())}
         t.pop("push_token", None)
+        t.pop("push_unchecked", None)          # pressed on the checks before these
         if base != t.get("handed_from"):
             # Still where the agent's commits start, where they are made: the push reads
             # their messages and layout from there.
@@ -3971,7 +3984,8 @@ def run_checks(root, tid, new, iid):
     if not stamp["ok"]:
         print(f"Checks failed on the fix for {tref(tid)}: {stamp['failed']}.\n")
         print(stamp.get("output") or "")
-        print("\nFix what fails and run verify again: a fix is shown once its checks pass.")
+        print("\nFix what fails and run verify again: a fix is shown once its checks pass, "
+              "unless the user says to skip a failure the fix does not cause.")
         sys.exit(1)
     print(f"Checks passed on the fix for {tref(tid)}: "
           f"{', '.join(stamp['ran']) or 'there are none here'}.")
@@ -4050,7 +4064,7 @@ def took(t):
     """Drop what a push in progress kept on `t`: it is pushed."""
     # The press's token too: it stood for this one push, which went out.
     for k in ("push_from", "push_start", "push_committed", "handed_from", "start_sha", "push_stopped",
-              "push_token", "near_push"):
+              "push_token", "push_unchecked", "near_push"):
         t.pop(k, None)
 
 
@@ -4096,9 +4110,10 @@ def diff_url_for(ctx, iid, start, head):
     return None
 
 
-def handoff_brief(tid, fix, token, skip_hooks):
+def handoff_brief(tid, fix, token, skip_hooks, failed=None):
     """What a press hands the agent when its fix is not one fixup: the commits to make, new
-    ones first, each from the files that belong to it."""
+    ones first, each from the files that belong to it. `failed`: the checks that failed, on
+    a Push anyway, whose commits run the repository's hooks for real."""
     flag = "--no-verify " if skip_hooks else ""
     steps = [f'`git commit {flag}-m "{x}"` for the new commit "{x}"' for x in fix.get("new") or []]
     steps += [f"`git commit {flag}--fixup={x.split()[0]}` for {x}" for x in fix.get("fixup") or []]
@@ -4106,8 +4121,12 @@ def handoff_brief(tid, fix, token, skip_hooks):
     # slower, and the push still checks the messages.
     hooks = (" Where `--no-verify` is refused, commit without it: the hooks then just run "
              "again, and the hand-off still ends in this turn." if skip_hooks else
+             f" Let git run the repository's hooks on each commit: the checks failed ({failed}), "
+             "so nothing ran ahead of time stands for them. Where a hook fails, stop and tell "
+             "the user in a line; commit nothing past it." if failed else
              " Let git run the repository's hooks on each commit: they "
              "have not run for real on this repository's checks yet.")
+    button = "Push anyway" if failed else "Ack and push"
     # What the press cannot commit itself, in the fix's own terms: it makes one fixup and
     # nothing else, and "more than one fixup commit" was said of a single new commit too.
     n_new, n_fix = len(fix.get("new") or []), len(fix.get("fixup") or [])
@@ -4119,7 +4138,7 @@ def handoff_brief(tid, fix, token, skip_hooks):
     # The layout is the card's plan, not a contract: the push takes any commits that are each
     # a fixup of a branch commit or a new commit and together hold exactly the files checked,
     # and its story tells where they differ from the card.
-    return (f"The user pressed Ack and push for {tid}, and its fix is {what}, which the "
+    return (f"The user pressed {button} for {tid}, and its fix is {what}, which the "
             f"press does not make itself, so it hands you the commit{'' if one else 's'}. The checks left the whole fix "
             "staged: start from an empty index (`git reset -q`), then, in this order, `git add` "
             "the files that belong to each commit and make it: " + "; ".join(steps or [
@@ -4206,11 +4225,14 @@ def layout_differs(fix, fixup, new):
                                                     if planned else ""))
 
 
-def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
+def push_fix(ctx, iid, path, tid, committed=False, take_in=False, unchecked=False):
     """`push`: commit `tid`'s checked fix as a fixup of its commit, squash it in, and
     force-push, with no check run again where the files are the ones checked. Stores the
     diff link. `take_in`: a push that stopped on commits the remote holds and the branch
-    lacks puts them on top of the fix's first (Take in and push). Raises Handoff for what
+    lacks puts them on top of the fix's first (Take in and push). `unchecked`: the person
+    pushes a fix whose checks failed on exactly these files (Push anyway): the failed check
+    is skipped and the repository's real hooks run at commit and push, as nothing ran ahead
+    of time stands for them; the push records which checks failed. Raises Handoff for what
     needs the agent."""
     state = load(path)
     t = topic_for(state, tid) or die(f"no topic {tid}")
@@ -4223,7 +4245,12 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
     if in_flight(t) and (done := pushed_by_hand(ctx, iid, path, root, tid)):
         return done
     c = t.get("checked") or {}
-    if not c.get("ok"):
+    # Passed, the push is the usual one whatever was asked.
+    unchecked = unchecked and not c.get("ok")
+    if unchecked and not c.get("tree"):
+        raise Handoff(f"No checks ran to the end on the files of {tid}'s fix, so there is no "
+                      f"failure to push past: run `threads.py verify {tid}` and show the fix again.")
+    if not c.get("ok") and not unchecked:
         raise Handoff(f"The checks have not passed on the fix for {tid}: run `threads.py "
                       f"verify {tid}`, fix what fails, and show the fix again.")
     rec, why = checks.status(root)
@@ -4269,18 +4296,22 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
             with holding(path):
                 state = load(path)
                 topic_for(state, tid).update(push_token=token,
-                                             handed_from=checks._out(root, "rev-parse", "HEAD"))
+                                             handed_from=checks._out(root, "rev-parse", "HEAD"),
+                                             **({"push_unchecked": True} if unchecked else {}))
                 save(path, state)
-            raise Handoff(handoff_brief(tid, fix, token, checks.skips_commit_hooks(rec)))
+            raise Handoff(handoff_brief(tid, fix, token, checks.skips_commit_hooks(rec) and not unchecked,
+                                        failed=c.get("failed") if unchecked else None))
     # The branch as it was before this push rewrote it, and the MR's head on GitLab then,
     # both kept across a push cut short: what the remote holds must be in the first, and the
     # second is where this push's own diff starts.
     before = t.get("push_from") or checks._out(root, "rev-parse", "HEAD")
     start = t.get("push_start") or (versions(ctx, iid) or [{}])[0].get("head_commit_sha")
-    if not t.get("push_from"):
+    if not t.get("push_from") or (unchecked and not t.get("push_unchecked")):
+        # An unchecked push in progress says so, for a push of it the user makes by hand.
         with holding(path):
             state = load(path)
-            topic_for(state, tid).update(push_from=before, push_start=start)
+            topic_for(state, tid).update(push_from=before, push_start=start,
+                                         **({"push_unchecked": True} if unchecked else {}))
             save(path, state)
     taken = None
     # The push goes to the MR's own branch or nowhere, whatever the checkout tracks.
@@ -4304,7 +4335,7 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
                 if made["oldest"]:
                     checks.autosquash(root, made["oldest"], c["tree"])
         elif not committed:
-            checks.commit_fixup(root, rec, c, targets[0])
+            checks.commit_fixup(root, rec, c, targets[0], unchecked)
             # Kept for a push cut short after it and pressed again, which finds the commit
             # made and does not make it again.
             with holding(path):
@@ -4333,7 +4364,7 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
                 topic.pop("handed_from", None)
                 save(path, state)
             before = start = taken
-        checks.push(root, rec, before, mr_branch)
+        checks.push(root, rec, before, mr_branch, unchecked)
         wrote()                            # the MR and its versions this run read are old now
     except checks.Stop as e:
         # Kept with the topic: its card goes on saying the fix is made and why the push
@@ -4361,14 +4392,16 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
                  f"run `threads.py push {tid} --committed --token {token}` again, in this turn. "
                  "Or leave it to the user's next Ack and push.") if token else ""
         raise Handoff(f"Pushing {tid}'s fix stopped: {e}{again}") from e
-    if not handed and (t.get("push_committed") or topic_for(state, tid).get("push_committed")):
+    if not handed and not unchecked and (t.get("push_committed") or topic_for(state, tid).get("push_committed")):
         # Only a push whose commit ran the real hooks here tells whether the record's early
         # runs stand for them: the agent's commits may have skipped them, and so may a commit
-        # the person made before pressing (`--no-verify`), which this push found made.
+        # the person made before pressing (`--no-verify`), which this push found made. Nor
+        # does one whose checks failed: its early runs did not pass to be compared.
         checks.trust(root)
     # This push's change alone: from the branch before its fix was committed (the agent's
     # commits start from where the press handed them over) to the head it made.
-    state, url = record_push(ctx, iid, path, tid, root, taken or handed or before, start, handed)
+    state, url = record_push(ctx, iid, path, tid, root, taken or handed or before, start, handed,
+                             failing=c.get("failed") if unchecked else None)
     if sid:
         say, close = hunk_close_decision(hunk.notes(sid))
         if close:
@@ -4376,12 +4409,13 @@ def push_fix(ctx, iid, path, tid, committed=False, take_in=False):
     return state, url
 
 
-def record_push(ctx, iid, path, tid, root, frm, start, handed):
+def record_push(ctx, iid, path, tid, root, frm, start, handed, failing=None):
     """`tid`'s fix is on GitLab, HEAD as the MR's head: record the push on the topic and on
     every topic whose fix it carries, store its diff link, keep its change in git for the
     viewer, and drop what the push in progress kept. `frm`: the branch before the fix was
     committed; `start`: GitLab's head before the push; `handed`: where a press handed the
-    commits to the agent, if it did. Returns (state, url). Where the branch held more than
+    commits to the agent, if it did; `failing`: the checks that failed on a fix the person
+    pushed anyway, which the push keeps for its story. Returns (state, url). Where the branch held more than
     GitLab's head (a rebase, commits not pushed yet), the link from that head shows those
     too: the push is not clean, and joins no other into one fix."""
     head = checks._out(root, "rev-parse", "HEAD")
@@ -4403,7 +4437,8 @@ def record_push(ctx, iid, path, tid, root, frm, start, handed):
         state = load(path)
         t = topic_for(state, tid)
         push = {"before": frm, "start": start, "after": head, "url": url, "clean": clean,
-                "rebase": rebase, "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+                "rebase": rebase, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                **({"failing": failing} if failing else {})}
         # How it differed from the plan agreed, kept with the push: its card's story says so
         # after the push too. This topic's plan, not the plans of the topics it carries.
         compare = (t.get("fix") or {}).get("compare") or {}
@@ -4458,7 +4493,9 @@ def pushed_by_hand(ctx, iid, path, root, tid, vs=None):
         return None
     head = checks._out(root, "rev-parse", "HEAD")
     c = t.get("checked") or {}
-    if not head or not c.get("ok") or checks._out(root, "rev-parse", "HEAD^{tree}") != c.get("tree"):
+    # A push anyway the user finished by hand holds the files its checks failed on.
+    unchecked = not c.get("ok") and bool(t.get("push_unchecked"))
+    if not head or not (c.get("ok") or unchecked) or checks._out(root, "rev-parse", "HEAD^{tree}") != c.get("tree"):
         return None
     vs = versions(ctx, iid, fresh=True) if vs is None else vs
     if not vs or vs[0].get("head_commit_sha") != head:
@@ -4468,7 +4505,8 @@ def pushed_by_hand(ctx, iid, path, root, tid, vs=None):
     if not start or start == head:
         return None
     handed = t.get("handed_from")
-    return record_push(ctx, iid, path, tid, root, handed or t.get("push_from") or start, start, handed)
+    return record_push(ctx, iid, path, tid, root, handed or t.get("push_from") or start, start, handed,
+                       failing=c.get("failed") if unchecked else None)
 
 
 def _patch_id(root, sha):
@@ -4574,7 +4612,7 @@ def adopt(ctx, iid, path, tid, frm=None):
         # The branch before the rewrite, and GitLab's head: one commit here, as for a push
         # cut short after its commits.
         t.update(push_from=theirs, push_start=theirs)
-        for k in ("handed_from", "push_token", "push_stopped", "push_committed"):
+        for k in ("handed_from", "push_token", "push_unchecked", "push_stopped", "push_committed"):
             t.pop(k, None)
         c = t.get("checked") or {}
         if not (c.get("ok") and c.get("tree") == checks._out(root, "rev-parse", "HEAD^{tree}")):
@@ -4946,6 +4984,9 @@ def main():
     pph.add_argument("--token", help="with --committed: the one a press's hand-off named")
     pph.add_argument("--take-in", action="store_true",
                      help="a push stopped on commits the remote holds: put them on top first")
+    pph.add_argument("--unchecked", action="store_true",
+                     help="push a fix whose checks failed on exactly these files, the real "
+                     "hooks running at commit and push (the user's Push anyway)")
     pm = sub.add_parser("merge")
     pm.add_argument("into")
     pm.add_argument("others", nargs="+")
@@ -5039,6 +5080,7 @@ def main():
                     "(`plans`): `--as-agreed`, or `--differs '<what differs: a surprise, a "
                     "change of direction, significantly more or less>'`")
             t.pop("push_token", None)
+            t.pop("push_unchecked", None)
             t.pop("handed_from", None)
             t.pop("push_stopped", None)             # a new fix: no push of it tried yet
             t.pop("near_push", None)                # made: another topic's push did not make it
@@ -5428,12 +5470,16 @@ def main():
             if not (args.committed and args.token and args.token == t.get("push_token")):
                 die("pushing is the user's press, on the fix's card; nothing else pushes.")
             pressed = True
+            # Whether checks may be failing is the press's word, kept with its token.
+            args.unchecked = bool(t.get("push_unchecked"))
         try:
-            state, url = push_fix(ctx, iid, path, args.topic, args.committed, args.take_in)
+            state, url = push_fix(ctx, iid, path, args.topic, args.committed, args.take_in, args.unchecked)
         except Handoff as e:
             print(e)
             sys.exit(3)
-        print(f"pushed the fix for {tref(args.topic)}" + (f": {url}" if url else
+        failing = (fixes_of(topic_for(state, args.topic)) or [{}])[-1].get("failing")
+        print(f"pushed the fix for {tref(args.topic)}"
+              + (f" with failing checks ({failing})" if failing else "") + (f": {url}" if url else
               " (GitLab showed no new version yet: run `diff-url.py url` for the link)"))
         if pressed and not by_press:
             # A press the model finished: what comes after the push (a "Fixed" reply, or a
