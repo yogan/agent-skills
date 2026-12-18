@@ -100,6 +100,7 @@ def main(argv, env=None, stdin=None, detach=False):
         if data.get("source", "startup") not in ("startup", "resume"):
             return 0
         tab.own(pane, pid)
+        tab.drop_session_name(pane)          # left by a session this pane held before
         # A resumed session's title is the status line's to hand over again: it hands one
         # over only when it differs from the one it noted for this session and pane, and the
         # window got back its old name when the session last quit.
@@ -115,6 +116,7 @@ def main(argv, env=None, stdin=None, detach=False):
         if data.get("reason") == "clear":
             return 0
         tab.restore(pane)
+        tab.drop_session_name(pane)          # asked for, but never another prompt
     elif cmd == "prompt":
         # The name a skill asked for: only a hook's output can name the session.
         name = tab.take_session_name(pane)

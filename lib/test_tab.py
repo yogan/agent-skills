@@ -445,6 +445,33 @@ class TestSkills(Rig):
             self.run_hook("prompt")                                # once only
         self.assertEqual(out.getvalue(), "")
 
+    def prompt_says(self, env=None):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.run_hook("prompt", env=env)
+        return out.getvalue()
+
+    def test_a_name_left_in_the_pane_never_names_the_next_session(self):
+        """Pane numbers come back (a new tmux server counts from %0 again): a review's name,
+        left weeks before in a pane of the same number, named an unrelated session there on
+        its first prompt."""
+        tab.ask_session_name("%999999", f"{tab.REVIEW_ICON} !1 {self.TITLE}")
+        self.run_hook("start", data={"source": "startup", "cwd": ROOT})
+        self.assertEqual(self.prompt_says(), "")
+
+    def test_a_session_that_ends_leaves_no_name_behind(self):
+        tab.take(tab.REVIEW_ICON, self.TITLE, pane="%999999", session=f"{tab.REVIEW_ICON} !1")
+        self.run_hook("end", data={"reason": "prompt_input_exit"})
+        self.assertEqual(os.listdir(tab.NAMES), [])
+
+    def test_a_claude_run_inside_the_pane_or_a_clear_keeps_the_sessions_name(self):
+        tab.take(tab.REVIEW_ICON, self.TITLE, pane="%999999", session=f"{tab.REVIEW_ICON} !1")
+        self.run_hook("start", data={"source": "startup", "cwd": ROOT}, env=self.NESTED)
+        self.run_hook("end", data={"reason": "other"}, env=self.NESTED)
+        self.run_hook("start", data={"source": "clear", "cwd": ROOT})
+        said = json.loads(self.prompt_says())["hookSpecificOutput"]["sessionTitle"]
+        self.assertEqual(said, f"{tab.REVIEW_ICON} !1")
+
     def test_a_held_tab_ignores_the_sessions_title(self):
         tab.take(tab.REWORK_ICON, "rounding", pane="%999999")
         self.assertEqual(self.t.name, f"{tab.REWORK_ICON} rounding")

@@ -336,7 +336,11 @@ def own_pane():
 
 # A session's name, waiting for its next prompt: only a hook can name a Claude Code session
 # (`sessionTitle`), and settings.json's UserPromptSubmit hook looks here, one file per pane,
-# before it starts anything.
+# before it starts anything. A name belongs to the session that was in the pane when the skill
+# asked for it, never to the pane: a session that starts there drops one left behind
+# (`drop_session_name`), as does one that ends without taking it. Pane numbers are not unique
+# over time (a new tmux server counts from %0 again), and a name kept for weeks once named a
+# later, unrelated session in a pane that had the same number.
 NAMES = os.path.join(os.path.dirname(CACHE), "session-name")
 
 
@@ -360,6 +364,14 @@ def take_session_name(pane):
         return name or None
     except OSError:
         return None
+
+
+def drop_session_name(pane):
+    """Drop the name waiting for `pane`'s session, if any: the session it was for is gone."""
+    try:
+        os.remove(_name_file(pane))
+    except OSError:
+        pass
 
 
 def take(icon, title, pane=None, session=None):

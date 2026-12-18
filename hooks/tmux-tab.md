@@ -39,7 +39,9 @@ review-mr shows 󱉻 and rework-mr 󱢛, each with the MR's short title, whoever
 The session itself gets the full name, `󱉻 !1234 Title of the MR`, on its next prompt: only a
 hook's output can name a session, so the skill leaves the name in
 `~/.cache/agent-skills/session-name/<pane>` and the
-`UserPromptSubmit` hook hands it over. The tab keeps the skill's icon until the session ends
+`UserPromptSubmit` hook hands it over. The name is for that session only: one that ends
+before another prompt drops it, and a session that starts in the pane drops one left there, as
+pane numbers come back once tmux restarts. The tab keeps the skill's icon until the session ends
 (`SessionEnd`), also once the MR is merged, closed or cleaned up locally. A session resumed
 later has no hold, but its name still starts with the skill's icon, so the tab named after
 it shows that icon in place of the robot, once.
