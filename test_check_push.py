@@ -124,6 +124,35 @@ class TestWhatNeedNotRun(unittest.TestCase):
         self.assertEqual(picks("lib/diagram/palette.py"), [])
 
 
+class TestWhichUnitTests(unittest.TestCase):
+    def picks(self, *changed, since="passed", again=False):
+        with mock.patch.object(cp, "passed_trees", lambda: {"passed"}):
+            return cp.unit_tests(list(changed), since, again)[1][2:]
+
+    def test_a_change_inside_a_tool_of_its_own_runs_what_it_reaches(self):
+        self.assertEqual(self.picks("mr-inbox/mr_inbox.py", "mr-inbox/README.md"), ["--host", "--changed-since=passed"])
+
+    def test_everything_else_runs_the_whole_suite(self):
+        whole = ["--host"]
+        self.assertEqual(self.picks("mr-inbox/mr_inbox.py", "lib/tab.py"), whole)
+        self.assertEqual(self.picks("mr-inbox/mr_inbox.py", since="origin/main"), whole, "nothing says the rest passed")
+        self.assertEqual(self.picks("mr-inbox/mr_inbox.py", again=True), whole)
+        self.assertEqual(self.picks(), whole)
+
+    def test_nothing_outside_such_a_tool_imports_it(self):
+        """What makes it one: else its change could break a test elsewhere."""
+        for path, uses in cp.run_tests.import_graph(set(cp.run_tests.repo_files())).items():
+            here = str(path.relative_to(cp.HERE))
+            if not cp.APART.search(here):
+                self.assertEqual([str(p) for p in uses if cp.APART.search(str(p.relative_to(cp.HERE)))], [], here)
+
+    def test_one_unpushed_commit_leaves_its_tests_to_the_unit_tests(self):
+        for n, tests in (("1", False), ("2", True), ("", True)):
+            with self.subTest(n), mock.patch.object(cp, "git", lambda *a, n=n: n):
+                self.assertEqual(cp.commit_level("origin/main")[1][1:],
+                                 ["check_commits.py", "origin/main", *([] if tests else ["--no-tests"])])
+
+
 class TestTheRecord(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

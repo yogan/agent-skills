@@ -65,8 +65,10 @@ class Source:
         return mr_inbox.inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions, self.stale)
 
 
-@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
-class TestWindow(unittest.TestCase):
+class Window(unittest.TestCase):
+    """What the tests of the window share. They are several classes because the runner spreads a
+    slow file over its workers by class."""
+
     def drive(self, steps, source=None, size=(150, 40), first="j"):
         """Run `steps(app, pilot)` in the window once the first answer is there and the key `first`
         has selected a row."""
@@ -96,6 +98,22 @@ class TestWindow(unittest.TestCase):
     def text(self, app):
         return "\n".join(self.screen(app))
 
+    def updates(self):
+        source = Source()
+        source.mrs = [mr(n, "renobot", title=f"chore(deps): update dependency pad-{n} to v2",
+                         labels={"nodes": [{"title": size}]}) for n, size in ((1, "minor"), (2, "patch"), (3, "major"))]
+        source.sessions = []
+        return source
+
+    async def after(self, app, pilot, *keys):
+        await pilot.press(*keys)
+        await self.settled(app, pilot)
+        await pilot.pause()
+        return self.text(app)
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestDrawing(Window):
     def test_the_sections_and_what_is_folded(self):
         async def steps(app, pilot):
             lines = [x.strip() for x in self.screen(app) if x.strip()]
@@ -272,6 +290,207 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(line.count("draft"), 1)
         self.drive(steps, source)
 
+    def test_every_width_shows_the_time_and_the_tab_and_ends_there(self):
+        for width in (90, 140, 200):
+            async def steps(app, pilot, width=width):
+                line = next(x for x in self.screen(app) if "Has a Reply" in x)
+                self.assertRegex(line, r"\d+[mhd] +\ue0b66  \S \ue0b4$")
+                self.assertLessEqual(app.wide, width)
+                self.assertTrue(app.wide - 4 <= len(line) <= app.wide, (len(line), app.wide))
+            with self.subTest(width):
+                self.drive(steps, size=(width, 30))
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestDemo(Window):
+    def test_the_demo_does_nothing_outside_the_window(self):
+        import inbox_demo
+
+        async def go():
+            app = mr_inbox.Inbox(inbox_demo.DemoSource(sleep=lambda s: None), demo=True)
+            async with app.run_test(size=(150, 60)) as pilot:
+                await self.settled(app, pilot)
+                app.folded.clear()
+                app.draw()
+                said = set()
+                for at in list(app.shown):
+                    for key in ("enter", "o"):
+                        app.list.highlighted = app.list.get_option_index(at)
+                        await pilot.pause()
+                        await pilot.press(key)
+                        await pilot.pause()
+                        said.add(re.sub(r"\d+", "N", app.said))
+                self.assertLessEqual({"demo: this would go to tab N", "demo: this would start /review-mr !N",
+                                      "demo: this would start /rework-mr !N",
+                                      "demo: this would open !N in the browser"}, said)
+        with (patch.object(mr_inbox.inbox_local, "jump") as jump, patch.object(mr_inbox.inbox_local, "start") as start,
+              patch.object(mr_inbox.inbox_local, "_run") as run, patch.object(mr_inbox.gitlab, "run") as glab,
+              patch.object(mr_inbox.Inbox, "open_url") as browser):
+            asyncio.run(go())
+        for act in (jump, start, run, glab, browser):
+            act.assert_not_called()
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestApproving(Window):
+    def test_an_approval_takes_enter_and_then_y(self):
+        async def steps(app, pilot):
+            text = await self.after(app, pilot, "y")
+            self.assertEqual(app.source.approvals, [], "a y that nothing asked for")
+            tall = len(app.line(app.shown["mr-1"]).split("\n"))
+            text = await self.after(app, pilot, "enter", "enter", "enter")
+            self.assertRegex(text, r"!1 +pad-1 to v2 +\ue0b6 \S Approve  y .*Cancel  n ", "nothing half covered")
+            self.assertEqual(len(app.line(app.shown["mr-1"]).split("\n")), tall, "no row below it moves")
+            await self.after(app, pilot, "n", "l")
+            self.assertRegex(await self.after(app, pilot, "enter"), r"!1 +pad-1 to v2 .*minor(?s:.*)activity .*Cancel  n ")
+            await self.after(app, pilot, "n", "l", "h")
+            for no in (["n"], ["escape"], ["j", "k"]):
+                with self.subTest(no):
+                    await self.after(app, pilot, "enter", *no, "y")
+                    self.assertEqual((app.source.approvals, app.selected()), ([], "mr-1"))
+                    self.assertNotIn("Cancel", self.text(app))
+            app.asked = app.shown["mr-2"]            # keys faster than the display: another row
+            await self.after(app, pilot, "y")
+            self.assertEqual(app.source.approvals, [])
+            asked = app.source.asked
+            await self.after(app, pilot, "enter", "y")
+            self.assertEqual(app.source.approvals, [(1, "head")])
+            self.assertGreater(app.source.asked, asked, "GitLab is asked again at once")
+        self.drive(steps, self.updates())
+
+    def test_the_buttons_can_be_clicked(self):
+        async def steps(app, pilot):
+            for label, approvals, then in (("Cancel  n", [], "mr-1"), ("Approve  y", [(1, "head")], "mr-2")):
+                lines = (await self.after(app, pilot, "enter")).split("\n")
+                y = next(i for i, x in enumerate(lines) if label in x)
+                await pilot.click(offset=(lines[y].index(label) + 3, y))
+                await self.settled(app, pilot)
+                await pilot.pause()
+                self.assertEqual((app.source.approvals, app.asked, app.selected()), (approvals, None, then))
+                self.assertNotIn("feat/1", self.text(app), "a click on a button unfolds nothing")
+        self.drive(steps, self.updates())
+
+    def test_a_major_update_is_for_the_browser(self):
+        async def steps(app, pilot):
+            text = await self.after(app, pilot, "j", "j", "enter", "y")
+            self.assertIn("only minor and patch updates", text)
+            self.assertEqual(app.source.approvals, [])
+        self.drive(steps, self.updates())
+
+    def test_what_changed_since_the_question_is_not_approved(self):
+        async def steps(app, pilot):
+            await self.after(app, pilot, "enter")
+            app.source.mrs[0]["diffHeadSha"] = "rebased"
+            app.looked([dict(r) for r in app.source.rows()])
+            await pilot.pause()
+            self.assertIn("!1 changed meanwhile", self.text(app))
+            await self.after(app, pilot, "y")
+            self.assertEqual(app.source.approvals, [])
+        self.drive(steps, self.updates())
+
+    def test_a_refused_approval_says_why(self):
+        async def steps(app, pilot):
+            app.source.refusal = "SHA does not match"
+            self.assertIn("!1 not approved: SHA does not match", await self.after(app, pilot, "enter", "y"))
+        self.drive(steps, self.updates())
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestApproved(Window):
+    def test_an_approved_row_shows_it_before_gitlab_is_asked_again(self):
+        async def steps(app, pilot):
+            app.source.hold = threading.Event()          # GitLab's next answer takes its time
+            await pilot.press("enter", "y")
+            await pilot.pause(0.1)
+            self.assertTrue(app.busy)
+            self.assertEqual((app.selected(), app.shown["mr-1"]["section"]), ("mr-2", "waiting"))
+            self.assertIn("approved !1", self.text(app))
+            self.assertRegex(self.text(app), rf"{mr_inbox.FACE['bot']} +!1 +pad-1 to v2 +approved")
+            app.source.hold.set()
+        self.drive(steps, self.updates())
+
+    def test_after_an_approval_the_next_one_in_the_section_is_selected(self):
+        source = self.updates()
+        source.mrs[2]["labels"]["nodes"][0]["title"] = "minor"
+
+        async def steps(app, pilot):
+            await pilot.press("j")
+            for then in ("mr-3", "mr-1", "fold-needs"):          # the next, the one before, none left
+                await self.after(app, pilot, "enter", "y")
+                self.assertEqual(app.selected(), then)
+            self.assertEqual([i for i, _ in app.source.approvals], [2, 3, 1])
+        self.drive(steps, source)
+
+    def test_an_approved_row_fades_in_and_then_stays_as_it_is(self):
+        async def steps(app, pilot):
+            def colours():
+                return [str(s.style) for s in app.line(app.shown["mr-1"]).spans]
+            with patch.object(mr_inbox, "FADE_S", 0.4):
+                await pilot.press("enter", "y")
+                await pilot.pause(0.1)
+                self.assertIn("mr-1", app.arrived)
+                early = colours()
+                await pilot.pause(0.6)
+                self.assertEqual((app.arrived, app.fader), ({}, None), "no timer runs on")
+                self.assertNotEqual(early, colours())
+                self.assertIn(mr_inbox.GREEN, colours())
+        self.drive(steps, self.updates())
+
+    def test_an_answer_from_before_the_approval_is_asked_for_again(self):
+        async def steps(app, pilot):
+            app.source.hold = threading.Event()
+            await pilot.press("r", "enter", "y")
+            await pilot.pause(0.1)
+            self.assertEqual((app.source.approvals, app.source.asked), ([(1, "head")], 2))
+            app.source.hold.set()
+            await self.settled(app, pilot)
+            self.assertEqual(app.source.asked, 3)
+        self.drive(steps, self.updates())
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestEnded(Window):
+    def test_a_merged_mr_says_so_in_its_place_and_then_fades_out(self):
+        async def steps(app, pilot):
+            with patch.object(mr_inbox, "STAY_S", 0.4), patch.object(mr_inbox, "FADE_S", 0.3):
+                await self.after(app, pilot, "j", "l")
+                self.assertIn("feat/2", self.text(app))
+                gone = app.source.mrs.pop(1)
+                app.source.ended = {2: "merged"}
+                text = await self.after(app, pilot, "r")
+                self.assertRegex(text, r"(?s)!1 .*!2 .* merged.*!3 ")
+                self.assertEqual(app.heads["fold-needs"][2], 2, "the merged one no longer counts")
+                self.assertNotIn("feat/2", text, "its details are of before")
+                self.assertEqual(app.selected(), "mr-2")
+                app.looked([dict(r, updated="") for r in app.source.rows()])
+                await pilot.pause()
+                self.assertIn("!2 ", self.text(app), "a look at the sessions leaves it there")
+                await pilot.pause(1)
+                self.assertNotIn("!2 ", self.text(app))
+                self.assertEqual((app.leaving, app.fader, app.selected()), ({}, None, "mr-3"))
+                app.source.mrs[0:0], app.source.ended = [gone], {}
+                app.source.mrs.pop(1)
+                self.assertNotIn("!1 ", await self.after(app, pilot, "r"), "how it ended is not known")
+        self.drive(steps, self.updates())
+
+    def test_the_last_one_merged_leaves_the_section_clear(self):
+        source = self.updates()
+        source.mrs = source.mrs[:1]
+
+        async def steps(app, pilot):
+            with patch.object(mr_inbox, "STAY_S", 0.3), patch.object(mr_inbox, "FADE_S", 0.1):
+                source.mrs, source.ended = [], {1: "closed"}
+                text = await self.after(app, pilot, "r")
+                self.assertEqual(app.heads["fold-needs"][2], 0)
+                self.assertRegex(text, r"!1 .* closed")
+                self.assertNotIn("all clear", text)
+                await pilot.pause(0.7)
+                self.assertIn("all clear", self.text(app))
+        self.drive(steps, source)
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestSelecting(Window):
     def test_moving(self):
         async def steps(app, pilot):
             async def after(*keys):
@@ -309,32 +528,6 @@ class TestWindow(unittest.TestCase):
             self.assertIn("Not Mine", self.text(app))
         self.drive(steps)
 
-    def test_refresh_asks_once_at_a_time_and_says_so(self):
-        async def steps(app, pilot):
-            app.source.hold = threading.Event()
-            await pilot.press(*"rrrr")
-            await pilot.pause(0.15)
-            self.assertRegex(self.text(app), rf"[{mr_inbox.SPINNER}]  MR Inbox", "in place of the icon")
-            app.source.hold.set()
-            await self.settled(app, pilot)
-            self.assertFalse(set(self.text(app)) & set(mr_inbox.SPINNER))
-        self.assertEqual(self.drive(steps).asked, 2)
-
-    def test_the_last_rows_stay_when_gitlab_does_not_answer(self):
-        async def steps(app, pilot):
-            app.source.error = mr_inbox.inbox_gitlab.Unavailable("no route to host")
-            await pilot.press("r")
-            await self.settled(app, pilot)
-            await pilot.pause()
-            self.assertRegex(self.text(app), r"no route to host +as of \d\d:\d\d")
-            self.assertIn("Needs a Review", self.text(app))
-            app.source.error = None
-            await pilot.press("r")
-            await self.settled(app, pilot)
-            await pilot.pause()
-            self.assertNotIn("no route to host", self.text(app))
-        self.drive(steps)
-
     def test_the_selection_follows_its_row_into_another_section(self):
         async def steps(app, pilot):
             await pilot.press("j")
@@ -351,29 +544,6 @@ class TestWindow(unittest.TestCase):
             app.looked(app.source.rows())
             await pilot.pause()
             self.assertIsNotNone(app.current(), "near its place once the row is gone")
-        self.drive(steps)
-
-    def test_enter(self):
-        async def steps(app, pilot):
-            with (patch.object(mr_inbox.inbox_local, "start", return_value="tmux said no") as start,
-                  patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
-                  patch.object(app, "open_url", return_value=None) as browser):
-                self.assertIn("start review ⏎", self.text(app))
-                app.source.sessions[0]["status"] = "busy"       # so that the list is drawn anew
-                await pilot.press("enter")
-                await pilot.pause()
-                start.assert_called_once_with("review-mr", 1, "/src/web")
-                self.assertIn("tmux said no", self.text(app), "a redraw keeps the message")
-                await pilot.press("j")
-                await pilot.pause()
-                self.assertNotIn("tmux said no", self.text(app))
-                self.assertIn("go to tab 6 ⏎", self.text(app))
-                await pilot.press("enter")
-                await pilot.pause()
-                self.assertEqual(jump.call_args.args[0]["tab"], "6")
-                browser.assert_not_called()
-                await pilot.press("o")
-                browser.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/2")
         self.drive(steps)
 
     def test_a_click_selects_and_unfolds_and_never_acts(self):
@@ -440,147 +610,57 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(app.selected(), "mr-1")
         self.drive(steps, first=None)
 
-    def updates(self):
-        source = Source()
-        source.mrs = [mr(n, "renobot", title=f"chore(deps): update dependency pad-{n} to v2",
-                         labels={"nodes": [{"title": size}]}) for n, size in ((1, "minor"), (2, "patch"), (3, "major"))]
-        source.sessions = []
-        return source
 
-    async def after(self, app, pilot, *keys):
-        await pilot.press(*keys)
-        await self.settled(app, pilot)
-        await pilot.pause()
-        return self.text(app)
-
-    def test_an_approval_takes_enter_and_then_y(self):
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestActing(Window):
+    def test_refresh_asks_once_at_a_time_and_says_so(self):
         async def steps(app, pilot):
-            text = await self.after(app, pilot, "y")
-            self.assertEqual(app.source.approvals, [], "a y that nothing asked for")
-            tall = len(app.line(app.shown["mr-1"]).split("\n"))
-            text = await self.after(app, pilot, "enter", "enter", "enter")
-            self.assertRegex(text, r"!1 +pad-1 to v2 +\ue0b6 \S Approve  y .*Cancel  n ", "nothing half covered")
-            self.assertEqual(len(app.line(app.shown["mr-1"]).split("\n")), tall, "no row below it moves")
-            await self.after(app, pilot, "n", "l")
-            self.assertRegex(await self.after(app, pilot, "enter"), r"!1 +pad-1 to v2 .*minor(?s:.*)activity .*Cancel  n ")
-            await self.after(app, pilot, "n", "l", "h")
-            for no in (["n"], ["escape"], ["j", "k"]):
-                with self.subTest(no):
-                    await self.after(app, pilot, "enter", *no, "y")
-                    self.assertEqual((app.source.approvals, app.selected()), ([], "mr-1"))
-                    self.assertNotIn("Cancel", self.text(app))
-            app.asked = app.shown["mr-2"]            # keys faster than the display: another row
-            await self.after(app, pilot, "y")
-            self.assertEqual(app.source.approvals, [])
-            asked = app.source.asked
-            await self.after(app, pilot, "enter", "y")
-            self.assertEqual(app.source.approvals, [(1, "head")])
-            self.assertGreater(app.source.asked, asked, "GitLab is asked again at once")
-        self.drive(steps, self.updates())
-
-    def test_an_approved_row_shows_it_before_gitlab_is_asked_again(self):
-        async def steps(app, pilot):
-            app.source.hold = threading.Event()          # GitLab's next answer takes its time
-            await pilot.press("enter", "y")
-            await pilot.pause(0.1)
-            self.assertTrue(app.busy)
-            self.assertEqual((app.selected(), app.shown["mr-1"]["section"]), ("mr-2", "waiting"))
-            self.assertIn("approved !1", self.text(app))
-            self.assertRegex(self.text(app), rf"{mr_inbox.FACE['bot']} +!1 +pad-1 to v2 +approved")
+            app.source.hold = threading.Event()
+            await pilot.press(*"rrrr")
+            await pilot.pause(0.15)
+            self.assertRegex(self.text(app), rf"[{mr_inbox.SPINNER}]  MR Inbox", "in place of the icon")
             app.source.hold.set()
-        self.drive(steps, self.updates())
+            await self.settled(app, pilot)
+            self.assertFalse(set(self.text(app)) & set(mr_inbox.SPINNER))
+        self.assertEqual(self.drive(steps).asked, 2)
 
-    def test_after_an_approval_the_next_one_in_the_section_is_selected(self):
-        source = self.updates()
-        source.mrs[2]["labels"]["nodes"][0]["title"] = "minor"
-
+    def test_the_last_rows_stay_when_gitlab_does_not_answer(self):
         async def steps(app, pilot):
-            await pilot.press("j")
-            for then in ("mr-3", "mr-1", "fold-needs"):          # the next, the one before, none left
-                await self.after(app, pilot, "enter", "y")
-                self.assertEqual(app.selected(), then)
-            self.assertEqual([i for i, _ in app.source.approvals], [2, 3, 1])
-        self.drive(steps, source)
+            app.source.error = mr_inbox.inbox_gitlab.Unavailable("no route to host")
+            await pilot.press("r")
+            await self.settled(app, pilot)
+            await pilot.pause()
+            self.assertRegex(self.text(app), r"no route to host +as of \d\d:\d\d")
+            self.assertIn("Needs a Review", self.text(app))
+            app.source.error = None
+            await pilot.press("r")
+            await self.settled(app, pilot)
+            await pilot.pause()
+            self.assertNotIn("no route to host", self.text(app))
+        self.drive(steps)
 
-    def test_an_approved_row_fades_in_and_then_stays_as_it_is(self):
+    def test_enter(self):
         async def steps(app, pilot):
-            def colours():
-                return [str(s.style) for s in app.line(app.shown["mr-1"]).spans]
-            with patch.object(mr_inbox, "FADE_S", 0.4):
-                await pilot.press("enter", "y")
-                await pilot.pause(0.1)
-                self.assertIn("mr-1", app.arrived)
-                early = colours()
-                await pilot.pause(0.6)
-                self.assertEqual((app.arrived, app.fader), ({}, None), "no timer runs on")
-                self.assertNotEqual(early, colours())
-                self.assertIn(mr_inbox.GREEN, colours())
-        self.drive(steps, self.updates())
-
-    def test_a_merged_mr_says_so_in_its_place_and_then_fades_out(self):
-        async def steps(app, pilot):
-            with patch.object(mr_inbox, "STAY_S", 0.4), patch.object(mr_inbox, "FADE_S", 0.3):
-                await self.after(app, pilot, "j", "l")
-                self.assertIn("feat/2", self.text(app))
-                gone = app.source.mrs.pop(1)
-                app.source.ended = {2: "merged"}
-                text = await self.after(app, pilot, "r")
-                self.assertRegex(text, r"(?s)!1 .*!2 .* merged.*!3 ")
-                self.assertEqual(app.heads["fold-needs"][2], 2, "the merged one no longer counts")
-                self.assertNotIn("feat/2", text, "its details are of before")
-                self.assertEqual(app.selected(), "mr-2")
-                app.looked([dict(r, updated="") for r in app.source.rows()])
+            with (patch.object(mr_inbox.inbox_local, "start", return_value="tmux said no") as start,
+                  patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
+                  patch.object(app, "open_url", return_value=None) as browser):
+                self.assertIn("start review ⏎", self.text(app))
+                app.source.sessions[0]["status"] = "busy"       # so that the list is drawn anew
+                await pilot.press("enter")
                 await pilot.pause()
-                self.assertIn("!2 ", self.text(app), "a look at the sessions leaves it there")
-                await pilot.pause(1)
-                self.assertNotIn("!2 ", self.text(app))
-                self.assertEqual((app.leaving, app.fader, app.selected()), ({}, None, "mr-3"))
-                app.source.mrs[0:0], app.source.ended = [gone], {}
-                app.source.mrs.pop(1)
-                self.assertNotIn("!1 ", await self.after(app, pilot, "r"), "how it ended is not known")
-        self.drive(steps, self.updates())
-
-    def test_the_last_one_merged_leaves_the_section_clear(self):
-        source = self.updates()
-        source.mrs = source.mrs[:1]
-
-        async def steps(app, pilot):
-            with patch.object(mr_inbox, "STAY_S", 0.3), patch.object(mr_inbox, "FADE_S", 0.1):
-                source.mrs, source.ended = [], {1: "closed"}
-                text = await self.after(app, pilot, "r")
-                self.assertEqual(app.heads["fold-needs"][2], 0)
-                self.assertRegex(text, r"!1 .* closed")
-                self.assertNotIn("all clear", text)
-                await pilot.pause(0.7)
-                self.assertIn("all clear", self.text(app))
-        self.drive(steps, source)
-
-    def test_the_demo_does_nothing_outside_the_window(self):
-        import inbox_demo
-
-        async def go():
-            app = mr_inbox.Inbox(inbox_demo.DemoSource(sleep=lambda s: None), demo=True)
-            async with app.run_test(size=(150, 60)) as pilot:
-                await self.settled(app, pilot)
-                app.folded.clear()
-                app.draw()
-                said = set()
-                for at in list(app.shown):
-                    for key in ("enter", "o"):
-                        app.list.highlighted = app.list.get_option_index(at)
-                        await pilot.pause()
-                        await pilot.press(key)
-                        await pilot.pause()
-                        said.add(re.sub(r"\d+", "N", app.said))
-                self.assertLessEqual({"demo: this would go to tab N", "demo: this would start /review-mr !N",
-                                      "demo: this would start /rework-mr !N",
-                                      "demo: this would open !N in the browser"}, said)
-        with (patch.object(mr_inbox.inbox_local, "jump") as jump, patch.object(mr_inbox.inbox_local, "start") as start,
-              patch.object(mr_inbox.inbox_local, "_run") as run, patch.object(mr_inbox.gitlab, "run") as glab,
-              patch.object(mr_inbox.Inbox, "open_url") as browser):
-            asyncio.run(go())
-        for act in (jump, start, run, glab, browser):
-            act.assert_not_called()
+                start.assert_called_once_with("review-mr", 1, "/src/web")
+                self.assertIn("tmux said no", self.text(app), "a redraw keeps the message")
+                await pilot.press("j")
+                await pilot.pause()
+                self.assertNotIn("tmux said no", self.text(app))
+                self.assertIn("go to tab 6 ⏎", self.text(app))
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertEqual(jump.call_args.args[0]["tab"], "6")
+                browser.assert_not_called()
+                await pilot.press("o")
+                browser.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/2")
+        self.drive(steps)
 
     def test_the_section_of_the_selected_row_says_what_can_be_done_on_it(self):
         source = self.updates()
@@ -626,53 +706,6 @@ class TestWindow(unittest.TestCase):
                 browser.assert_not_called()
         self.drive(steps, source)
 
-    def test_the_buttons_can_be_clicked(self):
-        async def steps(app, pilot):
-            for label, approvals, then in (("Cancel  n", [], "mr-1"), ("Approve  y", [(1, "head")], "mr-2")):
-                lines = (await self.after(app, pilot, "enter")).split("\n")
-                y = next(i for i, x in enumerate(lines) if label in x)
-                await pilot.click(offset=(lines[y].index(label) + 3, y))
-                await self.settled(app, pilot)
-                await pilot.pause()
-                self.assertEqual((app.source.approvals, app.asked, app.selected()), (approvals, None, then))
-                self.assertNotIn("feat/1", self.text(app), "a click on a button unfolds nothing")
-        self.drive(steps, self.updates())
-
-    def test_a_major_update_is_for_the_browser(self):
-        async def steps(app, pilot):
-            text = await self.after(app, pilot, "j", "j", "enter", "y")
-            self.assertIn("only minor and patch updates", text)
-            self.assertEqual(app.source.approvals, [])
-        self.drive(steps, self.updates())
-
-    def test_what_changed_since_the_question_is_not_approved(self):
-        async def steps(app, pilot):
-            await self.after(app, pilot, "enter")
-            app.source.mrs[0]["diffHeadSha"] = "rebased"
-            app.looked([dict(r) for r in app.source.rows()])
-            await pilot.pause()
-            self.assertIn("!1 changed meanwhile", self.text(app))
-            await self.after(app, pilot, "y")
-            self.assertEqual(app.source.approvals, [])
-        self.drive(steps, self.updates())
-
-    def test_a_refused_approval_says_why(self):
-        async def steps(app, pilot):
-            app.source.refusal = "SHA does not match"
-            self.assertIn("!1 not approved: SHA does not match", await self.after(app, pilot, "enter", "y"))
-        self.drive(steps, self.updates())
-
-    def test_an_answer_from_before_the_approval_is_asked_for_again(self):
-        async def steps(app, pilot):
-            app.source.hold = threading.Event()
-            await pilot.press("r", "enter", "y")
-            await pilot.pause(0.1)
-            self.assertEqual((app.source.approvals, app.source.asked), ([(1, "head")], 2))
-            app.source.hold.set()
-            await self.settled(app, pilot)
-            self.assertEqual(app.source.asked, 3)
-        self.drive(steps, self.updates())
-
     def test_what_comes_in_while_the_window_closes_is_dropped(self):
         async def steps(app, pilot):
             await app.query("*").remove()
@@ -695,16 +728,6 @@ class TestWindow(unittest.TestCase):
         took = time.monotonic() - source.closed
         source.hold.set()
         self.assertLess(took, 3, "the answer would have come after 5 s")
-
-    def test_every_width_shows_the_time_and_the_tab_and_ends_there(self):
-        for width in (90, 140, 200):
-            async def steps(app, pilot, width=width):
-                line = next(x for x in self.screen(app) if "Has a Reply" in x)
-                self.assertRegex(line, r"\d+[mhd] +\ue0b66  \S \ue0b4$")
-                self.assertLessEqual(app.wide, width)
-                self.assertTrue(app.wide - 4 <= len(line) <= app.wide, (len(line), app.wide))
-            with self.subTest(width):
-                self.drive(steps, size=(width, 30))
 
 
 @unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")

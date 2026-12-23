@@ -19,6 +19,12 @@ every loop (CLAUDE.md, "Testing"):
     top commit on the Mac itself (no test box), and the recorded scenarios the change can
     reach (`e2e/drive.py verify`).
 
+Two things are left out where they could tell nothing new. A single unpushed commit IS the clean
+checkout the unit tests run on, so ruff and the private words are checked for it, and its tests
+not run a second time in a worktree. And a change that is all inside a tool standing on its own (`APART`: the inbox), since
+a tree that passed, runs the tests it reaches (`run_tests.py --changed-since`) and not the whole
+suite, which would take many times as long as the tool's own tests.
+
 A pass is recorded against the top commit's TREE, so an amend that changes nothing, or a
 second run, is free, and so is one that only folds in the scenario times re-recorded from it
 (`e2e/timing_baseline.json`, alone: with any other file it is a new tree like any other); and after an amend that does change something, the scenarios are picked
@@ -97,6 +103,8 @@ UNREACHED = (
     # the one-time setup of the rig, the demo session.
     re.compile(r"^e2e/(?:screenshot\.py|timing\.py|bootstrap\.py|tmux-demo\.sh)$"),
 )
+# Tools that stand on their own: nothing else in the repo imports or runs them.
+APART = re.compile(r"^mr-inbox/")
 # Skills a scenario reaches through another one: review-mr hands work to these.
 VIA = {"explain-branch": "review-mr", "review-branch": "review-mr"}
 
@@ -283,6 +291,25 @@ def run(step, argv):
     return r.returncode == 0
 
 
+def unit_tests(changed, since, again=False):
+    """(what it is, the command) of the unit tests to run, on the Mac: the test box is Linux, and
+    this is the one run in the real thing. The whole suite, unless everything that `changed` is in
+    a tool that stands on its own and `since` is a tree that passed, so that the rest has."""
+    host = [sys.executable, "run_tests.py", "--host"]
+    if changed and not again and since in passed_trees() and all(APART.search(p) for p in changed):
+        return "the unit tests the change reaches, on the Mac", [*host, f"--changed-since={since}"]
+    return "the whole unit suite, on the Mac", host
+
+
+def commit_level(base):
+    """(what it is, the command) that checks the unpushed commits. One alone is what the unit
+    tests run on anyway, which leaves ruff and the private words."""
+    argv = [sys.executable, "check_commits.py", base]
+    if git("rev-list", "--count", f"{base}..HEAD") == "1":
+        return "the unpushed commit, all but its tests", [*argv, "--no-tests"]
+    return "every unpushed commit, commit level", argv
+
+
 def timed(runs, todo, passing, wall, jobs, existing):
     """What this run's scenarios took, for the pass record, after printing it against the
     baseline. Only the ones it ran and that passed; the wall clock only when every one of them
@@ -331,12 +358,12 @@ def main(argv):
         picked = reached(changed, scens, skill_modules())
     print(f"check_push: {head[:12]}, {len(changed)} changed file(s) {why}; "
           f"scenarios: {', '.join(picked) or 'none'}")
+    steps = [commit_level(base), unit_tests(changed, since, again)]
     if dry:
+        print("\n".join(f"  {what}: {' '.join(argv)}" for what, argv in steps))
         return 0
 
-    ok = run("every unpushed commit, commit level", [sys.executable, "check_commits.py", base])
-    # On the Mac, every file: the test box is Linux, and this is the one run in the real thing.
-    ok = run("the whole unit suite, on the Mac", [sys.executable, "run_tests.py", "--host"]) and ok
+    ok = all([run(what, argv) for what, argv in steps])      # a list: the second runs either way
     # Each on its own, noted as it passes: see the docstring.
     before, started = set() if again else scenarios_passed(tree), time.monotonic()
     for name in picked:

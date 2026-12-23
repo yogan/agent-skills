@@ -274,7 +274,7 @@ The checks come in three levels, each paid as rarely as it can be:
 |---|---|---|
 | **loop** | every edit | `run_tests.py --changed` (or a path filter), and the one scenario a change shows in |
 | **commit** | every commit, and `check_commits.py` after a rewrite | ruff, private words, the tests the commit's own change reaches |
-| **push** | once per top commit, before pushing | `check_push.py`: the commit level for every unpushed commit, the whole unit suite, the scenarios the change reaches |
+| **push** | once per top commit, before pushing | `check_push.py`: the commit level for every unpushed commit (a single one without its tests, which the unit tests cover), the whole unit suite, the scenarios the change reaches. A change all inside `mr-inbox/` since a tree that passed runs the unit tests it reaches, not the whole suite |
 
 **Most unit tests run in the test box**, a Linux container in a Colima VM of its own
 (`testbox.py`): on this Mac the security software inspects every process and file a test makes,
@@ -352,7 +352,8 @@ path uses a title no real diagram would have: the file it deletes is provably it
 
 Real skill runs are NOT tidied up. `/tmp/<date>-diagram-<slug>.svg` is somebody's diagram.
 
-`test_repo_hygiene.py` enforces both halves, statically and by measuring.
+`test_repo_hygiene.py` enforces both halves by reading the tests, and `test_findings_leftovers.py`
+measures the file that leaked.
 
 **`--slow` brings the whole run to ~45s. Do not put it in an edit-test loop.** A `*_slow.py` file
 is one whose cost is irreducible, and there are two, which is the thing to know before typing

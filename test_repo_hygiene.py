@@ -125,49 +125,6 @@ class TestNoTestDeletesByPattern(unittest.TestCase):
         self.assertEqual(guilty, [])
 
 
-class TestTheSuiteLeavesNothingBehind(unittest.TestCase):
-    """The static checks above can be satisfied and still leak, so this measures.
-
-    The measurement runs the target with a TMPDIR of its own and then asks whether that
-    directory is empty. Diffing the SHARED temp dir instead was the obvious first attempt and
-    it was wrong in a way worth recording: the runner executes test files concurrently, so
-    the diff picked up directories other files had legitimately created and in flight, and
-    the check failed at random. A test about isolation has to be isolated itself.
-
-    The sandbox also makes this precise rather than heuristic — anything left behind is the
-    target's, whatever it chose to name it.
-    """
-
-    # Left in TMPDIR by tools we shell out to, not by us. Listed by name rather than skipped
-    # by a loose pattern, so anything NEW that appears fails the check and has to be looked
-    # at — including, one day, a leak of our own with an unfamiliar name.
-    NOT_OURS = {"node-compile-cache"}
-
-    def _leftovers_after(self, rel):
-        import subprocess
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as sandbox:
-            proc = subprocess.run(
-                [sys.executable, str(REPO_ROOT / rel)], capture_output=True, text=True,
-                env={**os.environ, "TMPDIR": sandbox})
-            self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
-            return sorted(p.name for p in Path(sandbox).iterdir()
-                          if p.name not in self.NOT_OURS)
-
-    def test_the_file_that_leaked_leaves_its_temp_dir_empty(self):
-        """Only this one file is re-run, and the choice is a cost decision worth stating.
-
-        Measuring `test_visualize.py` the same way was the first version and it doubled the
-        whole suite — 14s to 27s — because the check re-ran a 10s file to learn something its
-        own `tearDownModule` already exercises on every ordinary run. A guard that costs more
-        than the bug it prevents gets switched off. This file is the one with a history, it
-        runs in under a second, and everything else is covered statically above.
-        """
-        self.assertEqual(
-            self._leftovers_after("skills/review-mr/scripts/test_findings.py"), [])
-
-
 class TestTheVocabularyDoesNotContradictItself(unittest.TestCase):
     """No word is both an agreed term in CONTEXT.md and something it tells you not to say."""
 

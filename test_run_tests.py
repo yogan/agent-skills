@@ -277,6 +277,19 @@ class TestADocumentIsReadWhereCodeNamesIt(unittest.TestCase):
         }
         self.assertEqual(self.readers("docs/NOTES.md", sources), ["formats.py", "reads.py"])
 
+    def test_a_readme_in_a_folder_is_read_only_where_the_folder_is_named_too(self):
+        """Every test with a throwaway repository writes a README.md; an edit of one tool's
+        README ran the slowest of them."""
+        sources = {"makes.py": 'open(tmp + "/README.md", "w")\n', "walks.py": 'join("skills", name, "README.md")\n',
+                   "reads.py": 'open("skills/web/README.md")\n'}
+        self.assertEqual(self.readers("skills/web/README.md", sources), ["reads.py", "walks.py"])
+        self.assertEqual(self.readers("README.md", sources), ["makes.py", "reads.py", "walks.py"])
+        tool = "mr-" + "inbox"                   # in two, or this file would name the folder itself
+        beside = rt.REPO_ROOT / tool / "test_mr_inbox.py"
+        with mock.patch.object(Path, "read_text", lambda *a, **k: 'open(HERE + "/README.md")\n'):
+            self.assertEqual(rt._readers(tool + "/README.md", {beside}), {beside})
+            self.assertEqual(rt._readers("e2e/README.md", {beside}), set())
+
     def test_any_other_file_is_still_read_wherever_it_is_named(self):
         """A spec or a shell view, cited in a comment, may be what the code runs: kept."""
         self.assertEqual(self.readers("view.sh", {"a.py": "# runs view.sh\nx = 1\n"}), ["a.py"])

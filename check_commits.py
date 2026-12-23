@@ -4,6 +4,8 @@ own change reaches, every commit in its own throwaway worktree.
 
     python3 check_commits.py            # the commits above the branch's upstream
     python3 check_commits.py <base>     # the commits above <base>
+    python3 check_commits.py --no-tests # ruff and the private words only (`check_push.py`, for a
+                                        # single commit, whose tests it runs itself)
 
 Run it after anything that rewrites unpushed history: a fold, a fixup and autosquash, a
 rebase. Every commit must pass alone, and the pre-commit hook cannot tell: it checks the
@@ -82,10 +84,12 @@ def runner_selects(tree):
 
 def copy_untracked(dest, repo=HERE):
     """What a commit's checks need that git does not carry: the mods' engine types, and the test
-    runner's temp folder setting (`run_tests.TMPDIR_FILE`)."""
-    local = os.path.join(repo, ".run_tests_tmpdir")
-    if os.path.isfile(local) and not os.path.exists(os.path.join(dest, ".run_tests_tmpdir")):
-        shutil.copy2(local, os.path.join(dest, ".run_tests_tmpdir"))
+    runner's temp folder setting (`run_tests.TMPDIR_FILE`) and timings, without which it splits
+    no slow file over its workers."""
+    for name in (".run_tests_tmpdir", ".run_tests_timings.json"):
+        local = os.path.join(repo, name)
+        if os.path.isfile(local) and not os.path.exists(os.path.join(dest, name)):
+            shutil.copy2(local, os.path.join(dest, name))
     mods = os.path.join(repo, "mods")
     for mod in sorted(os.listdir(mods)) if os.path.isdir(mods) else []:
         types = os.path.join(mods, mod, ".claude-plugin", "types")
@@ -225,6 +229,8 @@ def with_private_words(result, r):
 
 
 def main(argv):
+    untested = "--no-tests" in argv
+    argv = [a for a in argv if a != "--no-tests"]
     base = argv[0] if argv else (git("rev-parse", "--abbrev-ref", "@{u}") or "origin/main")
     listed = git("rev-list", "--reverse", f"{base}..HEAD")
     if listed is None:
@@ -241,7 +247,7 @@ def main(argv):
     # of a whole run, since a tool updated overnight can change a result.
     known = passed_today()
     todo = [c for c in commits if c not in known]
-    steps = checks(max(1, RUNNER_WORKERS // max(1, len(todo))))
+    steps = [s for s in checks(max(1, RUNNER_WORKERS // max(1, len(todo)))) if not (untested and s[0] == "tests")]
     sweep()
     root = tempfile.mkdtemp(prefix=PREFIX)
     with open(os.path.join(root, OWNER), "w", encoding="utf-8") as fh:
@@ -265,10 +271,12 @@ def main(argv):
         if log:
             print(f"      full log: {log}")
         failed += not ok
-    record_passes([c for c, (ok, _, _) in zip(commits, results) if ok and c in ran])
+    if not untested:                     # a record vouches for the tests too
+        record_passes([c for c, (ok, _, _) in zip(commits, results) if ok and c in ran])
     if not failed:
         shutil.rmtree(root, ignore_errors=True)
-    print(f"{len(commits) - failed} of {len(commits)} commit(s) above {base} pass on their own")
+    print(f"{len(commits) - failed} of {len(commits)} commit(s) above {base} pass on their own"
+          + (", tests not run here" if untested else ""))
     return 1 if failed else 0
 
 

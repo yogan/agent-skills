@@ -514,13 +514,24 @@ def _readers(rel, files):
     # SKILL.md); its name in a comment or a docstring is prose about it, and counted, it made
     # a CLAUDE.md edit select every test of eight modules whose docstrings cite it.
     is_doc = Path(rel).suffix.lower() in DOCS
+    # Every test that makes a throwaway repository writes a README.md into it. One in a folder is
+    # read only by code beside it, or by code that names a folder it is in as well.
+    folders = [re.compile(r"(?<![\w.-])" + re.escape(p) + r"(?![\w-])") for p in parts[:-1]]
+    generic = parts[-1] == "README.md" and folders
     for path in files:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if name.search(text) and (not is_doc or any(name.search(x) for x in _code_strings(text))):
-            out.add(path)
+        if not name.search(text):
+            continue
+        said = _code_strings(text) if is_doc else [text]
+        if not any(name.search(x) for x in said):
+            continue
+        if generic and (REPO_ROOT / rel).parent not in path.parents and not any(
+                f.search(x) for f in folders for x in said):
+            continue
+        out.add(path)
     return out
 
 

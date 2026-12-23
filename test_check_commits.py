@@ -156,6 +156,35 @@ class TestEachCommitAlone(unittest.TestCase):
                                                     "tsconfig.json")))
         shutil.rmtree(dest)
 
+    def test_a_worktree_gets_the_runners_timings(self):
+        """Without them the runner splits no file, and waits for the slowest one whole."""
+        with open(os.path.join(self.repo, ".run_tests_timings.json"), "w") as fh:
+            fh.write("{}")
+        dest = os.path.join(self._tmp.name, "timed")
+        os.makedirs(dest)
+        C.copy_untracked(dest, self.repo)
+        self.assertEqual(os.listdir(dest), [".run_tests_timings.json"])
+
+    def test_without_tests_the_private_words_still_count_and_nothing_is_recorded(self):
+        ran, said = [], subprocess.CompletedProcess([], 1, "x.py: a block word", "")
+        roots = [tempfile.mkdtemp(dir=self._tmp.name) for _ in range(3)]
+
+        def check(commit, root, steps):
+            ran.extend(name for name, _ in steps)
+            return True, [], None
+        with mock.patch.object(C, "check", check), mock.patch.object(C, "passed_today", lambda: set()), \
+                mock.patch.object(C, "git", lambda *a, **k: "c1"), mock.patch.object(C, "sweep"), \
+                mock.patch.object(C, "on_stop"), mock.patch.object(C, "record_passes") as record, \
+                mock.patch.object(C.tempfile, "mkdtemp", side_effect=roots), \
+                mock.patch.object(C.subprocess, "run", return_value=said), redirect_stdout(io.StringIO()):
+            self.assertEqual(C.main(["base", "--no-tests"]), 1)
+            said.returncode, said.stdout = 0, ""
+            self.assertEqual(C.main(["base", "--no-tests"]), 0)
+            record.assert_not_called()
+            self.assertEqual(C.main(["base"]), 0)
+            record.assert_called_once()
+        self.assertEqual(ran, ["ruff", "ruff", "ruff", "tests"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
