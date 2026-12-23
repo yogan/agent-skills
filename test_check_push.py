@@ -105,6 +105,20 @@ class TestWhatNeedNotRun(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(picks(path), everything)
 
+    def test_the_inbox_and_the_tab_hooks_reach_nothing(self):
+        for path in ("mr-inbox/mr_inbox.py", "mr-inbox/inbox_local.py", "hooks/tmux-tab.py", "hooks/last_session.py"):
+            with self.subTest(path=path):
+                self.assertEqual(picks(path), [])
+        self.assertEqual(picks("mr-inbox/mr_inbox.py", "lib/gitlab.py"), picks("lib/gitlab.py"),
+                         "what it shares with the skills still counts")
+        root = Path(cp.HERE)
+        for folder in ("e2e", "skills", "mods"):
+            for p in root.joinpath(folder).rglob("*"):
+                if p.suffix in (".py", ".ts", ".tsx", ".json", ".sh") and not {".runs", "node_modules", "recordings"} & set(p.parts):
+                    self.assertNotRegex(p.read_text(encoding="utf-8", errors="replace"),
+                                        r"mr_inbox\.py|inbox_(?:rows|local|gitlab)\b|last_session\.py|tmux-tab\.py",
+                                        f"{p}: no longer out of a scenario's reach")
+
     def test_skills_no_scenario_runs_and_code_only_they_use_reach_nothing(self):
         self.assertEqual(picks("skills/visualize/scripts/visualize.py"), [])
         self.assertEqual(picks("lib/diagram/palette.py"), [])

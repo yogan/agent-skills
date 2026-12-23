@@ -48,9 +48,9 @@ Which scenarios a change reaches: a scenario reaches the skills whose slash comm
 type; a skill's scripts reach the `lib/` modules they import. The mod, the e2e harness and the
 paste-gate hook reach every scenario, but for the rig's parts a verify never runs (drawing
 captures, the rig's one-time setup, the demo session); a Hunk extension reaches the scenarios
-that act in a Hunk window; documentation, the repo's own tooling
-and the skills no scenario runs reach none; and anything else reaches all of them, since a picker that skips the
-scenario that would have failed is worse than a slow one.
+that act in a Hunk window; documentation, the repo's own tooling, `mr-inbox`, the hooks that name
+tabs and the skills no scenario runs reach none; and anything else reaches all of them, since a
+picker that skips the scenario that would have failed is worse than a slow one.
 """
 import json
 import re
@@ -87,6 +87,11 @@ UNREACHED = (
                r"LICENSE)$"),
     re.compile(r"^(?:\.githooks|docs|prototypes)/"),
     re.compile(r"^skills/(?:visualize|explain-diff|split-handoff)/"),
+    # A window of its own, which no session starts or loads.
+    re.compile(r"^mr-inbox/"),
+    # The tab's name and a quitting session's last line: hooks of the user's own settings, which
+    # a verify leaves out (`e2e/drive.py`, `AGENT_TAB_OFF`).
+    re.compile(r"^hooks/(?:tmux-tab|last_session)\.py$"),
     re.compile(r"(?:^|/)test_[^/]*\.py$"),
     # The rig's parts a verify never runs: drawing captures and adding up times afterwards,
     # the one-time setup of the rig, the demo session.
