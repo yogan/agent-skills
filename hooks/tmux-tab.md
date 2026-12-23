@@ -16,6 +16,8 @@ except in two kinds of folder:
   separated by `:`, `~` allowed. Set it in `~/.claude/settings.json`, under `"env"`:
   `"AGENT_TAB_DOTFILES": "~/env:~/dotfiles"`.
 
+A session moved to another folder with `/cd` gets that folder's icon.
+
 The name:
 
 - at start, the session's `--name`, else its repository's folder name;
@@ -97,14 +99,16 @@ nothing else:
 ```
 
 The title reaches a hook nowhere else: only the status line command sees it
-(`session_name`). Yours hands it over when it changed, without waiting:
+(`session_name`), and so with the folder after a `/cd`: `CLAUDE_PROJECT_DIR` keeps the first
+one. Yours hands both over when one changed, without waiting:
 
 ```js
 // in the status line's stdin handler, with `input` the JSON Claude Code sent
-const title = data.session_name, pane = process.env.TMUX_PANE;
-// once per change of title for this session in this pane (a note in
-// ~/.cache/agent-skills/tab-seen/<session_id><pane>), then:
-spawn('python3', [script, 'title', title], { detached: true, stdio: 'ignore' }).unref();
+const title = data.session_name, dir = data.workspace.project_dir, pane = process.env.TMUX_PANE;
+// once per change of title or folder for this session in this pane (a note in
+// ~/.cache/agent-skills/tab-seen/<session_id><pane>: the title, then the folder on a line of
+// its own), then:
+spawn('python3', [script, 'title', '--dir', dir, title], { detached: true, stdio: 'ignore' }).unref();
 ```
 
 ## The line after a session quits

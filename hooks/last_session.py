@@ -51,7 +51,7 @@ def session_title(env, data):
     if sid and pane:
         try:
             with open(os.path.join(_cache(env), "tab-seen", sid + pane.replace("%", "-"))) as fh:
-                title = fh.read().strip()
+                title = fh.readline().strip()          # its folder is on the next line
             if title:
                 return title
         except OSError:

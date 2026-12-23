@@ -4,9 +4,11 @@
     start         the SessionStart hook: the window gets the session's icon (the robot, or
                   `tab.session_icon` for its folder) and the session's name
                   (`--name`), else its repository's, where nobody else named the window
-    title <text>  the status line, once the session's title changed (generated, or
-                  `/rename`): the window gets its short form, at once where it fits or
-                  a model shortened it before, else from a background `shorten`
+    title [--dir <folder>] <text>
+                  the status line, once the session's title changed (generated, or
+                  `/rename`) or its folder did (`/cd`): the window gets the folder's icon and
+                  the title's short form, at once where it fits or a model shortened it
+                  before, else from a background `shorten`
     shorten [--icon <icon>] [--hold] <text>
                   that background run: the smallest model's short form, cached per title,
                   put in the tab where that title is still the one wanted there
@@ -109,8 +111,12 @@ def main(argv, env=None, stdin=None, detach=False):
                                         data.get("session_title") or repo_name(data.get("cwd"))))
     elif cmd == "title" and len(argv) > 1:
         tab.prune_seen()
-        # The status line runs where the session does, and starts this there.
-        tab.show(pane, *tab.skill_named(tab.session_icon(env.get("CLAUDE_PROJECT_DIR") or os.getcwd(), env), argv[1]))
+        # A `/cd` leaves CLAUDE_PROJECT_DIR at the folder the session started in; only the
+        # status line is told the new one.
+        folder, rest = env.get("CLAUDE_PROJECT_DIR") or os.getcwd(), argv[1:]
+        if rest[0] == "--dir" and len(rest) > 2:
+            folder, rest = rest[1], rest[2:]
+        tab.show(pane, *tab.skill_named(tab.session_icon(folder, env), rest[0]))
     elif cmd == "end":
         # A /clear ends one session and starts the next in the same process: nothing to undo.
         if data.get("reason") == "clear":

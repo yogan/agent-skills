@@ -132,7 +132,7 @@ class TestNote(unittest.TestCase):
 
     def test_in_tmux_the_title_the_status_line_handed_over_for_the_pane(self):
         self.write(os.path.join(self.tmp, "agent-skills", "tab-seen", f"{self.SID}-999999"),
-                   "\U000f127b !1234 Offline viewing flag")
+                   "\U000f127b !1234 Offline viewing flag\n/src/web")      # and the session's folder
         t = self.transcript({"type": "ai-title", "aiTitle": "Generated title"})
         self.quit(env={"TMUX_PANE": "%999999"}, transcript_path=t)
         self.assertTrue(self.note().startswith("\U000f127b !1234 Offline viewing flag · "))

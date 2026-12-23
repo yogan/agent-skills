@@ -489,8 +489,9 @@ def ask_model(title, run=None, timeout=60):
     return None
 
 
-# Where the status line notes, per session and pane, the title it last handed over, so it
-# starts this module only when the title changed (~/.claude/hooks/statusline.js).
+# Where the status line notes, per session and pane, the title it last handed over and, on a
+# line of its own, the session's folder, so it starts this module only when one of them
+# changed (~/.claude/hooks/statusline.js).
 SEEN = os.path.join(os.path.dirname(CACHE), "tab-seen")
 
 

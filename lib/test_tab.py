@@ -191,6 +191,15 @@ class TestHook(Rig):
         self.run_hook("title", "tab names", env=env)
         self.assertEqual(self.t.name, f"{tab.DOTFILES_ICON} tab names")
 
+    def test_a_session_moved_to_another_folder_gets_that_folders_icon(self):
+        """`/cd` leaves CLAUDE_PROJECT_DIR where it was, so the tab kept the first icon."""
+        self.run_hook("title", "tab names")
+        self.assertEqual(self.t.name, f"{R} tab names")
+        self.run_hook("title", "--dir", ROOT, "tab names")
+        self.assertEqual(self.t.name, f"{tab.SKILLS_ICON} tab names")
+        self.run_hook("title", "--dir", self.tmp.name, "tab names")
+        self.assertEqual(self.t.name, f"{R} tab names")
+
     def test_a_long_title_waits_for_the_model_never_shown_cut(self):
         self.run_hook("start", data={"source": "startup", "session_title": self.LONG})
         self.assertEqual(self.t.name, "fish")                      # not "Add feature flag"
