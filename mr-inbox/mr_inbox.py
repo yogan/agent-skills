@@ -55,18 +55,13 @@ GOOD, MUTED = ("#3b6b45", "#c3e88d", "#8fbf7f"), (SURFACE0, "#c0caf5", OVERLAY2)
 
 INBOX = "\U000f1274"            # md-inbox_outline, also a fitting name for the tmux window
 
-# Colour says whose MR it is, the icon what there is to do. Review and rework carry the icons
-# of their sessions' tmux tabs.
+# Colour says whose MR it is. Only what a session can be started for has an icon, that of the
+# session's tmux tab: one for each kind of row would be a column of puzzles beside the words.
 OWNER = {"me": TEAL, "human": BLUE, "bot": OVERLAY2}
-ICON = {"review": tab.REVIEW_ICON, "reviewing": tab.REVIEW_ICON,
-        "re-review": "\U000f197d",      # md-eye_refresh_outline
-        "rework": tab.REWORK_ICON, "reworking": tab.REWORK_ICON,
-        "fix": "\U000f05d6",            # md-alert_circle_outline
-        "conflict": "\U000f002a",       # md-alert_outline
-        "merge": "\U000f062d",          # md-source_merge
-        "approve": "\U000f0514",        # md-thumb_up_outline
-        "approved": "\U000f0513",       # md-thumb_up
-        "merged": "\U000f062d"}
+# In place of a name: the user's own MRs are found at a glance, and a bot is nobody to know by name.
+FACE = {"me": "\U000f0009",     # md-account_circle
+        "bot": "\U000f0bc9"}    # md-space_invaders: the robot is an agent's session
+ICON = {"review": tab.REVIEW_ICON, "re-review": tab.REVIEW_ICON, "rework": tab.REWORK_ICON}
 DETAIL = {"branch": "\U000f062c",       # md-source_branch
           "pipeline": "\U000f07e5",     # md-pipe
           "reviewers": "\U000f000f",    # md-account_multiple_outline
@@ -75,8 +70,8 @@ DETAIL = {"branch": "\U000f062c",       # md-source_branch
 # What takes a colour of its own: a conflict is work to do, nothing that broke.
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN}
 STARTS = {"re-review": "resume review", "rework": "start rework"}
-KEYS = [("⏎", "go to its Claude session, or start one"), ("", "approve a small update"),
-        ("o", "open it in the browser"), None,
+# Not Enter: what it does depends on the row, and its section's header says it.
+KEYS = [("o", "open in the browser"), None,
         ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut: details or a section"), ("space", "the same, either way"), ("esc", "select nothing"), None,
         ("r", "ask GitLab now"), ("q", "quit")]
@@ -93,8 +88,9 @@ SHUT, OPEN = "\U000f0b2b", "\U000f0b27"
 # to cross to what is beside it. That is always INFO wide: it changes too often to follow.
 TITLE, INFO = 60, 21
 BAR = 8                         # columns of a progress bar, behind the info
-LEAD = 9                        # columns before the name: a tab of up to two digits, or an icon
-BESIDE = 25 + LEAD + INFO       # columns of a row beside its title
+LEFT = 4                        # columns before the name, which stands under its section's label
+END = 9                         # columns at the end of a row: a tab of up to two digits, or an icon
+BESIDE = 25 + LEFT + INFO + END     # columns of a row beside its title
 FADE_S = 1.2                    # how long a row takes to appear where it was moved to, or to go
 STAY_S = 4                      # how long a merged one says so before it goes
 SPINNER = "\uee06\uee07\uee08\uee09\uee0a\uee0b"      # an arc going round, as large as the icon it stands in for
@@ -139,26 +135,32 @@ def button(icon, label, key, look, answer):
             .append(f"{key} ", style(f"bold {quiet} on {ground}")).append("\ue0b4", style(ground)))
 
 
-def lead(session, icon, colour):
-    """What a row starts with, in LEAD columns: its session's tmux tab in small (number and icon,
+def end(session, icon, colour):
+    """What a row ends with, in END columns: its session's tmux tab in small (number and icon,
     peach while it asks), else `icon`. The icons of both stand in one column, the tab's number
     before it."""
     if not session:
-        return Text(" " * (LEAD - 4)).append(f"{icon}   ", colour)
+        return Text(" " * (END - 3)).append(f"{icon}  ", colour)
     cap = PEACH if session["asks"] else OVERLAY2
-    t = Text(" " * max(0, 2 - len(session["tab"]))).append("\ue0b6", cap)
+    t = Text(" " * max(0, 3 - len(session["tab"]))).append("\ue0b6", cap)
     t.append(f"{session['tab']} ", f"{CRUST} on {cap}")
-    return t.append(f" {session['icon']} ", f"{TEXT} on {SURFACE0}").append("\ue0b4", SURFACE0).append(" ")
+    return t.append(f" {session['icon']} ", f"{TEXT} on {SURFACE0}").append("\ue0b4", SURFACE0)
 
 
 def beside(r, colour, rest):
-    """A row's info, with a bar behind it where a pipeline is under way: `rest` is the colour of
-    what is still to do. The bar is full only once every job is done."""
-    t = Text(r["info"], colour)
+    """A row's info, in INFO columns, with a bar behind it where a pipeline is under way: `rest`
+    is the colour of what is still to do. The bar is full only once every job is done. A failed
+    pipeline is named where the info is about something else."""
+    t = Text().append(r["info"], colour)
+    if r["broken"] and not r["progress"] and r["info"] != "pipeline failed":
+        said = " · failed" if r["info"] else "pipeline failed"
+        t.truncate(INFO - len(said), overflow="ellipsis")
+        t.append(said, RED)
     if r["progress"]:
         done, jobs = r["progress"]
         full = BAR * done // jobs if jobs else 0
         t.append(" ").append("━" * full, colour).append("━" * (BAR - full), rest)
+    t.truncate(INFO, overflow="ellipsis", pad=True)
     return t
 
 
@@ -235,7 +237,7 @@ class Rows(OptionList):
 
 
 class Help(ModalScreen):
-    """Every key, over the list; any key or click closes it."""
+    """The keys that work everywhere, over the list; any key or click closes it."""
     CSS = f"""
     Help {{ align: center middle; background: transparent; }}
     Help > Static {{ width: auto; height: auto; padding: 1 3; background: {SURFACE1}; }}
@@ -393,8 +395,8 @@ class Inbox(App):
         the window is open: a merged MR would make every row jump."""
         rows = self.rows or []
         self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith("mr-"))])
-        self.title_w = max(10, min(TITLE, self.longest, self.size.width - 6 - BESIDE))
-        self.wide = min(self.size.width, self.title_w + BESIDE + 6)
+        self.title_w = max(10, min(TITLE, self.longest, self.size.width - 4 - BESIDE))
+        self.wide = min(self.size.width, self.title_w + BESIDE + 4)
         self.head.styles.max_width = self.list.styles.max_width = self.wide
 
     def line(self, r, lit=False):
@@ -403,28 +405,24 @@ class Inbox(App):
         dull = r["section"] in FOLDS
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY1, SUBTEXT1) if dull else (OVERLAY2, SUBTEXT)
         own = calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
-        s, t = r["session"], Text(no_wrap=True, overflow="crop")
-        t.append_text(lead(s, ICON.get(r["verb"], " "), TINT.get(r["verb"], own)))
-        t.append(fit(r["who"], 9) + " ", soft)
+        if self.approving == r["id"]:
+            r = {**r, "verb": "approved", "info": "approving …", "progress": None}
+        s, t = r["session"], Text(" " * LEFT, no_wrap=True, overflow="crop")
+        t.append(fit(FACE.get(r["owner"], r["who"]), 9) + " ", own if r["owner"] == "me" else soft)
         t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", ("" if dull else "bold ") + own)
-        t.append(fit(title_of(r), self.title_w) + "  ",
+        t.append(fit(title_of(r), self.title_w) + "   ",
                  ("bold " if r["owner"] == "me" else "") + (calm if dull else TEXT))
-        t.append("✗ " if r["broken"] else "  ", RED)
-        info = beside(r, TINT.get(r["verb"], calm if r["section"] == NEEDS else soft), OVERLAY1 if lit else SURFACE2)
-        info.truncate(INFO, overflow="ellipsis", pad=True)
-        t.append_text(info).append(" ")
-        t.append(f"{ago(r['since']):>4} ", soft)
+        t.append_text(beside(r, TINT.get(r["verb"], calm if r["section"] == NEEDS else soft), OVERLAY1 if lit else SURFACE2)).append(" ")
+        t.append(f"{ago(r['since']):>4}", soft)
+        t.append_text(end(s, ICON.get(r["verb"], " "), TINT.get(r["verb"], own)))
         if r["id"] in self.unfolded:
             activity = f"{ago(r['updated'])} ago, opened {ago(r['created'])} ago"
             for label, text in [*r["details"], ("activity", activity)]:
                 icon = s["icon"] if label == "session" else DETAIL[label]
-                t.append(f"\n{'':{LEAD + 17}}{icon}  ", own).append(f"{label:<11}", calm).append(text, TEXT)
+                t.append(f"\n{'':{LEFT + 17}}{icon}  ", own).append(f"{label:<11}", calm).append(text, TEXT)
         if self.asked and self.asked["id"] == r["id"]:
-            t.append(f"\n{'':{LEAD + 17}}approve this update?   ", TEXT)
-            t.append_text(button(ICON["approved"], "Approve", "y", GOOD, "yes")).append(" ")
-            t.append_text(button("\U000f0156", "Cancel", "n", MUTED, "no"))    # md-close
-        elif self.approving == r["id"]:
-            t.append(f"\n{'':{LEAD + 17}}approving …", GREEN)
+            t = self.over_the_end(t, button("\U000f0513", "Approve", "y", GOOD, "yes").append(" ").append_text(
+                button("\U000f0156", "Cancel", "n", MUTED, "no")))      # md-thumb_up, md-close
         since = self.arrived.get(r["id"])
         if r["id"] in self.leaving:
             gone = min(1, max(0, time.monotonic() - self.leaving[r["id"]][2] - STAY_S) / FADE_S)
@@ -434,6 +432,18 @@ class Inbox(App):
             left = 1 - min(1, (time.monotonic() - since) / FADE_S)
             faded(t, 1 - left ** 2)              # quick at first, then settling
         return t
+
+    def over_the_end(self, t, end):
+        """The row `t` with `end` over the right end of its last line, so that it gets no taller.
+        All that is beside the title goes for it: half a word would look broken."""
+        lines = t.split("\n")
+        last, room = lines[-1], max(0, self.wide - 3 - 1 - end.cell_len - 1)     # 3: the list's padding
+        if len(lines) == 1:
+            last.truncate(LEFT + 17 + self.title_w, overflow="crop")
+        last.rstrip()
+        last.truncate(room, overflow="ellipsis", pad=True)
+        last.append(" ").append_text(end)
+        return Text("\n", no_wrap=True, overflow="crop").join(lines)
 
     def leave(self, rows):
         """An MR merged or closed since the last answer says so in its place, then fades out."""
@@ -480,17 +490,18 @@ class Inbox(App):
 
     def header(self, name, lit=False):
         """A section's header, a status line over the whole width; a step brighter where selected.
+        It counts the rows only while they are hidden.
         At its end, what Enter does on the row selected in it."""
         label, colour, n, shut = self.heads[name]
         ground, beside = (SURFACE2, SURFACE1) if lit else (SURFACE1, SURFACE0)
         t = Text(no_wrap=True, overflow="crop")
         t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
-        t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}", f"{TEXT} on {beside}")
+        t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}" if shut else "", f"{TEXT} on {beside}")
         row, does = self.current(), Text()
         if row and name == f"fold-{row['section']}":
             what = self.does()
             if what:
-                does.append("   ⏎", f"bold {TEXT} on {beside}").append(f" {what}", f"{SUBTEXT} on {beside}")
+                does.append(f"   {what} ", f"{SUBTEXT} on {beside}").append("⏎", f"bold {TEXT} on {beside}")
         room = self.wide - 3 - 1 - t.cell_len        # 3: the list's padding
         if does.cell_len <= room:
             t.append(" " * (room - does.cell_len), f"on {beside}").append_text(does)
@@ -565,7 +576,6 @@ class Inbox(App):
                 head.append(f"  as of {self.at}", OVERLAY1)
         elif self.rows is None:
             head.append("  asking GitLab", OVERLAY1)
-        head.append(" " * max(1, self.wide - 4 - len("? keys") - head.cell_len)).append("?", SUBTEXT).append(" keys", OVERLAY1)
         self.head.update(head)
         self.foot.update(Text(self.said, YELLOW))
 
@@ -590,7 +600,7 @@ class Inbox(App):
     def does(self):
         """What Enter does on the selected MR, in words, or "" for nothing."""
         r = self.current()
-        if not r or self.asked:                  # the buttons of a question name their own keys
+        if not r or self.asked or self.approving:        # the buttons of a question name their own keys
             return ""
         do = inbox_rows.action(r, self.source.trees)
         if not do:

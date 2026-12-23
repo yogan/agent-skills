@@ -23,23 +23,24 @@ would open a session or the browser it only says so.
 
 ## What a row says
 
-Colour says whose MR it is: yours, a colleague's, or a bot's. The icon says what there is to do,
-and the bar of its section says at the right what `Enter` does on the selected row. A row with a session shows the session's
-tmux tab in its place: number and icon, peach while it waits for an answer from you.
+Colour says whose MR it is: yours, a colleague's, or a bot's. Yours have 󰀉 in place of a name, a bot's 󰯉. A row ends with an
+icon where a session can be started for it, 󱉻 for a review and 󱢛 for a rework, or with the tmux tab of the session it has:
+number and icon, peach while it waits for an answer from you. The bar of its section says what `Enter` does on the selected
+row.
 
-| section | icon | when |
+| section | | when |
 |---|---|---|
 | **Needs you** | 󱉻 review | you are asked for a review and have posted nothing yet |
-| | 󱥽 re-review | since your review: a reply, a thread resolved by somebody else, a push, or you were asked again |
+| | 󱉻 re-review | since your review: a reply, a thread resolved by somebody else, a push, or you were asked again |
 | | 󱢛 rework | your MR has open threads in which somebody else wrote last |
-| | 󰗖 fix | your MR's pipeline failed |
-| | 󰘭 merge | your MR is approved and green, with every thread resolved and no auto-merge set |
-| | 󰀪 conflict | your MR conflicts with its target branch: a warning, as nothing broke |
-| | 󰔔 approve | a bot's MR is green and nobody has approved it |
-| **In progress** | 󱉻 󱢛 | a session works on it, and nothing new came in |
+| | fix | your MR's pipeline failed |
+| | merge | your MR is approved and green, with every thread resolved and no auto-merge set |
+| | conflict | your MR conflicts with its target branch: a warning, as nothing broke |
+| | approve | a bot's MR is green and nobody has approved it |
+| **In progress** | | a session works on it, and nothing new came in |
 | **Waiting** | | your MRs with whom they wait for, those you have reviewed, and a bot's whose pipeline is running or that you approved, until it is merged |
 
-Every section folds. Below, shut at first: the other MRs, review worktrees whose MR is no longer open, and sessions that
+Every section folds, and then says how many rows it has. Below, shut at first: the other MRs, review worktrees whose MR is no longer open, and sessions that
 belong to no open MR.
 
 **A row changes only when the situation does.** Looking at it, or opening its session, changes
@@ -47,12 +48,14 @@ nothing: a reply is news until you answer or ack it, a push until you have revie
 acked and reviewed comes from `/review-mr`'s own state, so after a review done by hand, pushes
 and resolved threads are not noticed.
 
+A failed pipeline is named in red on any row, behind what else there is to say.
+
 A bar shows how many of a pipeline's jobs are done, where a row waits for one: in the merge train,
 or before a bot's MR can be approved.
 
 An MR that is merged or closed says so in its place for a few seconds before it goes.
 
-The time at the end is how long the row has been like this: since you were asked, since the oldest
+The time is how long the row has been like this: since you were asked, since the oldest
 reply you have not dealt with, since the pipeline failed.
 
 ## Keys
@@ -65,7 +68,7 @@ reply you have not dealt with, since the pipeline failed.
 | `l` `h`, `Space` | open or shut a row's details, or a section |
 | a click | select a row and open or shut its details, or a section; it never starts anything |
 | `Esc`, a click beside the rows | select nothing |
-| `r`, `q`, `?` | ask GitLab now, quit, show these keys |
+| `r`, `q`, `?` | ask GitLab now, quit, show the keys that work everywhere |
 
 A review starts in the main checkout, since `/review-mr` makes a worktree of its own. A rework
 starts in the worktree that has the MR's branch checked out, else in the main checkout.

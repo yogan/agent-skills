@@ -112,7 +112,7 @@ class DemoSource:
         found = [
             one(30, "alice", 5, "Let Customers Save a Basket for Later", asked(4), reviewers=[ME]),
             one(31, "bob", 30, "Show Delivery Times on the Product Page",
-                thread("a", note(ME, when(20), "Why twice?"), note("bob", when(2), "Fixed.")), reviewers={ME: "REVIEWED"}),
+                thread("a", note(ME, when(20), "Why twice?"), note("bob", when(2), "Fixed.")), reviewers={ME: "REVIEWED"}, **failed),
             one(32, "alice", 26, "Speed Up the Search Suggestions", asked(7), reviewers=[ME]),
             one(33, "bob", 50, "Send One Mail per Order", thread("b", note(ME, when(9), "A test?")), reviewers={ME: "REVIEWED"}),
             one(20, ME, 48, "Print Return Labels in the Browser",

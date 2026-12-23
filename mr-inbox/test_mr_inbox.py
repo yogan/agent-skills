@@ -95,12 +95,15 @@ class TestWindow(unittest.TestCase):
     def test_the_sections_and_what_is_folded(self):
         async def steps(app, pilot):
             lines = [x.strip() for x in self.screen(app) if x.strip()]
-            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\? keys$")
-            self.assertEqual([re.sub(" +⏎.*", "", x) for x in lines[1:] if "\ue0b0" in x],
-                             [f"{mr_inbox.OPEN}  needs you \ue0b0 2", f"{mr_inbox.OPEN}  waiting \ue0b0 1",
+            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web$")
+            self.assertEqual([re.sub(" {3,}.*⏎$", "", x) for x in lines[1:] if "\ue0b0" in x],
+                             [f"{mr_inbox.OPEN}  needs you \ue0b0", f"{mr_inbox.OPEN}  waiting \ue0b0",
                               f"{mr_inbox.SHUT}  other MRs \ue0b0 2", f"{mr_inbox.SHUT}  stale worktree \ue0b0 1",
                               f"{mr_inbox.SHUT}  other session \ue0b0 1"])
-            self.assertRegex(self.text(app), r"\ue0b66  \S \ue0b4 Bob +!2 +Has a Reply +1 reply")
+            self.assertRegex(self.text(app), r"Bob +!2 +Has a Reply +1 reply +\d+[mhd] +\ue0b66  \S \ue0b4")
+            app.folded.add(mr_inbox.NEEDS)
+            app.draw()
+            self.assertRegex(self.text(app), "needs you \ue0b0 2\n", "counted while they are hidden")
         self.drive(steps)
 
     def test_nothing_to_do(self):
@@ -112,7 +115,7 @@ class TestWindow(unittest.TestCase):
             bar = app.list.scrollable_content_region
             self.assertAlmostEqual(left + len("nothing, all clear") / 2, bar.x + bar.width / 2, delta=1,
                                    msg="in the middle of its header")
-            self.assertRegex(self.text(app), "needs you \ue0b0 0 *\n")
+            self.assertRegex(self.text(app), "needs you \ue0b0 *\n")
         self.drive(steps, source)
 
     def test_red_is_for_what_broke_and_a_conflict_only_warns(self):
@@ -142,14 +145,26 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(wide[200] - wide[50], mr_inbox.TITLE - 50)
         self.drive(steps, source)
 
-    def test_a_row_starts_with_its_tab_or_its_icon_in_the_same_column(self):
-        plain = mr_inbox.lead(None, "i", mr_inbox.TEAL)
-        self.assertEqual(plain.plain.index("i"), 5)
-        self.assertEqual(plain.cell_len, mr_inbox.LEAD)
+    def test_only_a_review_and_a_rework_have_an_icon(self):
+        source = Source()
+        source.sessions = []
+        source.mrs += [mr(6, ME, thread("t", note("bob", at(4)))), mr(7, ME, pipeline="FAILED"), mr(8, ME, conflicts=True),
+                       mr(9, "renobot", labels={"nodes": [{"title": "minor"}]})]
+
+        async def steps(app, pilot):
+            ends = {name: app.line(r).plain[-mr_inbox.END:].strip() for name, r in app.shown.items()}
+            review, rework = mr_inbox.tab.REVIEW_ICON, mr_inbox.tab.REWORK_ICON
+            self.assertEqual({n: e for n, e in ends.items() if e}, {"mr-1": review, "mr-2": review, "mr-6": rework})
+            self.assertLessEqual({"mr-7", "mr-8", "mr-9"}, set(ends))
+        self.drive(steps, source)
+
+    def test_a_row_ends_with_its_tab_or_its_icon_in_the_same_column(self):
+        plain = mr_inbox.end(None, "i", mr_inbox.TEAL)
+        self.assertEqual((plain.plain.index("i"), plain.cell_len), (6, mr_inbox.END))
         for tab, asks, colour in (("4", False, mr_inbox.OVERLAY2), ("12", True, mr_inbox.PEACH)):
-            got = mr_inbox.lead({"tab": tab, "icon": "i", "asks": asks}, "x", mr_inbox.TEAL)
+            got = mr_inbox.end({"tab": tab, "icon": "i", "asks": asks}, "x", mr_inbox.TEAL)
             self.assertEqual(got.plain.split(), ["\ue0b6" + tab, "i", "\ue0b4"], "the tab's icon, not the row's")
-            self.assertEqual((got.plain.index("i"), got.cell_len), (5, mr_inbox.LEAD))
+            self.assertEqual((got.plain.index("i"), got.cell_len), (6, mr_inbox.END))
             self.assertIn(colour, str(got.spans[0].style))
 
     def test_the_selection_starts_where_the_headings_do(self):
@@ -189,10 +204,10 @@ class TestWindow(unittest.TestCase):
     def test_a_progress_bar_is_full_only_when_all_is_done(self):
         for progress, full in (((0, 0), 0), ((0, 10), 0), ((5, 10), 4), ((99, 100), 7), ((10, 10), 8)):
             with self.subTest(progress):
-                got = mr_inbox.beside({"info": "merge train", "progress": progress}, "green", "red")
-                self.assertEqual(got.plain, "merge train " + "━" * mr_inbox.BAR)
-                self.assertEqual(sum(s.end - s.start for s in got.spans if s.style == "green"), full)
-        self.assertEqual(mr_inbox.beside({"info": "minor", "progress": None}, "", "").plain, "minor")
+                got = mr_inbox.beside({"info": "merge train", "broken": False, "progress": progress}, "green", "red")
+                self.assertEqual(got.plain.rstrip(), "merge train " + "━" * mr_inbox.BAR)
+                self.assertEqual(sum(got.plain[s.start:s.end].count("━") for s in got.spans if s.style == "green"), full)
+        self.assertEqual(mr_inbox.beside({"info": "minor", "broken": False, "progress": None}, "", "").plain.rstrip(), "minor")
 
     def test_gitlab_is_asked_more_often_only_while_something_merges(self):
         async def steps(app, pilot):
@@ -226,6 +241,19 @@ class TestWindow(unittest.TestCase):
             source.mrs.pop()
             app.looked(source.rows())
             self.assertEqual(ends(), before)
+        self.drive(steps, source)
+
+    def test_the_user_and_a_bot_have_an_icon_in_place_of_a_name(self):
+        source = Source()
+        source.mrs.append(mr(7, "renobot", title="chore(deps): update dependency pad to v2", sourceBranch="renovate/pad"))
+
+        async def steps(app, pilot):
+            for name, who, colour in (("mr-3", mr_inbox.FACE["me"], mr_inbox.TEAL), ("mr-1", "Alice", mr_inbox.OVERLAY2),
+                                      ("mr-7", mr_inbox.FACE["bot"], mr_inbox.OVERLAY2)):
+                line = app.line(app.shown[name])
+                at = line.plain.index(who)
+                self.assertEqual([s.style for s in line.spans if s.start <= at < s.end], [colour])
+                self.assertRegex(line.plain, rf"{who} +!\d")
         self.drive(steps, source)
 
     def test_a_draft_says_so_once(self):
@@ -326,7 +354,7 @@ class TestWindow(unittest.TestCase):
             with (patch.object(mr_inbox.inbox_local, "start", return_value="tmux said no") as start,
                   patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
                   patch.object(app, "open_url", return_value=None) as browser):
-                self.assertIn("⏎ start review", self.text(app))
+                self.assertIn("start review ⏎", self.text(app))
                 app.source.sessions[0]["status"] = "busy"       # so that the list is drawn anew
                 await pilot.press("enter")
                 await pilot.pause()
@@ -335,7 +363,7 @@ class TestWindow(unittest.TestCase):
                 await pilot.press("j")
                 await pilot.pause()
                 self.assertNotIn("tmux said no", self.text(app))
-                self.assertIn("⏎ go to tab 6", self.text(app))
+                self.assertIn("go to tab 6 ⏎", self.text(app))
                 await pilot.press("enter")
                 await pilot.pause()
                 self.assertEqual(jump.call_args.args[0]["tab"], "6")
@@ -413,13 +441,18 @@ class TestWindow(unittest.TestCase):
         async def steps(app, pilot):
             text = await self.after(app, pilot, "y")
             self.assertEqual(app.source.approvals, [], "a y that nothing asked for")
+            tall = len(app.line(app.shown["mr-1"]).split("\n"))
             text = await self.after(app, pilot, "enter", "enter", "enter")
-            self.assertRegex(text, r"pad-1 to v2 .*\n +approve this update\? .*Approve  y .*Cancel  n ")
+            self.assertRegex(text, r"!1 +pad-1 to v2 +\ue0b6 \S Approve  y .*Cancel  n ", "nothing half covered")
+            self.assertEqual(len(app.line(app.shown["mr-1"]).split("\n")), tall, "no row below it moves")
+            await self.after(app, pilot, "n", "l")
+            self.assertRegex(await self.after(app, pilot, "enter"), r"!1 +pad-1 to v2 .*minor(?s:.*)activity .*Cancel  n ")
+            await self.after(app, pilot, "n", "l", "h")
             for no in (["n"], ["escape"], ["j", "k"]):
                 with self.subTest(no):
                     await self.after(app, pilot, "enter", *no, "y")
                     self.assertEqual((app.source.approvals, app.selected()), ([], "mr-1"))
-                    self.assertNotIn("approve this update?", self.text(app))
+                    self.assertNotIn("Cancel", self.text(app))
             app.asked = app.shown["mr-2"]            # keys faster than the display: another row
             await self.after(app, pilot, "y")
             self.assertEqual(app.source.approvals, [])
@@ -437,7 +470,7 @@ class TestWindow(unittest.TestCase):
             self.assertTrue(app.busy)
             self.assertEqual((app.selected(), app.shown["mr-1"]["section"]), ("mr-2", "waiting"))
             self.assertIn("approved !1", self.text(app))
-            self.assertRegex(self.text(app), rf"{mr_inbox.ICON['approved']} +bot +!1 +pad-1 to v2 +approved")
+            self.assertRegex(self.text(app), rf"{mr_inbox.FACE['bot']} +!1 +pad-1 to v2 +approved")
             app.source.hold.set()
         self.drive(steps, self.updates())
 
@@ -476,7 +509,8 @@ class TestWindow(unittest.TestCase):
                 gone = app.source.mrs.pop(1)
                 app.source.ended = {2: "merged"}
                 text = await self.after(app, pilot, "r")
-                self.assertRegex(text, r"(?s)needs you \ue0b0 2.*!1 .*!2 .* merged.*!3 ")
+                self.assertRegex(text, r"(?s)!1 .*!2 .* merged.*!3 ")
+                self.assertEqual(app.heads["fold-needs"][2], 2, "the merged one no longer counts")
                 self.assertNotIn("feat/2", text, "its details are of before")
                 self.assertEqual(app.selected(), "mr-2")
                 app.looked([dict(r, updated="") for r in app.source.rows()])
@@ -498,7 +532,7 @@ class TestWindow(unittest.TestCase):
             with patch.object(mr_inbox, "STAY_S", 0.3), patch.object(mr_inbox, "FADE_S", 0.1):
                 source.mrs, source.ended = [], {1: "closed"}
                 text = await self.after(app, pilot, "r")
-                self.assertRegex(text, r"needs you \ue0b0 0")
+                self.assertEqual(app.heads["fold-needs"][2], 0)
                 self.assertRegex(text, r"!1 .* closed")
                 self.assertNotIn("all clear", text)
                 await pilot.pause(0.7)
@@ -537,7 +571,7 @@ class TestWindow(unittest.TestCase):
         source.mrs += [mr(9, ME, title="My Own Change", reviewers=["alice"]), mr(8, "bob", title="Look at It", reviewers=[ME])]
 
         async def steps(app, pilot):
-            does = {"fold-needs": "", "mr-8": "⏎ start review", "mr-1": "⏎ approve",
+            does = {"fold-needs": "", "mr-8": "start review ⏎", "mr-1": "approve ⏎",
                     "mr-3": "", "mr-9": ""}
             for name, want in does.items():
                 with self.subTest(name):
@@ -545,15 +579,19 @@ class TestWindow(unittest.TestCase):
                     await pilot.pause()
                     bars = {x.split("\ue0b0")[0].split()[-1]: x for x in self.screen(app) if "\ue0b0" in x}
                     own = "waiting" if name == "mr-9" else "you"
-                    self.assertRegex(bars.pop(own), rf"\ue0b0 \d+ *{want}$")
+                    self.assertRegex(bars.pop(own), rf"\ue0b0 *{want}$")
                     self.assertNotRegex("".join(bars.values()), "⏎", "no other section says anything")
             app.list.highlighted = app.list.get_option_index("mr-1")
-            self.assertNotIn("⏎ approve", await self.after(app, pilot, "enter"), "the buttons name their keys")
+            self.assertNotIn("approve ⏎", await self.after(app, pilot, "enter"), "the buttons name their keys")
+            app.asked, app.approving = None, "mr-1"
+            app.draw()
+            await pilot.pause()
+            self.assertRegex(self.text(app), "!1 .*approving …")
+            self.assertNotIn("⏎", self.text(app))
         self.drive(steps, source)
 
     def test_help_lists_the_keys_and_any_key_closes_it(self):
         async def steps(app, pilot):
-            self.assertIn("? keys", self.text(app))
             for close in ("q", "question_mark", "escape", "j"):
                 text = await self.after(app, pilot, "question_mark")
                 self.assertIn("previous, next section", text)
@@ -642,11 +680,11 @@ class TestWindow(unittest.TestCase):
         source.hold.set()
         self.assertLess(took, 3, "the answer would have come after 5 s")
 
-    def test_every_width_shows_the_time_and_ends_there(self):
+    def test_every_width_shows_the_time_and_the_tab_and_ends_there(self):
         for width in (90, 140, 200):
             async def steps(app, pilot, width=width):
                 line = next(x for x in self.screen(app) if "Has a Reply" in x)
-                self.assertRegex(line, r"\d+[mhd]$")
+                self.assertRegex(line, r"\d+[mhd] +\ue0b66  \S \ue0b4$")
                 self.assertLessEqual(app.wide, width)
                 self.assertTrue(app.wide - 4 <= len(line) <= app.wide, (len(line), app.wide))
             with self.subTest(width):
@@ -659,6 +697,13 @@ class TestText(unittest.TestCase):
         self.assertEqual(mr_inbox.fit("abc", 5), "abc  ")
         self.assertEqual(mr_inbox.fit("abcdef", 4), "abc…")
         self.assertEqual(mr_inbox.cell_len(mr_inbox.fit("日本語テスト", 6)), 6)
+
+    def test_a_failed_pipeline_is_said_once_and_always(self):
+        for info, said in (("pipeline failed", "pipeline failed"), ("", "pipeline failed"), ("1 reply", "1 reply · failed"),
+                           ("→ Alice, Bob, Carol", "→ Alice, Bo… · failed")):
+            with self.subTest(info):
+                t = mr_inbox.beside({"info": info, "broken": True, "progress": None}, mr_inbox.RED, mr_inbox.SURFACE2)
+                self.assertEqual((t.plain.rstrip(), t.cell_len), (said, mr_inbox.INFO))
 
     def test_faded(self):
         def at(share):
