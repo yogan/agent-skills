@@ -14,7 +14,7 @@ to GitLab is an approval you confirm.
 ```
 
 It needs [`uv`](https://docs.astral.sh/uv/) (which fetches [Textual](https://textual.textualize.io/)
-on the first start), an authenticated [`glab`](https://gitlab.com/gitlab-org/cli), a Nerd Font,
+on the first start), an authenticated [`glab`](https://gitlab.com/gitlab-org/cli), a Nerd Font (3.4 has every icon),
 and `tmux` for everything about sessions.
 
 `mr_inbox.py --demo` shows an invented project instead: every kind of row, and dependency updates
@@ -24,7 +24,7 @@ would open a session or the browser it only says so.
 ## What a row says
 
 Colour says whose MR it is: yours, a colleague's, or a bot's. The icon says what there is to do,
-and the footer says it in words for the selected row. A row with a session shows the session's
+and the bar of its section says at the right what `Enter` does on the selected row. A row with a session shows the session's
 tmux tab in its place: number and icon, peach while it waits for an answer from you.
 
 | section | icon | when |
@@ -59,18 +59,18 @@ reply you have not dealt with, since the pipeline failed.
 
 | key | |
 |---|---|
-| `Enter` | go to the session, or start one; the browser where neither fits |
+| `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n` |
+| `o` | open the MR in the browser |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section |
 | `l` `h`, `Space` | open or shut a row's details, or a section |
 | a click | select a row and open or shut its details, or a section; it never starts anything |
 | `Esc`, a click beside the rows | select nothing |
-| `a`, then `y` | approve a bot's green update, as you; `n` or `Esc` cancels |
-| `o`, `r`, `q` | open in the browser, ask GitLab now, quit |
+| `r`, `q`, `?` | ask GitLab now, quit, show these keys |
 
 A review starts in the main checkout, since `/review-mr` makes a worktree of its own. A rework
 starts in the worktree that has the MR's branch checked out, else in the main checkout.
 
-`a` works on a row that asks for an approval and is labelled `minor` or `patch`, as Renovate can
+Approving works on a row that asks for it and is labelled `minor` or `patch`, as Renovate can
 be told to; a `major` or unlabelled one is for a look in the browser. GitLab is given the commit
 the row showed, and refuses where the MR has another by now. What an approval sets off, a merge
 for one, is up to your project.

@@ -269,8 +269,8 @@ def rows(me, mrs, reviews, sessions, stale):
 
 
 def action(row, trees):
-    """What Enter does on a row: ("jump", session), ("start", skill, folder), ("open", why) for
-    the browser, or None. A review starts in the main checkout, since /review-mr makes a
+    """What Enter does on a row: ("jump", session), ("start", skill, folder), or
+    None where no session is of use. A review starts in the main checkout, since /review-mr makes a
     worktree of its own; a rework in the worktree that has the MR's branch checked out."""
     session = row["session"]
     if row["section"] == STALE:
@@ -283,4 +283,4 @@ def action(row, trees):
         return "start", "rework-mr", there
     if row["owner"] == "human" and row["verb"] not in ("merged", "closed"):
         return "start", "review-mr", main
-    return "open", row["verb"]
+    return None

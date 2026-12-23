@@ -10,7 +10,7 @@
 
 Meant to stay open in a tmux window: it asks GitLab once a minute (more often while an MR is on
 its way in) and looks at the local sessions every few seconds. No session starts but on Enter,
-and nothing is written to GitLab but an approval, on a and then y.
+and nothing is written to GitLab but an approval, on Enter and then y.
 README.md says what each row means; the rules are in inbox_rows.py.
 """
 import contextlib
@@ -28,6 +28,7 @@ from rich.cells import cell_len, set_cell_size  # noqa: E402
 from rich.style import Style  # noqa: E402
 from rich.text import Text  # noqa: E402
 from textual.app import App  # noqa: E402
+from textual.screen import ModalScreen  # noqa: E402
 from textual.widgets import OptionList, Static  # noqa: E402
 from textual.widgets.option_list import Option  # noqa: E402
 
@@ -73,9 +74,12 @@ DETAIL = {"branch": "\U000f062c",       # md-source_branch
           "activity": "\U000f0150"}     # md-clock_outline
 # What takes a colour of its own: a conflict is work to do, nothing that broke.
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN}
-STARTS = {"review": "start the review", "re-review": "resume the review", "rework": "start the rework"}
-OPENS = {"approve": "browser, to approve", "merge": "browser, to merge", "fix": "browser, to see why",
-         "conflict": "browser, to resolve it"}
+STARTS = {"re-review": "resume review", "rework": "start rework"}
+KEYS = [("⏎", "go to its Claude session, or start one"), ("", "approve a small update"),
+        ("o", "open it in the browser"), None,
+        ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
+        ("l h", "open, shut: details or a section"), ("space", "the same, either way"), ("esc", "select nothing"), None,
+        ("r", "ask GitLab now"), ("q", "quit")]
 
 SECTIONS = [(NEEDS, "needs you"), (PROGRESS, "in progress"), (WAITING, "waiting")]
 FOLDABLE = [(OTHERS, "other MR"), (STALE, "stale worktree"), (SESSIONS, "other session")]
@@ -93,7 +97,7 @@ LEAD = 9                        # columns before the name: a tab of up to two di
 BESIDE = 25 + LEAD + INFO       # columns of a row beside its title
 FADE_S = 1.2                    # how long a row takes to appear where it was moved to, or to go
 STAY_S = 4                      # how long a merged one says so before it goes
-SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPINNER = "\uee06\uee07\uee08\uee09\uee0a\uee0b"      # an arc going round, as large as the icon it stands in for
 
 
 def fit(text, width):
@@ -230,6 +234,31 @@ class Rows(OptionList):
             self.app.action_toggle()
 
 
+class Help(ModalScreen):
+    """Every key, over the list; any key or click closes it."""
+    CSS = f"""
+    Help {{ align: center middle; background: transparent; }}
+    Help > Static {{ width: auto; height: auto; padding: 1 3; background: {SURFACE1}; }}
+    """
+
+    def compose(self):
+        t = Text()
+        for line in KEYS:
+            if line:
+                t.append(f"{line[0]:>5}", f"bold {TEXT}").append(f"   {line[1]}", SUBTEXT)
+            t.append("\n")
+        t.right_crop(1)
+        yield Static(t)
+
+    def on_key(self, event):
+        event.stop()
+        self.dismiss()
+
+    def on_click(self, event):
+        event.stop()
+        self.dismiss()
+
+
 class Inbox(App):
     CSS = f"""
     Screen {{ background: ansi_default; }}
@@ -250,7 +279,7 @@ class Inbox(App):
                 ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
                 ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
                 ("o", "browser"), ("r", "refresh"), ("escape", "deselect"),
-                ("a", "approve"), ("y", "yes"), ("n", "no")]
+                ("y", "yes"), ("n", "no"), ("question_mark", "help")]
     ENABLE_COMMAND_PALETTE = False
 
     def __init__(self, source, demo=False):
@@ -259,10 +288,10 @@ class Inbox(App):
         self.source, self.rows, self.shown = source, None, {}
         self.error, self.at = "", ""
         self.longest = 40                        # the longest title so far, and at least this
-        self.said, self.said_on = "", None       # a message in the footer, and the row it is about
+        self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
-        self.heads = {}                          # each header shown, as `header` takes it
+        self.heads = {}                          # each header shown -> its label, colour, count, whether shut
         self.asked = None                        # the row whose approval waits for a y
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
@@ -449,12 +478,22 @@ class Inbox(App):
             self.fader.stop()
             self.fader = None
 
-    def header(self, label, colour, n, shut, lit=False):
-        """A section's header, a status line over the whole width; a step brighter where selected."""
+    def header(self, name, lit=False):
+        """A section's header, a status line over the whole width; a step brighter where selected.
+        At its end, what Enter does on the row selected in it."""
+        label, colour, n, shut = self.heads[name]
         ground, beside = (SURFACE2, SURFACE1) if lit else (SURFACE1, SURFACE0)
         t = Text(no_wrap=True, overflow="crop")
         t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
         t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}", f"{TEXT} on {beside}")
+        row, does = self.current(), Text()
+        if row and name == f"fold-{row['section']}":
+            what = self.does()
+            if what:
+                does.append("   ⏎", f"bold {TEXT} on {beside}").append(f" {what}", f"{SUBTEXT} on {beside}")
+        room = self.wide - 3 - 1 - t.cell_len        # 3: the list's padding
+        if does.cell_len <= room:
+            t.append(" " * (room - does.cell_len), f"on {beside}").append_text(does)
         return t.append(" " * max(0, self.size.width - t.cell_len), f"on {beside}")
 
     def draw(self):
@@ -481,7 +520,7 @@ class Inbox(App):
                 colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else GREEN)
                 name = f"fold-{section}"
                 self.heads[name] = (label + "s" * (section in FOLDS and n > 1), colour, n, shut)
-                options.append(Option(self.header(*self.heads[name]), id=name))
+                options.append(Option(self.header(name), id=name))
                 if not shut:
                     add(section)
                     if not here:
@@ -507,11 +546,12 @@ class Inbox(App):
         self.bars()
 
     def light(self):
-        """The selected line drawn brighter, the one before it as it was."""
+        """The selected line drawn brighter, the one before it as it was, and the headers, which
+        say what can be done on it."""
         now = self.selected()
-        for at in {self.lit, now} - {None}:
+        for at in {self.lit, now, *self.heads} - {None}:
             if at in self.heads:
-                self.list.replace_option_prompt(at, self.header(*self.heads[at], lit=at == now))
+                self.list.replace_option_prompt(at, self.header(at, lit=at == now))
             elif at in self.shown:
                 self.list.replace_option_prompt(at, self.line(self.shown[at], lit=at == now))
         self.lit = now
@@ -525,21 +565,9 @@ class Inbox(App):
                 head.append(f"  as of {self.at}", OVERLAY1)
         elif self.rows is None:
             head.append("  asking GitLab", OVERLAY1)
+        head.append(" " * max(1, self.wide - 4 - len("? keys") - head.cell_len)).append("?", SUBTEXT).append(" keys", OVERLAY1)
         self.head.update(head)
-        foot = Text(self.said, YELLOW)
-        if not self.said:
-            r = self.current()
-            small = r and inbox_rows.approvable(r)
-            # Every key keeps its place from row to row: one that does nothing here only dims, and
-            # what changes in length comes last.
-            for key, what, on in (("h/l", "fold", True), ("[/]", "section", True), ("o", "browser", True),
-                                  ("r", "refresh", True), ("q", "quit", True),
-                                  ("a", "approve", small and not self.asked),
-                                  *((("y", "approve", True), ("n", "cancel", True)) if self.asked else
-                                    (("⏎", self.enter_does(), True),))):
-                if what:
-                    foot.append(key, SUBTEXT if on else SURFACE2).append(f" {what}   ", OVERLAY1 if on else SURFACE2)
-        self.foot.update(foot)
+        self.foot.update(Text(self.said, YELLOW))
 
     def say(self, text):
         self.said, self.said_on = text, self.selected()
@@ -559,16 +587,15 @@ class Inbox(App):
         at = self.selected() or ""
         return at[5:] if at.startswith("fold-") else None
 
-    def enter_does(self):
-        """Enter on the selected row, in words: also what its icon means."""
-        if self.fold_at():
-            return "open" if self.fold_at() in self.folded else "fold"
+    def does(self):
+        """What Enter does on the selected MR, in words, or "" for nothing."""
         r = self.current()
-        do = inbox_rows.action(r, self.source.trees) if r else None
-        if not do:
+        if not r or self.asked:                  # the buttons of a question name their own keys
             return ""
-        return (f"go to tab {do[1]['tab']}" if do[0] == "jump" else STARTS.get(r["verb"], "start a review")
-                if do[0] == "start" else OPENS.get(do[1], "browser"))
+        do = inbox_rows.action(r, self.source.trees)
+        if not do:
+            return "approve" if inbox_rows.approvable(r) else ""
+        return f"go to tab {do[1]['tab']}" if do[0] == "jump" else STARTS.get(r["verb"], "start review")
 
     def on_option_list_option_highlighted(self):
         if not self.list.is_attached:           # the window is closing, this came in late
@@ -588,13 +615,18 @@ class Inbox(App):
             self.outside(f"go to tab {do[1]['tab']}", inbox_local.jump, do[1])
         elif do and do[0] == "start":
             self.begin(do[1], r["iid"], do[2])
-        elif do:
-            self.action_browser()
+        elif r and r["verb"] == "approve":
+            self.approve_it(r)
+        elif r and r["url"]:
+            self.say("no Claude session to start here: o opens it in the browser")
 
     def begin(self, skill, iid, folder):
         self.outside(f"start /{skill} !{iid}", inbox_local.start, skill, iid, folder)
         # The row shows the new window before anything else can be pressed on it.
         self.looked(self.source.rows())
+
+    def action_help(self):
+        self.push_screen(Help())
 
     def action_browser(self):
         r = self.current()
@@ -611,15 +643,15 @@ class Inbox(App):
         now = next((r for r in self.rows or [] if r["id"] == row["id"]), None)
         return bool(now) and now["head"] == row["head"] and inbox_rows.approvable(now)
 
-    def action_approve(self):
-        r = self.current()
-        if self.approving or not r:
+    def approve_it(self, r):
+        """Ask whether to approve the MR of row `r`. Only y says yes: Enter once too often must not."""
+        if self.approving:
             return
         if inbox_rows.approvable(r):
             self.asked = r
             self.say("")
             self.draw()
-        elif r["verb"] == "approve":
+        else:
             self.say("only minor and patch updates are approved here: o opens it in the browser")
 
     def action_yes(self):

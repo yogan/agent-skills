@@ -260,8 +260,8 @@ class TestAction(unittest.TestCase):
         self.assertEqual(self.does(mr(2, ME), made), ("jump", made))
 
     def test_what_only_the_browser_can_do(self):
-        self.assertEqual(self.does(mr(3, "renobot")), ("open", "approve"))
-        self.assertEqual(self.does(mr(2, ME, approved=["alice"])), ("open", "merge"))
+        self.assertIsNone(self.does(mr(3, "renobot")))
+        self.assertIsNone(self.does(mr(2, ME, approved=["alice"])))
 
 
 if __name__ == "__main__":
