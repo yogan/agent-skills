@@ -298,7 +298,7 @@ class Inbox(App):
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.approving, self.again = None, False     # the id of the row being approved
-        self.deselected = False                  # by the user, so a redraw selects nothing
+        self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
 
     def compose(self):
         yield Static(id="head")
@@ -720,7 +720,10 @@ class Inbox(App):
         self.bars()
 
     def action_down(self):
-        self.list.action_cursor_down()
+        if self.list.highlighted is None and self.shown:     # the first row, not the header above it
+            self.list.highlighted = self.list.get_option_index(next(iter(self.shown)))
+        else:
+            self.list.action_cursor_down()
 
     def action_up(self):
         self.list.action_cursor_up()

@@ -67,14 +67,18 @@ class Source:
 
 @unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
 class TestWindow(unittest.TestCase):
-    def drive(self, steps, source=None, size=(150, 40)):
-        """Run `steps(app, pilot)` in the window once the first answer is there."""
+    def drive(self, steps, source=None, size=(150, 40), first="j"):
+        """Run `steps(app, pilot)` in the window once the first answer is there and the key `first`
+        has selected a row."""
         source = source or Source()
 
         async def go():
             app = mr_inbox.Inbox(source)
             async with app.run_test(size=size) as pilot:
                 await self.settled(app, pilot)
+                if first:
+                    await pilot.press(first)
+                    await pilot.pause()
                 await steps(app, pilot)
         asyncio.run(go())
         return source
@@ -421,8 +425,20 @@ class TestWindow(unittest.TestCase):
             await pilot.press("escape", "j")
             await pilot.pause()
             app.draw()
-            self.assertEqual(app.selected(), "fold-needs")
+            self.assertEqual(app.selected(), "mr-1", "j too")
         self.drive(steps)
+
+    def test_nothing_is_selected_at_first(self):
+        async def steps(app, pilot):
+            self.assertIsNone(app.selected())
+            self.assertNotIn("⏎", self.text(app))
+            await pilot.press("r")
+            await self.settled(app, pilot)
+            self.assertIsNone(app.selected(), "after the next answer too")
+            await pilot.press("j")
+            await pilot.pause()
+            self.assertEqual(app.selected(), "mr-1")
+        self.drive(steps, first=None)
 
     def updates(self):
         source = Source()
