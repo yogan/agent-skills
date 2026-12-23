@@ -1,0 +1,529 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["textual==8.2.8"]
+# ///
+"""What the open merge requests of a GitLab project need from you, in one terminal window.
+
+    mr_inbox.py [folder]      # any checkout or worktree of the project; default: this one
+
+Meant to stay open in a tmux window: it asks GitLab once a minute and looks at the local
+sessions every few seconds. Nothing is written to GitLab, and no session starts but on Enter.
+README.md says what each row means; the rules are in inbox_rows.py.
+"""
+import contextlib
+import datetime
+import os
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+
+from rich.cells import cell_len, set_cell_size  # noqa: E402
+from rich.text import Text  # noqa: E402
+from textual.app import App  # noqa: E402
+from textual.widgets import OptionList, Static  # noqa: E402
+from textual.widgets.option_list import Option  # noqa: E402
+
+import inbox_gitlab  # noqa: E402
+import inbox_local  # noqa: E402
+import inbox_rows  # noqa: E402
+from inbox_rows import NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
+from lib import gitlab, tab  # noqa: E402
+from lib.mr_common import instant  # noqa: E402
+
+GITLAB_S, LOCAL_S = 60, 5       # how often each side is asked
+
+# Catppuccin Mocha. The grays go no darker than overlay1: rows are read over whatever a
+# terminal draws behind them.
+TEXT, SUBTEXT1, SUBTEXT, OVERLAY2, OVERLAY1 = "#cdd6f4", "#bac2de", "#a6adc8", "#9399b2", "#7f849c"
+SURFACE2, SURFACE1, SURFACE0, CRUST = "#585b70", "#45475a", "#313244", "#11111b"
+BLUE, TEAL, GREEN, MAUVE = "#89b4fa", "#94e2d5", "#a6e3a1", "#cba6f7"
+RED, PEACH, YELLOW = "#f38ba8", "#fab387", "#f9e2af"
+
+INBOX = "\U000f1274"            # md-inbox_outline, also a fitting name for the tmux window
+
+# Colour says whose MR it is, the icon what there is to do. Review and rework carry the icons
+# of their sessions' tmux tabs.
+OWNER = {"me": TEAL, "human": BLUE, "bot": OVERLAY2}
+ICON = {"review": tab.REVIEW_ICON, "reviewing": tab.REVIEW_ICON,
+        "re-review": "\U000f197d",      # md-eye_refresh_outline
+        "rework": tab.REWORK_ICON, "reworking": tab.REWORK_ICON,
+        "fix": "\U000f05d6",            # md-alert_circle_outline
+        "conflict": "\U000f002a",       # md-alert_outline
+        "merge": "\U000f062d",          # md-source_merge
+        "approve": "\U000f0514"}        # md-thumb_up_outline
+DETAIL = {"branch": "\U000f062c",       # md-source_branch
+          "pipeline": "\U000f07e5",     # md-pipe
+          "reviewers": "\U000f000f",    # md-account_multiple_outline
+          "threads": "\U000f0861",      # md-comment_text_multiple_outline
+          "activity": "\U000f0150"}     # md-clock_outline
+ALARM = {"fix": RED, "conflict": PEACH}     # a conflict is work to do, nothing that broke
+STARTS = {"review": "start the review", "re-review": "resume the review", "rework": "start the rework"}
+OPENS = {"approve": "browser, to approve", "merge": "browser, to merge", "fix": "browser, to see why",
+         "conflict": "browser, to resolve it"}
+
+SECTIONS = [(NEEDS, "needs you"), (PROGRESS, "in progress"), (WAITING, "waiting")]
+FOLDABLE = [(OTHERS, "other MR"), (STALE, "stale worktree"), (SESSIONS, "other session")]
+FOLDS = {section for section, _ in FOLDABLE}       # shut until opened, and quieter than the others
+
+# md-chevron_right_circle_outline and its _down_ twin: one outline for both, so that neither is
+# drawn smaller than the other, as two bare chevrons are in a terminal's narrow cells.
+SHUT, OPEN = "\U000f0b2b", "\U000f0b27"
+
+# A title takes the columns the longest one needs, up to TITLE, so that the eye has no wide gap
+# to cross to what is beside it. That is always INFO wide: it changes too often to follow.
+TITLE, INFO = 60, 21
+LEAD = 9                        # columns before the name: a tab of up to two digits, or an icon
+BESIDE = 25 + LEAD + INFO       # columns of a row beside its title
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def fit(text, width):
+    """`text` in exactly `width` columns, cut with an ellipsis where it is longer."""
+    return set_cell_size(text, width) if cell_len(text) <= width else set_cell_size(text, width - 1) + "…"
+
+
+def ago(value, now=None):
+    then = instant(value)
+    if then is None:
+        return ""
+    s = max(0, ((now or datetime.datetime.now(datetime.UTC)) - then).total_seconds())
+    return f"{int(s // 60)}m" if s < 3600 else f"{int(s // 3600)}h" if s < 86400 else f"{int(s // 86400)}d"
+
+
+def block(label, colour, ground, beside):
+    """`label` as the first block of a status line, ending in an arrow, and `beside` after it."""
+    return (Text().append(f" {label} ", f"bold {colour} on {ground}").append("\ue0b0", ground)
+            .append(f" {beside}", SUBTEXT))
+
+
+def lead(session, icon, colour):
+    """What a row starts with, in LEAD columns: its session's tmux tab in small (number and icon,
+    peach while it asks), else `icon`. The icons of both stand in one column, the tab's number
+    before it."""
+    if not session:
+        return Text(" " * (LEAD - 4)).append(f"{icon}   ", colour)
+    cap = PEACH if session["asks"] else OVERLAY2
+    t = Text(" " * max(0, 2 - len(session["tab"]))).append("\ue0b6", cap)
+    t.append(f"{session['tab']} ", f"{CRUST} on {cap}")
+    return t.append(f" {session['icon']} ", f"{TEXT} on {SURFACE0}").append("\ue0b4", SURFACE0).append(" ")
+
+
+def title_of(r):
+    if r["section"] == STALE:
+        return r["title"].replace(os.path.expanduser("~"), "~")
+    return r["title"].removeprefix("Draft: ") if r["info"] == "draft" else r["title"]
+
+
+class Source:
+    """Where the rows come from: GitLab once a minute, this machine every few seconds."""
+
+    def __init__(self, folder):
+        os.chdir(folder)
+        self.path = gitlab.parse_remote(gitlab.remote_url())[1]
+        self.slug = gitlab.slug_of(self.path)
+        self.trees = inbox_local.worktrees()
+        folder = self.trees[0]["path"] if self.trees else self.path
+        self.name = inbox_local.given_name() or os.path.basename(folder)
+        self.created = inbox_local.CreatedMrs(self.path)
+        self.me, self.mrs, self.stale = None, None, []
+        self.reading = threading.Lock()
+
+    def ask(self):
+        """Ask GitLab, and git for what follows from its answer."""
+        self.me, self.mrs = inbox_gitlab.open_mrs(self.path)
+        self.trees = inbox_local.worktrees()
+        self.stale = inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug),
+                                                 {int(m["iid"]) for m in self.mrs})
+
+    def rows(self):
+        """The rows as of GitLab's last answer and this machine now; None before the first one."""
+        if self.mrs is None:
+            return None
+        with self.reading:           # one at a time: `created` reads each transcript on
+            return inbox_rows.rows(self.me, self.mrs, inbox_local.reviews(self.slug),
+                                   inbox_local.sessions(self.trees, self.created), self.stale)
+
+
+class Rows(OptionList):
+    """The list. A click looks, it never acts: it selects a row or a section's header and opens
+    or shuts it; beside them all it deselects. Textual's own click is Enter, which
+    starts sessions."""
+
+    def on_click(self, event):
+        event.prevent_default()
+        at = event.style.meta.get("option")
+        option = None if at is None else self.get_option_at_index(at)
+        if option and not option.disabled:
+            event.stop()
+            self.highlighted = at
+            self.app.action_toggle()
+
+
+class Inbox(App):
+    CSS = f"""
+    Screen {{ background: ansi_default; }}
+    #head, #foot {{ background: ansi_default; }}
+    #head, #foot {{ height: 1; padding: 0 2; }}
+    #head {{ margin: 1 0; }}
+    OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 1 0 2; background: ansi_default;
+      scrollbar-size-vertical: 1; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
+      scrollbar-color-active: {SURFACE2}; scrollbar-background: ansi_default;
+      scrollbar-background-hover: ansi_default; scrollbar-background-active: ansi_default; }}
+    OptionList > .option-list--option {{ padding: 0; }}
+    OptionList > .option-list--option-disabled {{ color: {OVERLAY1}; background: ansi_default; }}
+    OptionList > .option-list--option-hover {{ background: ansi_default; }}
+    OptionList > .option-list--option-highlighted, OptionList:focus > .option-list--option-highlighted
+      {{ background: {SURFACE1}; color: {TEXT}; text-style: none; }}
+    """
+    BINDINGS = [("q", "quit"), ("j", "down"), ("k", "up"), ("g", "top"), ("G,upper_g", "end"),
+                ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
+                ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
+                ("o", "browser"), ("r", "refresh"), ("escape", "deselect")]
+    ENABLE_COMMAND_PALETTE = False
+
+    def __init__(self, source):
+        super().__init__(ansi_color=True)
+        self.source, self.rows, self.shown = source, None, {}
+        self.error, self.at = "", ""
+        self.longest = 40                        # the longest title so far, and at least this
+        self.said, self.said_on = "", None       # a message in the footer, and the row it is about
+        self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
+        self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
+        self.heads = {}                          # each header shown, as `header` takes it
+        self.deselected = False                  # by the user, so a redraw selects nothing
+
+    def compose(self):
+        yield Static(id="head")
+        yield Rows(id="list")
+        yield Static(id="foot")
+
+    def on_mount(self):
+        self.list = self.query_one(OptionList)
+        self.head, self.foot = self.query_one("#head", Static), self.query_one("#foot", Static)
+        self.list.focus()
+        self.draw()
+        self.action_refresh()
+        self.set_interval(GITLAB_S, self.action_refresh)
+        self.set_interval(LOCAL_S, self.look)
+        self.set_interval(0.1, self.spin)
+
+    def on_resize(self):
+        self.call_after_refresh(self.draw)
+
+    # ------------------------------------------------------------ reading
+
+    def action_refresh(self):
+        if not self.busy:                    # one question at a time, however often r is pressed
+            self.busy = True
+            self.bars()
+            self.aside(self.ask)
+
+    def aside(self, read, *args):
+        """Run `read` in a thread that closing the window does not wait for, as it would for a
+        Textual worker: `q` works while GitLab is slow. Reads only, so one can be dropped."""
+        threading.Thread(target=read, args=args, daemon=True).start()
+
+    def back(self, call, *args):
+        """From such a thread: `call` in the window, if that is still there."""
+        if self.is_running:
+            with contextlib.suppress(RuntimeError):     # closed since
+                self.call_from_thread(call, *args)
+
+    def ask(self):
+        error, rows = "", None
+        try:
+            self.source.ask()
+            rows = self.source.rows()
+        except inbox_gitlab.Unavailable as e:
+            error = str(e)
+        except Exception as e:  # noqa: BLE001 — the window stays up on its last rows, and says why
+            error = f"{type(e).__name__}: {e}"
+        self.back(self.answered, rows, error)
+
+    def answered(self, rows, error):
+        self.busy, self.error = False, error
+        if not error:
+            self.at = time.strftime("%H:%M")
+            self.rows = rows
+        self.draw()
+
+    def look(self):
+        """This machine only: a session started, asks, or is gone."""
+        if not (self.busy or self.looking or self.rows is None):
+            self.looking = True
+            self.aside(self.look_around)
+
+    def look_around(self):
+        try:
+            self.back(self.looked, self.source.rows())
+        except Exception:  # noqa: BLE001, S110 — a file caught half-written: the next look is seconds away
+            pass
+        finally:
+            self.looking = False
+
+    def looked(self, rows):
+        if rows != self.rows and not self.busy:
+            self.rows = rows
+            self.draw()
+
+    def spin(self):
+        if self.busy:
+            self.frame += 1
+            self.bars()
+
+    # ------------------------------------------------------------ drawing
+
+    def measure(self):
+        """The columns of a title, and with them where the view ends. They never get fewer while
+        the window is open: a merged MR would make every row jump."""
+        rows = self.rows or []
+        self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith("mr-"))])
+        self.title_w = max(10, min(TITLE, self.longest, self.size.width - 6 - BESIDE))
+        self.wide = min(self.size.width, self.title_w + BESIDE + 6)
+        self.head.styles.max_width = self.list.styles.max_width = self.wide
+
+    def line(self, r, lit=False):
+        """One row as text: the number and the title stand out, the number in the colour of whose
+        MR it is, and the rest is gray. On the selected row (`lit`) each gray is a step brighter."""
+        dull = r["section"] in FOLDS
+        soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY1, SUBTEXT1) if dull else (OVERLAY2, SUBTEXT)
+        own = calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
+        s, t = r["session"], Text(no_wrap=True, overflow="crop")
+        t.append_text(lead(s, ICON.get(r["verb"], " "), ALARM.get(r["verb"], own)))
+        t.append(fit(r["who"], 9) + " ", soft)
+        t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", ("" if dull else "bold ") + own)
+        t.append(fit(title_of(r), self.title_w) + "  ",
+                 ("bold " if r["owner"] == "me" else "") + (calm if dull else TEXT))
+        t.append("✗ " if r["broken"] else "  ", RED)
+        t.append(fit(r["info"], INFO) + " ", ALARM.get(r["verb"], calm if r["section"] == NEEDS else soft))
+        t.append(f"{ago(r['since']):>4} ", soft)
+        if r["id"] in self.unfolded:
+            activity = f"{ago(r['updated'])} ago, opened {ago(r['created'])} ago"
+            for label, text in [*r["details"], ("activity", activity)]:
+                icon = s["icon"] if label == "session" else DETAIL[label]
+                t.append(f"\n{'':{LEAD + 17}}{icon}  ", own).append(f"{label:<11}", calm).append(text, TEXT)
+        return t
+
+    def header(self, label, colour, n, shut, lit=False):
+        """A section's header, a status line over the whole width; a step brighter where selected."""
+        ground, beside = (SURFACE2, SURFACE1) if lit else (SURFACE1, SURFACE0)
+        t = Text(no_wrap=True, overflow="crop")
+        t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
+        t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}", f"{TEXT} on {beside}")
+        return t.append(" " * max(0, self.size.width - t.cell_len), f"on {beside}")
+
+    def draw(self):
+        if not self.list.is_attached:           # an answer that came in while closing
+            return
+        self.measure()
+        rows, options, self.shown, self.heads = self.rows or [], [], {}, {}
+        gap = Option("", disabled=True)
+
+        def add(section):
+            for r in rows:
+                if r["section"] == section:
+                    self.shown[r["id"]] = r
+                    options.append(Option(self.line(r), id=r["id"]))
+
+        for section, label in [*SECTIONS, *FOLDABLE] if self.rows is not None else ():
+            here = [r for r in rows if r["section"] == section]
+            n = len(here)
+            if here or section == NEEDS:
+                shut = section in self.folded
+                colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else GREEN)
+                name = f"fold-{section}"
+                self.heads[name] = (label + "s" * (section in FOLDS and n > 1), colour, n, shut)
+                options.append(Option(self.header(*self.heads[name]), id=name))
+                if not shut:
+                    add(section)
+                    if not here:
+                        clear = "nothing, all clear".center(self.wide - 3).rstrip()    # 3: the list's padding
+                        options.append(Option(Text(clear, GREEN), disabled=True))
+                options.append(gap)
+        # The selection stays with its row wherever that moved to, and near its place where the
+        # row is gone.
+        was, row = self.list.highlighted, self.list.highlighted_option
+        ids = [o.id for o in options]
+        self.list.clear_options()
+        self.list.add_options(options)
+        if row and row.id in ids:
+            self.list.highlighted = ids.index(row.id)
+        elif self.deselected:
+            self.list.highlighted = None
+        else:
+            # A row before a header: the first thing to look at is an MR.
+            some = [i for i, o in enumerate(options) if o.id in self.shown] or [
+                i for i, o in enumerate(options) if not o.disabled]
+            self.list.highlighted = next((i for i in some if i >= (was or 0)), some[-1] if some else None)
+        self.light()
+        self.bars()
+
+    def light(self):
+        """The selected line drawn brighter, the one before it as it was."""
+        now = self.selected()
+        for at in {self.lit, now} - {None}:
+            if at in self.heads:
+                self.list.replace_option_prompt(at, self.header(*self.heads[at], lit=at == now))
+            elif at in self.shown:
+                self.list.replace_option_prompt(at, self.line(self.shown[at], lit=at == now))
+        self.lit = now
+
+    def bars(self):
+        icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
+        head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
+        if self.error:
+            head.append(f"  {fit(self.error, min(self.wide - 45, cell_len(self.error)))}", RED)
+            if self.rows is not None:
+                head.append(f"  as of {self.at}", OVERLAY1)
+        elif self.rows is None:
+            head.append("  asking GitLab", OVERLAY1)
+        self.head.update(head)
+        foot = Text(self.said, YELLOW)
+        if not self.said:
+            # Every key keeps its place from row to row: what changes in length comes last.
+            for key, what in (("h/l", "fold"), ("[/]", "section"), ("o", "browser"), ("r", "refresh"),
+                              ("q", "quit"), ("⏎", self.enter_does())):
+                if what:
+                    foot.append(key, SUBTEXT).append(f" {what}   ", OVERLAY1)
+        self.foot.update(foot)
+
+    def say(self, text):
+        self.said, self.said_on = text, self.selected()
+        self.bars()
+
+    # ------------------------------------------------------------ keys
+
+    def selected(self):
+        o = self.list.highlighted_option
+        return o.id if o else None
+
+    def current(self):
+        return self.shown.get(self.selected())
+
+    def fold_at(self):
+        """The section whose fold line is selected, or None."""
+        at = self.selected() or ""
+        return at[5:] if at.startswith("fold-") else None
+
+    def enter_does(self):
+        """Enter on the selected row, in words: also what its icon means."""
+        if self.fold_at():
+            return "open" if self.fold_at() in self.folded else "fold"
+        r = self.current()
+        do = inbox_rows.action(r, self.source.trees) if r else None
+        if not do:
+            return ""
+        return (f"go to tab {do[1]['tab']}" if do[0] == "jump" else STARTS.get(r["verb"], "start a review")
+                if do[0] == "start" else OPENS.get(do[1], "browser"))
+
+    def on_option_list_option_highlighted(self):
+        if not self.list.is_attached:           # the window is closing, this came in late
+            return
+        self.deselected = self.selected() is None
+        if self.selected() != self.said_on:      # a redraw selects the same row again
+            self.said = ""
+        self.light()
+        self.bars()
+
+    def on_option_list_option_selected(self):
+        r = self.current()
+        do = inbox_rows.action(r, self.source.trees) if r else None
+        if self.fold_at():
+            self.action_toggle()
+        elif do and do[0] == "jump":
+            self.say(inbox_local.jump(do[1]) or "")
+        elif do and do[0] == "start":
+            self.begin(do[1], r["iid"], do[2])
+        elif do:
+            self.action_browser()
+
+    def begin(self, skill, iid, folder):
+        self.say(inbox_local.start(skill, iid, folder) or "")
+        # The row shows the new window before anything else can be pressed on it.
+        self.looked(self.source.rows())
+
+    def action_browser(self):
+        r = self.current()
+        if r and r["url"]:
+            self.open_url(r["url"])
+
+    def on_click(self):
+        self.action_deselect()
+
+    def action_deselect(self):
+        self.deselected, self.said = True, ""
+        self.list.highlighted = None
+        self.light()
+        self.bars()
+
+    def action_down(self):
+        self.list.action_cursor_down()
+
+    def action_up(self):
+        self.list.action_cursor_up()
+
+    def action_top(self):
+        now = time.monotonic()
+        if now - self.pressed_g < 0.8:       # gg
+            self.list.action_first()
+            now = 0.0
+        self.pressed_g = now
+
+    def action_end(self):
+        self.list.action_last()
+
+    def action_section(self, step):
+        """To the first row of the next or previous section, or its header where no row shows."""
+        ids = [self.list.get_option_at_index(i).id for i in range(self.list.option_count)]
+        starts = [i + (ids[i + 1:i + 2] != [] and ids[i + 1] in self.shown)
+                  for i, name in enumerate(ids) if name in self.heads]
+        at = -1 if self.list.highlighted is None else self.list.highlighted
+        ahead = [i for i in starts if i > at] if step > 0 else [i for i in reversed(starts) if i < at]
+        if ahead:
+            self.list.highlighted = ahead[0]
+
+    def action_toggle(self):
+        section, r = self.fold_at(), self.current()
+        if section:
+            self.folded ^= {section}
+        elif r and r["details"]:
+            self.unfolded ^= {r["id"]}
+        self.draw()
+
+    def action_unfold(self, wide):
+        """l opens a section or a row's details, h shuts them; h on a row with nothing open shuts
+        the section around it."""
+        section, r = self.fold_at(), self.current()
+        if section:
+            (self.folded.discard if wide else self.folded.add)(section)
+        elif r and wide and r["details"]:
+            self.unfolded.add(r["id"])
+        elif r and not wide and r["id"] in self.unfolded:
+            self.unfolded.discard(r["id"])
+        elif r and not wide:
+            self.list.highlighted = self.list.get_option_index(f"fold-{r['section']}")
+            self.folded.add(r["section"])
+        self.draw()
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    folder = os.path.abspath(os.path.expanduser(argv[0])) if argv else os.getcwd()
+    if not os.path.isdir(folder):
+        print(f"error: no such folder: {folder}", file=sys.stderr)
+        return 1
+    app = Inbox(Source(folder))
+    app.run()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(app.return_code or 0)      # Python would wait for the threads of a read under way
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

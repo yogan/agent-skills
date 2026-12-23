@@ -117,7 +117,8 @@ Then start a new session. On Claude Code, for `review-mr` and `rework-mr`:
 | [`glab`](https://gitlab.com/gitlab-org/cli), authenticated | `review-mr`, `rework-mr`, and `mr:` targets of the explainers |
 | [D2](https://d2lang.com) (`brew install d2`) | every diagram; the engine says when the installed release differs from the one it was measured against |
 | `node` and `puppeteer-core` (`npm i -g puppeteer-core`) | checking a diagram in your installed Chrome, Chromium or Edge |
-| `tmux` | `split-handoff`'s new window, and the Hunk window below. Nothing else needs it: the review skills and the mod run without it |
+| `uv` | `mr-inbox` |
+| `tmux` | `split-handoff`'s new window, `mr-inbox`'s sessions, and the Hunk window below. Nothing else needs it: the review skills and the mod run without it |
 | [`hunk`](https://hunk.dev/) inside `tmux` | `self-review`; optional for `review-mr` and `rework-mr`, to show a diff beside the chat |
 
 ## Under the hood
@@ -127,6 +128,7 @@ Then start a new session. On Claude Code, for `review-mr` and `rework-mr`:
 | `skills/<name>/` | one skill each: `SKILL.md`, and its Python in `scripts/` |
 | `mods/review-ui/` | the Claude Code mod behind Review 2.0: [`mods/review-ui/README.md`](mods/review-ui/README.md) |
 | `lib/` | Python shared repo-wide; the diagram engine in [`lib/diagram/`](lib/diagram/README.md) |
+| `mr-inbox/` | a terminal window that shows which open MRs need you, and starts or finds the session for each: [`mr-inbox/README.md`](mr-inbox/README.md) |
 | `hooks/` | the `Stop` hook for sessions without the mod; agent windows' tmux names |
 | `e2e/` | a local GitLab rig that drives real sessions through the review skills: [`e2e/README.md`](e2e/README.md) |
 

@@ -1,0 +1,88 @@
+# mr-inbox
+
+What the open merge requests of a GitLab project need from you, in one terminal window: whose
+review waits for you, what happened since you last looked at one, which of your own MRs got
+comments. Enter goes to the Claude Code session that works on the MR, or starts one with
+[`/review-mr`](../skills/review-mr/SKILL.md) or [`/rework-mr`](../skills/rework-mr/SKILL.md).
+
+It is made to stay open in a tmux window. It asks GitLab once a minute and looks at your
+sessions every few seconds, without a model, and writes nothing to GitLab.
+
+```bash
+~/src/agent-skills/mr-inbox/mr_inbox.py [folder]   # any checkout or worktree of the project
+```
+
+It needs [`uv`](https://docs.astral.sh/uv/) (which fetches [Textual](https://textual.textualize.io/)
+on the first start), an authenticated [`glab`](https://gitlab.com/gitlab-org/cli), a Nerd Font,
+and `tmux` for everything about sessions.
+
+## What a row says
+
+Colour says whose MR it is: yours, a colleague's, or a bot's. The icon says what there is to do,
+and the footer says it in words for the selected row. A row with a session shows the session's
+tmux tab in its place: number and icon, peach while it waits for an answer from you.
+
+| section | icon | when |
+|---|---|---|
+| **Needs you** | 󱉻 review | you are asked for a review and have posted nothing yet |
+| | 󱥽 re-review | since your review: a reply, a thread resolved by somebody else, a push, or you were asked again |
+| | 󱢛 rework | your MR has open threads in which somebody else wrote last |
+| | 󰗖 fix | your MR's pipeline failed |
+| | 󰘭 merge | your MR is approved and green, with every thread resolved and no auto-merge set |
+| | 󰀪 conflict | your MR conflicts with its target branch: a warning, as nothing broke |
+| | 󰔔 approve | a bot's MR is green and nobody has approved it |
+| **In progress** | 󱉻 󱢛 | a session works on it, and nothing new came in |
+| **Waiting** | | your MRs with whom they wait for, those you have reviewed, and a bot's whose pipeline is running |
+
+Every section folds. Below, shut at first: the other MRs, review worktrees whose MR is no longer open, and sessions that
+belong to no open MR.
+
+**A row changes only when the situation does.** Looking at it, or opening its session, changes
+nothing: a reply is news until you answer or ack it, a push until you have reviewed it. What you
+acked and reviewed comes from `/review-mr`'s own state, so after a review done by hand, pushes
+and resolved threads are not noticed.
+
+The time at the end is how long the row has been like this: since you were asked, since the oldest
+reply you have not dealt with, since the pipeline failed.
+
+## Keys
+
+| key | |
+|---|---|
+| `Enter` | go to the session, or start one; the browser where neither fits |
+| `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section |
+| `l` `h`, `Space` | open or shut a row's details, or a section |
+| a click | select a row and open or shut its details, or a section; it never starts anything |
+| `Esc`, a click beside the rows | select nothing |
+| `o`, `r`, `q` | open in the browser, ask GitLab now, quit |
+
+A review starts in the main checkout, since `/review-mr` makes a worktree of its own. A rework
+starts in the worktree that has the MR's branch checked out, else in the main checkout.
+
+## Settings
+
+The title shows the main checkout's folder name, or the name you give the project in its git
+config (not tracked, shared by all its worktrees):
+
+```bash
+git config mr-inbox.name "My Shop"
+```
+
+`MR_INBOX_CLAUDE` is the command that starts Claude Code, `claude` by default. To pick a model:
+
+```bash
+export MR_INBOX_CLAUDE="claude --model opus"
+```
+
+## Files
+
+| file | |
+|---|---|
+| `mr_inbox.py` | the window: drawing and keys |
+| `inbox_rows.py` | the rules; no call to anything |
+| `inbox_gitlab.py` | what is read from GitLab |
+| `inbox_local.py` | sessions, worktrees and reviews on this machine, and opening a window |
+| `inbox_fixture.py` | invented merge requests for the tests |
+
+`test_mr_inbox.py` needs Textual and runs itself again through `uv` when started with plain
+`python3`, as the test runner does; the others need nothing.

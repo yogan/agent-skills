@@ -1,0 +1,232 @@
+"""mr-inbox's rules: which open MRs need the user, for what, and since when.
+
+A row changes only when the situation does: a reply is answered or acked, a push reviewed, an MR
+approved. Looking at a row changes nothing. Everything here is computed from what
+`inbox_gitlab` and `inbox_local` read, with no call of its own.
+"""
+import re
+
+from lib.mr_common import first_name, instant
+
+NEEDS, PROGRESS, WAITING, OTHERS, STALE, SESSIONS = (
+    "needs", "progress", "waiting", "others", "stale", "sessions")
+# What there is to do, in the order the rows come in: people who wait on the user first, the
+# user's own MRs next, dependency updates last.
+ORDER = ("review", "re-review", "rework", "fix", "merge", "conflict", "approve")
+
+_BUMP = re.compile(r"^\w+(\([^)]*\))?!?: (update|bump) (dependency )?", re.I)
+_SIZES = ("major", "minor", "patch")
+# A pipeline that will still say something, without anybody doing anything.
+_RUNNING = ("CREATED", "WAITING_FOR_RESOURCE", "PREPARING", "WAITING_FOR_CALLBACK", "PENDING", "RUNNING")
+
+
+def one_line(text):
+    """`text` as one line a terminal can show: titles and names come from other people."""
+    return "".join(c for c in " ".join(str(text or "").split()) if c.isprintable())
+
+
+def _at(value):
+    """A time as something that sorts, the missing ones first."""
+    t = instant(value)
+    return t.timestamp() if t else 0
+
+
+def _threads(mr):
+    """The MR's threads that can be resolved, each reduced to what the rules ask."""
+    found = []
+    for d in mr["discussions"]["nodes"]:
+        notes = [n for n in d["notes"]["nodes"] if not n["system"]]
+        if d["resolvable"] and notes and d["first"]["nodes"]:
+            found.append({"id": d["id"].rpartition("/")[2], "resolved": d["resolved"],
+                          "resolved_at": d["resolvedAt"],
+                          "resolved_by": (d["resolvedBy"] or {}).get("username"),
+                          "by": _user(d["first"]["nodes"][0]), "notes": notes})
+    return found
+
+
+def _user(note):
+    return (note["author"] or {}).get("username")      # an account since deleted has no author
+
+
+def _noted(mr, pattern):
+    """When GitLab last noted something matching `pattern` on the MR, or None."""
+    return max((n["createdAt"] for d in mr["discussions"]["nodes"] for n in d["notes"]["nodes"]
+                if n["system"] and re.search(pattern, n["body"])), key=_at, default=None)
+
+
+def _oldest(times):
+    return min((t for t in times if t), key=_at, default=None)
+
+
+def _count(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def _reviewed(reviewer, approvers):
+    state = (reviewer["mergeRequestInteraction"] or {}).get("reviewState")
+    return reviewer["username"] in approvers or state in ("REVIEWED", "REQUESTED_CHANGES", "APPROVED")
+
+
+def _own(mr, me, threads, approvers):
+    """(section, verb, info, since) of an MR of the user's own."""
+    pipeline, reviewers = mr["headPipeline"] or {}, mr["reviewers"]["nodes"]
+    waiting = [t for t in threads if not t["resolved"] and _user(t["notes"][-1]) != me]
+    if waiting:
+        return (NEEDS, "rework", _count(len(waiting), "thread", "threads"),
+                _oldest(t["notes"][-1]["createdAt"] for t in waiting))
+    asked = _noted(mr, r"^requested review from")
+    if mr["draft"]:
+        return WAITING, "", "draft", asked
+    if pipeline.get("status") == "FAILED":
+        return NEEDS, "fix", "pipeline failed", pipeline.get("finishedAt")
+    if mr["conflicts"]:
+        return NEEDS, "conflict", "conflict", None
+    if mr["autoMergeEnabled"]:
+        return WAITING, "", "merges by itself" if mr["approved"] else _waits_for(reviewers, approvers), asked
+    if (mr["approved"] and approvers and pipeline.get("status") in ("SUCCESS", None)
+            and all(t["resolved"] for t in threads)):
+        return NEEDS, "merge", "approved", _noted(mr, r"^approved this merge request")
+    return WAITING, "", _waits_for(reviewers, approvers), asked
+
+
+def _waits_for(reviewers, approvers):
+    left = [first_name(one_line(r["name"])) for r in reviewers if not _reviewed(r, approvers)]
+    return "→ " + ", ".join(left) if left else "all reviewed" if reviewers else "no reviewer"
+
+
+def _theirs(mr, me, threads, approvers, review):
+    """(section, verb, info, since) of a colleague's MR."""
+    if me in approvers:
+        return WAITING, "", "you approved", _noted(mr, r"^approved this merge request")
+    mine = [t for t in threads if t["by"] == me]
+    asked = _noted(mr, rf"^requested review from.*@{re.escape(me)}\b")
+    reviewer = next((r for r in mr["reviewers"]["nodes"] if r["username"] == me), None)
+    done = bool(mine) or bool(reviewer) and _reviewed(reviewer, approvers)
+    if not done:
+        # Started, but nothing posted: still a review to do, whatever is noted down locally.
+        if reviewer and not mr["draft"]:
+            return NEEDS, "review", "started" if review and review["started"] else "", asked or mr["createdAt"]
+        return OTHERS, "", "draft" if mr["draft"] else "", mr["updatedAt"]
+    acked = (review or {}).get("acked") or {}
+    replied = [t["notes"][-1]["createdAt"] for t in mine if not t["resolved"]
+               and _user(t["notes"][-1]) != me and _at(t["notes"][-1]["createdAt"]) > _at(acked.get(t["id"]))]
+    # Without a review of /review-mr there is no ack that could ever clear a resolved thread.
+    resolved = [t["resolved_at"] for t in mine if review and t["id"] in acked and t["resolved"]
+                and t["resolved_by"] != me and _at(t["resolved_at"]) > _at(acked[t["id"]])]
+    pushed = []
+    if review and review["head"] and review["head"] != mr["diffHeadSha"]:
+        pushed = [_noted(mr, r"^added \d+ (new )?commit") or mr["updatedAt"]]
+    news = ([_count(len(replied), "reply", "replies")] if replied else []) + (
+        [f"{len(resolved)} resolved"] if resolved else []) + (["new push"] if pushed else [])
+    said = max((n["createdAt"] for t in mine for n in t["notes"] if _user(n) == me), key=_at, default=None)
+    if not news and said and _at(asked) > _at(said):
+        news, pushed = ["asked again"], [asked]
+    if news:
+        return NEEDS, "re-review", " · ".join(news), _oldest(replied + resolved + pushed)
+    return WAITING, "", "you reviewed", said
+
+
+def _bots(mr):
+    """(section, verb, info, since) of a bot's MR, a dependency update as a rule."""
+    status = (mr["headPipeline"] or {}).get("status")
+    size = next((s for s in _SIZES if s in [x["title"] for x in mr["labels"]["nodes"]]), "")
+    if not mr["approved"] and not mr["draft"]:
+        if status == "SUCCESS":
+            return NEEDS, "approve", size, mr["createdAt"]
+        # Rebased after another one merged, as a rule: the user's to approve in a few minutes.
+        if status in _RUNNING and not mr["conflicts"]:
+            return WAITING, "", f"{size} · running" if size else "running", mr["createdAt"]
+    broken = "conflict" if mr["conflicts"] else "pipeline failed" if status == "FAILED" else size
+    return OTHERS, "", broken, mr["createdAt"]
+
+
+def _session_of(iid, owner, sessions):
+    """The session to show on the MR's row: one a skill works through it in, else the one it
+    was made in. A session that made somebody else's MR only updated it."""
+    mine = [s for s in sessions if s["iid"] == iid and (not s["made"] or owner == "me")]
+    return next((s for s in mine if s["skill"]), mine[0] if mine else None)
+
+
+def _details(mr, me, threads, approvers, session):
+    """The unfolded row's lines, as (label, text)."""
+    pipeline = (mr["headPipeline"] or {}).get("status")
+    lines = [("branch", one_line(mr["sourceBranch"])),
+             ("pipeline", pipeline.lower().replace("_", " ") if pipeline else "none")]
+    named = [f"{first_name(one_line(r['name']))} "
+             f"({'approved' if r['username'] in approvers else 'reviewed' if _reviewed(r, approvers) else 'not yet'})"
+             for r in mr["reviewers"]["nodes"]]
+    lines.append(("reviewers", ", ".join(named) or "none"))
+    left = [t for t in threads if not t["resolved"]]
+    if threads:
+        said = f"{len(left)} open of {len(threads)}"
+        if left:
+            last = max((t["notes"][-1] for t in left), key=lambda n: _at(n["createdAt"]))
+            name = "you" if _user(last) == me else first_name(one_line((last["author"] or {}).get("name")))
+            said += f", {name or 'someone'} wrote last"
+        lines.append(("threads", said))
+    if session:
+        lines.append(("session", " · ".join(x for x in (f"tab {session['tab']}", one_line(session["name"]),
+                                                        session["status"]) if x)))
+    return lines
+
+
+def mr_row(mr, me, review, sessions):
+    author = mr["author"]
+    owner = "me" if author["username"] == me else "bot" if author["bot"] else "human"
+    threads = _threads(mr)
+    approvers = {a["username"] for a in mr["approvedBy"]["nodes"]}
+    if owner == "me":
+        section, verb, info, since = _own(mr, me, threads, approvers)
+    elif owner == "bot":
+        section, verb, info, since = _bots(mr)
+    else:
+        section, verb, info, since = _theirs(mr, me, threads, approvers, review)
+    iid = int(mr["iid"])
+    session = _session_of(iid, owner, sessions)
+    # A review under way is no longer waiting to be started. Nothing else moves a row that
+    # needs the user: what is new there is still to be looked at, session or not.
+    if session and session["skill"] and (section != NEEDS or verb == "review"):
+        section, info = PROGRESS, ""
+        verb = "reviewing" if session["skill"] == "review-mr" else "reworking"
+    title = one_line(mr["title"])
+    return {"id": f"mr-{iid}", "iid": iid, "section": section, "verb": verb, "owner": owner,
+            "who": "me" if owner == "me" else "renovate" if owner == "bot" and "renovate" in mr["sourceBranch"]
+            else "bot" if owner == "bot" else first_name(one_line(author["name"])),
+            "title": _BUMP.sub("", title) if owner == "bot" else title,
+            "info": info, "since": since, "broken": (mr["headPipeline"] or {}).get("status") == "FAILED",
+            "session": session, "url": mr["webUrl"], "branch": mr["sourceBranch"], "draft": mr["draft"],
+            "updated": mr["updatedAt"], "created": mr["createdAt"],
+            "details": _details(mr, me, threads, approvers, session)}
+
+
+def rows(me, mrs, reviews, sessions, stale):
+    """Every row, in the order shown within its section."""
+    found = [mr_row(mr, me, reviews.get(int(mr["iid"])), sessions) for mr in mrs]
+    shown = {r["session"]["window"] for r in found if r["session"]}
+    blank = {"verb": "", "owner": "", "who": "", "since": None, "broken": False, "session": None,
+             "url": None, "branch": None, "draft": False, "details": []}
+    found += [{**blank, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
+               "info": "uncommitted changes" if t["dirty"] else ""} for t in stale]
+    found += [{**blank, "id": f"session-{s['window'][1:]}", "iid": None, "section": SESSIONS,
+               "title": one_line(s["name"]), "info": s["status"], "session": s}
+              for s in sessions if s["window"] not in shown]
+    return sorted(found, key=lambda r: (ORDER.index(r["verb"]) if r["verb"] in ORDER else len(ORDER),
+                                        r["owner"] == "bot"))
+
+
+def action(row, trees):
+    """What Enter does on a row: ("jump", session), ("start", skill, folder), ("open", why) for
+    the browser, or None. A review starts in the main checkout, since /review-mr makes a
+    worktree of its own; a rework in the worktree that has the MR's branch checked out."""
+    session = row["session"]
+    if row["section"] == STALE:
+        return None
+    main = trees[0]["path"] if trees else "."
+    if session and (session["skill"] or row["verb"] != "rework"):
+        return "jump", session
+    if row["verb"] == "rework":
+        there = next((t["path"] for t in trees if t["branch"] == row["branch"]), main)
+        return "start", "rework-mr", there
+    if row["owner"] == "human":
+        return "start", "review-mr", main
+    return "open", row["verb"]

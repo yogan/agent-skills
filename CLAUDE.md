@@ -228,6 +228,10 @@ that are usually thrown away.
   skills' cards, buttons and sidebar are `mods/review-ui`). TypeScript, tested by the engine
   with no model; `mods/test_mods.py` runs each mod's tests, type check and validation inside
   the suite. Its README holds what the engine does that its types do not say.
+- `mr-inbox/` — a terminal window over a project's open MRs ([mr-inbox/README.md](mr-inbox/README.md)).
+  It reads what `review-mr` keeps in `findings.json` (`last_reviewed_head`, each topic's
+  `thread_ids` and `acked_at`, the `worktree` file) and the review-ui mod's note on a session
+  (`review.skill`, `review.iid`), so a change to one of those changes `inbox_local.py` with it.
 - `hunk-extensions/<name>/` — an extension for Hunk, the diff viewer: TypeScript run by
   Hunk's own Bun, tested with `bun test` through its `test_*.py`. `keep-notes` saves the
   notes a user writes in a viewer to disk at once, where `lib/hunk.py` reads them; its README
