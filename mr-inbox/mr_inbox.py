@@ -6,6 +6,7 @@
 """What the open merge requests of a GitLab project need from you, in one terminal window.
 
     mr_inbox.py [folder]      # any checkout or worktree of the project; default: this one
+    mr_inbox.py --demo        # an invented project to play with; nothing real is read or done
 
 Meant to stay open in a tmux window: it asks GitLab once a minute (more often while an MR is on
 its way in) and looks at the local sessions every few seconds. No session starts but on Enter,
@@ -38,6 +39,7 @@ from lib import gitlab, tab  # noqa: E402
 from lib.mr_common import instant  # noqa: E402
 
 GITLAB_S, LOCAL_S = 60, 5       # how often each side is asked
+DEMO_S = 3                      # the demo's invented GitLab is always asked this often
 MERGING_S = 15                  # ...and GitLab while an MR is on its way in, a matter of minutes
 
 # Catppuccin Mocha. The grays go no darker than overlay1: rows are read over whatever a
@@ -251,8 +253,9 @@ class Inbox(App):
                 ("a", "approve"), ("y", "yes"), ("n", "no")]
     ENABLE_COMMAND_PALETTE = False
 
-    def __init__(self, source):
+    def __init__(self, source, demo=False):
         super().__init__(ansi_color=True)
+        self.demo = demo
         self.source, self.rows, self.shown = source, None, {}
         self.error, self.at = "", ""
         self.longest = 40                        # the longest title so far, and at least this
@@ -277,7 +280,7 @@ class Inbox(App):
         self.list.focus()
         self.draw()
         self.action_refresh()
-        self.set_interval(GITLAB_S, self.action_refresh)
+        self.set_interval(DEMO_S if self.demo else GITLAB_S, self.action_refresh)
         self.set_interval(MERGING_S, self.hurry)
         self.set_interval(LOCAL_S, self.look)
         self.set_interval(0.1, self.spin)
@@ -582,21 +585,26 @@ class Inbox(App):
         if self.fold_at():
             self.action_toggle()
         elif do and do[0] == "jump":
-            self.say(inbox_local.jump(do[1]) or "")
+            self.outside(f"go to tab {do[1]['tab']}", inbox_local.jump, do[1])
         elif do and do[0] == "start":
             self.begin(do[1], r["iid"], do[2])
         elif do:
             self.action_browser()
 
     def begin(self, skill, iid, folder):
-        self.say(inbox_local.start(skill, iid, folder) or "")
+        self.outside(f"start /{skill} !{iid}", inbox_local.start, skill, iid, folder)
         # The row shows the new window before anything else can be pressed on it.
         self.looked(self.source.rows())
 
     def action_browser(self):
         r = self.current()
         if r and r["url"]:
-            self.open_url(r["url"])
+            self.outside(f"open !{r['iid']} in the browser", self.open_url, r["url"])
+
+    def outside(self, what, act, *args):
+        """Everything the window does outside itself, but for an approval, which its source
+        makes: the demo only says it. `act` returns what went wrong, if anything."""
+        self.say(f"demo: this would {what}" if self.demo else act(*args) or "")
 
     def still(self, row):
         """Whether the row is there as it was asked about: the same commit, still to approve."""
@@ -723,11 +731,15 @@ def main(argv):
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
-    folder = os.path.abspath(os.path.expanduser(argv[0])) if argv else os.getcwd()
-    if not os.path.isdir(folder):
-        print(f"error: no such folder: {folder}", file=sys.stderr)
-        return 1
-    app = Inbox(Source(folder))
+    if argv == ["--demo"]:
+        import inbox_demo
+        app = Inbox(inbox_demo.DemoSource(), demo=True)
+    else:
+        folder = os.path.abspath(os.path.expanduser(argv[0])) if argv else os.getcwd()
+        if not os.path.isdir(folder):
+            print(f"error: no such folder: {folder}", file=sys.stderr)
+            return 1
+        app = Inbox(Source(folder))
     app.run()
     sys.stdout.flush()
     sys.stderr.flush()

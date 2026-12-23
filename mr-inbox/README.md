@@ -17,6 +17,10 @@ It needs [`uv`](https://docs.astral.sh/uv/) (which fetches [Textual](https://tex
 on the first start), an authenticated [`glab`](https://gitlab.com/gitlab-org/cli), a Nerd Font,
 and `tmux` for everything about sessions.
 
+`mr_inbox.py --demo` shows an invented project instead: every kind of row, and dependency updates
+that run, can be approved, are merged and come back. It reads nothing of yours, and where a key
+would open a session or the browser it only says so.
+
 ## What a row says
 
 Colour says whose MR it is: yours, a colleague's, or a bot's. The icon says what there is to do,
@@ -94,7 +98,8 @@ export MR_INBOX_CLAUDE="claude --model opus"
 | `inbox_rows.py` | the rules; no call to anything |
 | `inbox_gitlab.py` | what is read from GitLab, and the approval |
 | `inbox_local.py` | sessions, worktrees and reviews on this machine, and opening a window |
-| `inbox_fixture.py` | invented merge requests for the tests |
+| `inbox_demo.py` | the invented project of `--demo` |
+| `inbox_fixture.py` | invented merge requests for the tests and the demo |
 
 `test_mr_inbox.py` needs Textual and runs itself again through `uv` when started with plain
 `python3`, as the test runner does; the others need nothing.

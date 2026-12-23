@@ -326,7 +326,7 @@ class TestWindow(unittest.TestCase):
         async def steps(app, pilot):
             with (patch.object(mr_inbox.inbox_local, "start", return_value="tmux said no") as start,
                   patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
-                  patch.object(app, "open_url") as browser):
+                  patch.object(app, "open_url", return_value=None) as browser):
                 self.assertIn("⏎ start the review", self.text(app))
                 app.source.sessions[0]["status"] = "busy"       # so that the list is drawn anew
                 await pilot.press("enter")
@@ -353,7 +353,7 @@ class TestWindow(unittest.TestCase):
                 await pilot.pause()
             with (patch.object(mr_inbox.inbox_local, "start") as start,
                   patch.object(mr_inbox.inbox_local, "jump") as jump,
-                  patch.object(app, "open_url") as browser):
+                  patch.object(app, "open_url", return_value=None) as browser):
                 await click("other MRs")
                 self.assertIn("Not Mine Either", self.text(app))
                 await click("Not Mine Either")
@@ -506,6 +506,33 @@ class TestWindow(unittest.TestCase):
                 await pilot.pause(0.7)
                 self.assertIn("all clear", self.text(app))
         self.drive(steps, source)
+
+    def test_the_demo_does_nothing_outside_the_window(self):
+        import inbox_demo
+
+        async def go():
+            app = mr_inbox.Inbox(inbox_demo.DemoSource(sleep=lambda s: None), demo=True)
+            async with app.run_test(size=(150, 60)) as pilot:
+                await self.settled(app, pilot)
+                app.folded.clear()
+                app.draw()
+                said = set()
+                for at in list(app.shown):
+                    for key in ("enter", "o"):
+                        app.list.highlighted = app.list.get_option_index(at)
+                        await pilot.pause()
+                        await pilot.press(key)
+                        await pilot.pause()
+                        said.add(re.sub(r"\d+", "N", app.said))
+                self.assertLessEqual({"demo: this would go to tab N", "demo: this would start /review-mr !N",
+                                      "demo: this would start /rework-mr !N",
+                                      "demo: this would open !N in the browser"}, said)
+        with (patch.object(mr_inbox.inbox_local, "jump") as jump, patch.object(mr_inbox.inbox_local, "start") as start,
+              patch.object(mr_inbox.inbox_local, "_run") as run, patch.object(mr_inbox.gitlab, "run") as glab,
+              patch.object(mr_inbox.Inbox, "open_url") as browser):
+            asyncio.run(go())
+        for act in (jump, start, run, glab, browser):
+            act.assert_not_called()
 
     def test_the_keys_in_the_footer_keep_their_places(self):
         source = self.updates()

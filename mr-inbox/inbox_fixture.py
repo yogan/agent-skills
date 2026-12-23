@@ -1,4 +1,4 @@
-"""Invented merge requests in the shape GitLab's GraphQL answers with, for the tests."""
+"""Invented merge requests in the shape GitLab's GraphQL answers with, for the tests and the demo."""
 ME = "frida"
 PEOPLE = {ME: "Frida Fixture", "alice": "Example, Alice - X0001", "bob": "Bob Builder", "renobot": "Renovate Bot"}
 

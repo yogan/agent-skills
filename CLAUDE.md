@@ -229,6 +229,8 @@ that are usually thrown away.
   with no model; `mods/test_mods.py` runs each mod's tests, type check and validation inside
   the suite. Its README holds what the engine does that its types do not say.
 - `mr-inbox/` — a terminal window over a project's open MRs ([mr-inbox/README.md](mr-inbox/README.md)).
+  Show the owner a change to the window in `mr_inbox.py --demo`, and extend the demo
+  (`inbox_demo.py`) where it does not reach the change yet.
   It reads what `review-mr` keeps in `findings.json` (`last_reviewed_head`, each topic's
   `thread_ids` and `acked_at`, the `worktree` file) and the review-ui mod's note on a session
   (`review.skill`, `review.iid`), so a change to one of those changes `inbox_local.py` with it.
