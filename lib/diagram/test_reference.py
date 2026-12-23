@@ -13,6 +13,7 @@ themselves raise GateError rather than pass when they cannot measure something.
 Run: `python3 lib/diagram/test_reference.py`
 """
 import os
+import re
 import sys
 import unittest
 
@@ -212,6 +213,29 @@ class TestReferenceCorpus(unittest.TestCase):
         raw = render.compile_source(d2.emit(spec))
         labelled = sum(1 for edge in spec["edges"] if edge.get("label"))
         self.assertEqual(len(edgelabel._LABELLED.findall(raw)), labelled)
+
+    def test_every_notes_words_stay_inside_their_box(self):
+        """The words are set smaller than d2 set them and the box is cut to match, so everything
+        d2 states about where they go must have been brought along. The contrast gate sees a miss
+        only where the words happen to spill onto something dark."""
+        words = re.compile(r'<svg x="[-\d.]+" y="[-\d.]+" width="([\d.]+)"[^>]*>'
+                           r'<g class="md md-native"><text x="([\d.]+)"[^>]*'
+                           r'text-anchor="middle" textLength="([\d.]+)"')
+        for name, svg in self.svgs.items():
+            notes = callout.notes(svg)
+            found = words.findall(svg)
+            self.assertEqual(len(found), len(notes), f"{name}: d2 writes a note another way")
+            for box, middle, length in found:
+                self.assertAlmostEqual(float(middle), float(box) / 2, delta=0.5, msg=name)
+                self.assertLessEqual(float(length), float(box), name)
+
+    def test_a_containers_title_is_ordinary_text(self):
+        """The accent means "added by this change". Which of a class and a `**` glob wins is d2's
+        choice, and it has changed once: a colour on the container class then reached every
+        title, and nothing else notices, because the accent is legible too."""
+        for title in ("Browser", "Kubernetes cluster"):
+            self.assertRegex(self.svgs["arch"],
+                             rf'<text [^>]*fill="var\(--d-fg\)"[^>]*>{title}</text>')
 
     def test_every_reference_diagram_renders(self):
         self.assertEqual(sorted(self.svgs), sorted(MEASURED))

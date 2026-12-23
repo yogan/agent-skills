@@ -53,6 +53,10 @@ _WRAP = re.compile(r'<svg x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="(
 _TEXT = re.compile(r"<text\b[^>]*>(.*?)</text>", re.S)
 _FONT = re.compile(r'(<text\b[^>]*?)\sfont-size="[\d.]+"')
 _BASELINE = re.compile(r'(<text\b[^>]*?\sy=")([\d.]+)(")')
+# Where each piece of the note starts (or is centred, where d2 anchors it in the middle), and the
+# length d2 holds it to so a fallback font cannot run it past its box.
+_TEXT_TAG = re.compile(r"<text\b[^>]*>")
+_ALONG = re.compile(r'(\s(?:x|textLength)=")([-\d.]+)(?=")')
 _MARKUP = re.compile(r"<[^>]+>")
 
 _WIDTHS = {}
@@ -220,12 +224,24 @@ def fit(svg):
         body = _sub(_WRAP, body, {1: wrap_x + (new_x - rect_x), 3: wrap_w - trim,
                                   5: view_w - trim})
         body = _FONT.sub(rf'\1 font-size="{size:g}"', body)
+        body = _scale_along(body, size / D2_NOTE_PX)
         baseline = view_h / 2 + size * NOTE_BASELINE_BELOW_MIDDLE
         body = _BASELINE.sub(lambda m: f"{m.group(1)}{baseline:g}{m.group(3)}", body)
         out.append((start, end, body))
     for start, end, body in reversed(out):
         svg = svg[:start] + body + svg[end:]
     return svg
+
+
+def _scale_along(body, ratio):
+    """Bring every number d2 wrote ALONG the line of words down to the size they are now set in.
+
+    d2 writes them for its own type size. Left alone they contradict the re-cut box: the browser
+    stretches the words back to the length stated for the larger type, and they run out of it.
+    """
+    def scale(tag):
+        return _ALONG.sub(lambda m: f"{m.group(1)}{float(m.group(2)) * ratio:g}", tag.group(0))
+    return _TEXT_TAG.sub(scale, body)
 
 
 def _sub(pattern, text, values):

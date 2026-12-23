@@ -313,9 +313,11 @@ def _prelude(background=None):
     # (`class: [svc; new]`) and the role still says what the thing IS. A table cannot use
     # this — there `stroke` is the body fill — so `_table` accents its `fill` instead.
     lines.append(f'  new: {{ style: {{ stroke: "{palette.ACCENT}"; stroke-width: 4 }} }}')
+    # No font-color: a container's title is ordinary text, and the accent is taken — on a box it
+    # means "added by this change". Anything written here wins over the `**` globs above.
     grp_fill, grp_stroke = palette.vars_for("neutral")
     lines.append(f'  grp: {{ style: {{ fill: "{grp_fill}"; stroke: "{grp_stroke}"; '
-                 f'stroke-width: 2; font-color: "{palette.ACCENT}" }} }}')
+                 "stroke-width: 2 } }")
     lines.append("}")
     return lines
 

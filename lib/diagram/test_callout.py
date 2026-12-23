@@ -31,31 +31,31 @@ SHAPES = {
     "top-left": (
         '<rect x="146" y="-42" width="152" height="44" rx="4" ry="4" />'
         '<path d="M 162 2 L 170 2 L 166 10 Z" />'
-        '<svg x="156" y="-32" width="132" height="24" viewBox="0 0 132 24" overflow="hidden">'
+        '<svg x="156" y="-32" width="132" height="24" viewBox="0 0 132 24" overflow="visible">'
     ),
     # pointer under the box, at its MIDDLE
     "top-center": (
         '<rect x="124" y="-42" width="152" height="44" rx="4" ry="4" />'
         '<path d="M 196 2 L 204 2 L 200 10 Z" />'
-        '<svg x="134" y="-32" width="132" height="24" viewBox="0 0 132 24" overflow="hidden">'
+        '<svg x="134" y="-32" width="132" height="24" viewBox="0 0 132 24" overflow="visible">'
     ),
     # pointer under the box, 20px in from the RIGHT corner
     "top-right": (
         '<rect x="102" y="-42" width="152" height="44" rx="4" ry="4" />'
         '<path d="M 230 2 L 238 2 L 234 10 Z" />'
-        '<svg x="112" y="-32" width="132" height="24" viewBox="0 0 132 24" overflow="hidden">'
+        '<svg x="112" y="-32" width="132" height="24" viewBox="0 0 132 24" overflow="visible">'
     ),
     # pointer on the box's RIGHT edge, box hanging off to the left
     "center-left": (
         '<rect x="-16" y="23" width="152" height="44" rx="4" ry="4" />'
         '<path d="M 136 41 L 136 49 L 144 45 Z" />'
-        '<svg x="-6" y="33" width="132" height="24" viewBox="0 0 132 24" overflow="hidden">'
+        '<svg x="-6" y="33" width="132" height="24" viewBox="0 0 132 24" overflow="visible">'
     ),
     # pointer on the box's LEFT edge, box hanging off to the right
     "center-right": (
         '<rect x="264" y="23" width="152" height="44" rx="4" ry="4" />'
         '<path d="M 264 41 L 264 49 L 256 45 Z" />'
-        '<svg x="274" y="33" width="132" height="24" viewBox="0 0 132 24" overflow="hidden">'
+        '<svg x="274" y="33" width="132" height="24" viewBox="0 0 132 24" overflow="visible">'
     ),
 }
 
@@ -70,8 +70,9 @@ def svg(anchor, note=NOTE):
     """One callout, in the markup d2 emits: the words are SVG text inside its markdown block,
     which is nested inside the group — so the group's own end tag is not the first one."""
     body = (SHAPES[anchor]
-            + f'<g class="md md-native"><text x="0.000" y="18.000" class="md-text text" '
-              f'font-size="16.000" xml:space="preserve">{note}</text></g></svg>')
+            + f'<g class="md md-native"><text x="65.688" y="18" class="md-text text" '
+              f'font-size="16" xml:space="preserve" text-anchor="middle" '
+              f'textLength="131.375" lengthAdjust="spacingAndGlyphs">{note}</text></g></svg>')
     return f'<svg viewBox="0 0 400 400"><g class="positioned-tooltip">{body}</g></svg>'
 
 
@@ -186,6 +187,24 @@ class TestTheBoxFitsTheText(CalloutCase):
     def test_the_box_is_the_text_plus_two_paddings(self):
         _rect_x, rect_w, _obj_x, _obj_w = boxes(callout.fit(svg("center-right")))
         self.assertAlmostEqual(rect_w, (132.0 - TRIM) + 2 * callout.PAD, delta=0.01)
+
+    def test_the_words_stay_inside_the_box_cut_for_them(self):
+        """d2 states where the words are centred and how long they are, for its own type size. A
+        browser obeys the stated length whatever the type, so left at d2's numbers the words
+        run out of the smaller box and over the drawing."""
+        out = callout.fit(svg("center-right"))
+        _rect_x, _rect_w, _obj_x, obj_w = boxes(out)
+        middle, length = (float(re.search(rf'<text[^>]*?\s{name}="([\d.]+)"', out).group(1))
+                          for name in ("x", "textLength"))
+        self.assertAlmostEqual(middle, obj_w / 2, delta=0.5)
+        self.assertLessEqual(length, obj_w)
+
+    def test_a_note_in_several_pieces_keeps_them_together(self):
+        """d2 gives each differently styled stretch of a note a text of its own, at an x of its
+        own — which has to come in with the type like the length does."""
+        two = re.sub(r"<text.*</text>", '<text x="0" y="18" font-size="16">the </text>'
+                     '<text x="32" y="18" font-size="16">only</text>', svg("center-right"))
+        self.assertEqual(re.findall(r'<text x="([\d.]+)"', callout.fit(two)), ["0", "26"])
 
     def test_the_width_is_d2s_own_measurement_scaled_not_a_browsers(self):
         """No browser is consulted: d2 measured the note in the font it embeds, and an advance

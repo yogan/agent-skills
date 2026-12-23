@@ -139,7 +139,7 @@ CANVAS = "#fffffc"
 # Named literals the emitter reaches for directly, so no hex appears in d2.py.
 FG = "#1a1a1a"          # ordinary label text
 MUTED = "#6b6b6b"       # edge lines and edge labels
-ACCENT = "#b5541f"      # callouts, captions, container titles, `new` emphasis
+ACCENT = "#b5541f"      # callouts, captions, `new` emphasis
 
 _LITERALS = re.compile("|".join(re.escape(k) for k in sorted(ALL, key=len, reverse=True)),
                        re.I)
