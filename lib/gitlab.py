@@ -429,10 +429,10 @@ def merge_refusal(mr, why, train=False):
     return why
 
 
-def approve(ctx, iid):
+def approve(ctx, iid, sha=None):
     """Approve the MR as the user: a person's press. GitLab's reason where it refused, else
-    None."""
-    _, why = api_try(f"projects/{ctx['enc']}/merge_requests/{iid}/approve", {})
+    None. With `sha`, only that version: GitLab refuses where the MR's head is another by now."""
+    _, why = api_try(f"projects/{ctx['enc']}/merge_requests/{iid}/approve", {"sha": sha} if sha else {})
     return why
 
 

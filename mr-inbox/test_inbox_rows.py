@@ -140,14 +140,61 @@ class TestABotsMr(Rules):
         self.is_(r, NEEDS, "approve", "minor", at(1))
         self.assertEqual((r["title"], r["who"]), ("left-pad to v2", "renovate"))
 
+    def test_only_a_small_green_one_can_be_approved_from_the_window(self):
+        self.assertTrue(inbox_rows.approvable(row(self.bump())))
+        for r in (row(self.bump(pipeline="RUNNING")), row(self.bump(approved=["alice"])),
+                  row(mr(3, "renobot")), row(mr(3, "renobot", labels={"nodes": [{"title": "major"}]})),
+                  row(mr(3, "alice", reviewers=[ME], labels={"nodes": [{"title": "minor"}]}))):
+            with self.subTest(r["section"], verb=r["verb"], info=r["info"]):
+                self.assertFalse(inbox_rows.approvable(r))
+
     def test_with_its_pipeline_running_it_waits_in_sight(self):
         """A merge rebases the other updates: they are the user's again once green."""
         for status in ("CREATED", "PENDING", "RUNNING"):
             with self.subTest(status):
-                self.is_(row(self.bump(pipeline=status)), WAITING, "", "minor · running", at(1))
+                self.is_(row(self.bump(pipeline=status)), WAITING, "", "minor", at(1))
         for over in ({"approved": ["alice"]}, {"draft": True}, {"conflicts": True}):
             with self.subTest(over):
                 self.assertEqual(row(self.bump(pipeline="RUNNING", **over))["section"], OTHERS)
+
+    def test_one_the_user_approved_stays_in_sight_until_it_is_merged(self):
+        said = event(at(6), "approved this merge request", by=ME)
+        for over, verb, info in (({}, "approved", "approved"),
+                                 ({"pipeline": "RUNNING"}, "approved", "approved"),
+                                 ({"pipeline": "RUNNING", "autoMergeStrategy": "merge_train"}, "approved",
+                                  "merge train"),
+                                 ({"pipeline": "FAILED"}, "fix", "pipeline failed"),
+                                 ({"conflicts": True}, "conflict", "conflict")):
+            with self.subTest(info):
+                self.is_(row(mr(3, "renobot", said, approved=[ME], **over)), WAITING, verb, info, at(6))
+
+    def test_how_far_the_pipeline_is_that_a_row_waits_for(self):
+        train = {"autoMergeStrategy": "merge_train"}
+        early = mr(3, "renobot", approved=[ME], jobs=(9, 9), **train)
+        early["headPipeline"]["mergeRequestEventType"] = "MERGED_RESULT"
+        for m, progress, merging in (
+                (self.bump(pipeline="RUNNING", jobs=(3, 10)), (3, 10), False),
+                (self.bump(pipeline="RUNNING", jobs=(3, 10), approved=[ME]), (3, 10), True),
+                (self.bump(pipeline="RUNNING", jobs=(3, 10), approved=[ME], **train), (3, 10), True),
+                (early, (0, 1), True),
+                (self.bump(approved=[ME], jobs=(9, 9)), None, False),
+                (self.bump(jobs=(9, 9)), None, False),
+                (mr(2, ME, approved=["alice"], autoMergeEnabled=True, jobs=(1, 2), **train), (1, 2), True),
+                (mr(2, ME, pipeline="RUNNING", jobs=(1, 2)), None, False)):
+            r = row(m)
+            with self.subTest(r["info"], progress=progress):
+                self.assertEqual((r["progress"], inbox_rows.merging(r)), (progress, merging))
+        self.assertIn(("pipeline", "running, 3 of 10 jobs done"),
+                      row(self.bump(pipeline="RUNNING", jobs=(3, 10)))["details"])
+
+    def test_an_approval_shows_before_gitlab_says_so_for_that_commit_only(self):
+        for head, section in (("head", WAITING), ("rebased", NEEDS)):
+            with self.subTest(head):
+                m = self.bump()
+                m["diffHeadSha"] = head
+                for _ in range(2):
+                    inbox_rows.approve_at_once([m], ME, {3: "head"})
+                self.assertEqual((row(m)["section"], len(m["approvedBy"]["nodes"])), (section, int(head == "head")))
 
     def test_red_or_approved_needs_nothing(self):
         self.is_(row(self.bump(pipeline="FAILED")), OTHERS, "", "pipeline failed", at(1))

@@ -39,6 +39,7 @@ class Source:
 
     def __init__(self):
         self.asked, self.error, self.hold = 0, None, None
+        self.approvals, self.refusal, self.ended = [], None, {}
         self.reviews, self.stale = {}, [{"iid": 90, "path": "/src/web.wt/old", "dirty": False}]
         self.sessions = [session(4, 3, made=True), session(6, 2, "review-mr", asks=True), session(8, name="Elsewhere")]
         self.mrs = [mr(1, "alice", title="Needs a Review", reviewers=[ME]),
@@ -53,6 +54,12 @@ class Source:
             self.hold.wait(5)
         if self.error:
             raise self.error
+
+    def approve(self, row):
+        self.approvals.append((row["iid"], row["head"]))
+        if not self.refusal:
+            mr_inbox.inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
+        return self.refusal
 
     def rows(self):
         return mr_inbox.inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions, self.stale)
@@ -180,10 +187,47 @@ class TestWindow(unittest.TestCase):
             self.assertIn("Needs a Review", self.text(app))
         self.drive(steps)
 
+    def test_a_progress_bar_is_full_only_when_all_is_done(self):
+        for progress, full in (((0, 0), 0), ((0, 10), 0), ((5, 10), 4), ((99, 100), 7), ((10, 10), 8)):
+            with self.subTest(progress):
+                got = mr_inbox.beside({"info": "merge train", "progress": progress}, "green", "red")
+                self.assertEqual(got.plain, "merge train " + "━" * mr_inbox.BAR)
+                self.assertEqual(sum(s.end - s.start for s in got.spans if s.style == "green"), full)
+        self.assertEqual(mr_inbox.beside({"info": "minor", "progress": None}, "", "").plain, "minor")
+
+    def test_gitlab_is_asked_more_often_only_while_something_merges(self):
+        async def steps(app, pilot):
+            app.hurry()
+            self.assertFalse(app.busy)
+            app.source.mrs[0].update(autoMergeStrategy="merge_train", approved=True)
+            app.source.mrs[0]["approvedBy"]["nodes"].append({"username": ME})
+            app.looked(app.source.rows())
+            app.hurry()
+            self.assertTrue(app.busy)
+        self.drive(steps, self.updates())
+
     def test_a_block_ends_at_its_arrow(self):
         got = mr_inbox.block("needs you", mr_inbox.TEXT, mr_inbox.SURFACE0, 4)
         self.assertEqual(str(got.style), "", "a style of the whole line runs on past the arrow")
         self.assertNotIn(" on ", str(got.spans[-1].style))
+
+    def test_no_column_moves_when_a_bar_appears_or_an_mr_is_merged(self):
+        source = self.updates()
+        source.mrs.append(mr(4, "alice", title="x" * 55))
+
+        async def steps(app, pilot):
+            def ends():
+                return app.wide, app.line(app.shown["mr-2"]).plain.index("patch")
+            before = ends()
+            source.mrs[0].update(autoMergeStrategy="merge_train", approved=True)
+            source.mrs[0]["approvedBy"]["nodes"].append({"username": ME})
+            app.looked(source.rows())
+            self.assertIn("merge train ━", app.line(app.shown["mr-1"]).plain)
+            self.assertEqual(ends(), before)
+            source.mrs.pop()
+            app.looked(source.rows())
+            self.assertEqual(ends(), before)
+        self.drive(steps, source)
 
     def test_a_draft_says_so_once(self):
         source = Source()
@@ -353,24 +397,179 @@ class TestWindow(unittest.TestCase):
             self.assertEqual(app.selected(), "fold-needs")
         self.drive(steps)
 
+    def updates(self):
+        source = Source()
+        source.mrs = [mr(n, "renobot", title=f"chore(deps): update dependency pad-{n} to v2",
+                         labels={"nodes": [{"title": size}]}) for n, size in ((1, "minor"), (2, "patch"), (3, "major"))]
+        source.sessions = []
+        return source
+
     async def after(self, app, pilot, *keys):
         await pilot.press(*keys)
         await self.settled(app, pilot)
         await pilot.pause()
         return self.text(app)
 
-    def test_the_keys_in_the_footer_keep_their_places(self):
+    def test_an_approval_takes_a_and_then_y(self):
         async def steps(app, pilot):
-            seen, keys = set(), ("h/l fold", "[/] section", "o browser", "r refresh", "q quit")
+            text = await self.after(app, pilot, "y")
+            self.assertEqual(app.source.approvals, [], "a y that nothing asked for")
+            text = await self.after(app, pilot, "a", "a", "a")
+            self.assertRegex(text, r"pad-1 to v2 .*\n +approve this update\? .*Approve  y .*Cancel  n ")
+            self.assertRegex(text, "y approve   n cancel", "the footer says the keys that answer")
+            for no in (["n"], ["escape"], ["j", "k"]):
+                with self.subTest(no):
+                    await self.after(app, pilot, "a", *no, "y")
+                    self.assertEqual((app.source.approvals, app.selected()), ([], "mr-1"))
+                    self.assertNotIn("approve this update?", self.text(app))
+            app.asked = app.shown["mr-2"]            # keys faster than the display: another row
+            await self.after(app, pilot, "y")
+            self.assertEqual(app.source.approvals, [])
+            asked = app.source.asked
+            await self.after(app, pilot, "a", "y")
+            self.assertEqual(app.source.approvals, [(1, "head")])
+            self.assertGreater(app.source.asked, asked, "GitLab is asked again at once")
+        self.drive(steps, self.updates())
+
+    def test_an_approved_row_shows_it_before_gitlab_is_asked_again(self):
+        async def steps(app, pilot):
+            app.source.hold = threading.Event()          # GitLab's next answer takes its time
+            await pilot.press("a", "y")
+            await pilot.pause(0.1)
+            self.assertTrue(app.busy)
+            self.assertEqual((app.selected(), app.shown["mr-1"]["section"]), ("mr-2", "waiting"))
+            self.assertIn("approved !1", self.text(app))
+            self.assertRegex(self.text(app), rf"{mr_inbox.ICON['approved']} +bot +!1 +pad-1 to v2 +approved")
+            app.source.hold.set()
+        self.drive(steps, self.updates())
+
+    def test_after_an_approval_the_next_one_in_the_section_is_selected(self):
+        source = self.updates()
+        source.mrs[2]["labels"]["nodes"][0]["title"] = "minor"
+
+        async def steps(app, pilot):
+            await pilot.press("j")
+            for then in ("mr-3", "mr-1", "fold-needs"):          # the next, the one before, none left
+                await self.after(app, pilot, "a", "y")
+                self.assertEqual(app.selected(), then)
+            self.assertEqual([i for i, _ in app.source.approvals], [2, 3, 1])
+        self.drive(steps, source)
+
+    def test_an_approved_row_fades_in_and_then_stays_as_it_is(self):
+        async def steps(app, pilot):
+            def colours():
+                return [str(s.style) for s in app.line(app.shown["mr-1"]).spans]
+            with patch.object(mr_inbox, "FADE_S", 0.4):
+                await pilot.press("a", "y")
+                await pilot.pause(0.1)
+                self.assertIn("mr-1", app.arrived)
+                early = colours()
+                await pilot.pause(0.6)
+                self.assertEqual((app.arrived, app.fader), ({}, None), "no timer runs on")
+                self.assertNotEqual(early, colours())
+                self.assertIn(mr_inbox.GREEN, colours())
+        self.drive(steps, self.updates())
+
+    def test_a_merged_mr_says_so_in_its_place_and_then_fades_out(self):
+        async def steps(app, pilot):
+            with patch.object(mr_inbox, "STAY_S", 0.4), patch.object(mr_inbox, "FADE_S", 0.3):
+                await self.after(app, pilot, "j", "l")
+                self.assertIn("feat/2", self.text(app))
+                gone = app.source.mrs.pop(1)
+                app.source.ended = {2: "merged"}
+                text = await self.after(app, pilot, "r")
+                self.assertRegex(text, r"(?s)needs you \ue0b0 2.*!1 .*!2 .* merged.*!3 ")
+                self.assertNotIn("feat/2", text, "its details are of before")
+                self.assertEqual(app.selected(), "mr-2")
+                app.looked([dict(r, updated="") for r in app.source.rows()])
+                await pilot.pause()
+                self.assertIn("!2 ", self.text(app), "a look at the sessions leaves it there")
+                await pilot.pause(1)
+                self.assertNotIn("!2 ", self.text(app))
+                self.assertEqual((app.leaving, app.fader, app.selected()), ({}, None, "mr-3"))
+                app.source.mrs[0:0], app.source.ended = [gone], {}
+                app.source.mrs.pop(1)
+                self.assertNotIn("!1 ", await self.after(app, pilot, "r"), "how it ended is not known")
+        self.drive(steps, self.updates())
+
+    def test_the_last_one_merged_leaves_the_section_clear(self):
+        source = self.updates()
+        source.mrs = source.mrs[:1]
+
+        async def steps(app, pilot):
+            with patch.object(mr_inbox, "STAY_S", 0.3), patch.object(mr_inbox, "FADE_S", 0.1):
+                source.mrs, source.ended = [], {1: "closed"}
+                text = await self.after(app, pilot, "r")
+                self.assertRegex(text, r"needs you \ue0b0 0")
+                self.assertRegex(text, r"!1 .* closed")
+                self.assertNotIn("all clear", text)
+                await pilot.pause(0.7)
+                self.assertIn("all clear", self.text(app))
+        self.drive(steps, source)
+
+    def test_the_keys_in_the_footer_keep_their_places(self):
+        source = self.updates()
+        source.mrs.append(mr(9, ME, title="My Own Change", reviewers=["alice"]))
+
+        async def steps(app, pilot):
+            seen, keys = set(), ("h/l fold", "[/] section", "o browser", "r refresh", "q quit", "a approve")
             feet = []
-            for press in "ggjjjjjggj":
+            for press in (*"ggjjjjjggj", "a"):
                 foot = (await self.after(app, pilot, press)).rstrip("\n").split("\n")[-1]
                 feet.append(foot)
                 seen.add(tuple(foot.find(k) for k in keys))
             self.assertEqual(len(seen), 1, feet)
             self.assertNotIn(-1, seen.pop())
             self.assertGreater(len({f.strip() for f in feet}), 2, "what Enter does still changes")
-        self.drive(steps)
+            self.assertIn("y approve   n cancel", feet[-1])
+        self.drive(steps, source)
+
+    def test_the_buttons_can_be_clicked(self):
+        async def steps(app, pilot):
+            for label, approvals, then in (("Cancel  n", [], "mr-1"), ("Approve  y", [(1, "head")], "mr-2")):
+                lines = (await self.after(app, pilot, "a")).split("\n")
+                y = next(i for i, x in enumerate(lines) if label in x)
+                await pilot.click(offset=(lines[y].index(label) + 3, y))
+                await self.settled(app, pilot)
+                await pilot.pause()
+                self.assertEqual((app.source.approvals, app.asked, app.selected()), (approvals, None, then))
+                self.assertNotIn("feat/1", self.text(app), "a click on a button unfolds nothing")
+        self.drive(steps, self.updates())
+
+    def test_a_major_update_is_for_the_browser(self):
+        async def steps(app, pilot):
+            text = await self.after(app, pilot, "j", "j", "a", "y")
+            self.assertIn("only minor and patch updates", text)
+            self.assertEqual(app.source.approvals, [])
+        self.drive(steps, self.updates())
+
+    def test_what_changed_since_the_question_is_not_approved(self):
+        async def steps(app, pilot):
+            await self.after(app, pilot, "a")
+            app.source.mrs[0]["diffHeadSha"] = "rebased"
+            app.looked([dict(r) for r in app.source.rows()])
+            await pilot.pause()
+            self.assertIn("!1 changed meanwhile", self.text(app))
+            await self.after(app, pilot, "y")
+            self.assertEqual(app.source.approvals, [])
+        self.drive(steps, self.updates())
+
+    def test_a_refused_approval_says_why(self):
+        async def steps(app, pilot):
+            app.source.refusal = "SHA does not match"
+            self.assertIn("!1 not approved: SHA does not match", await self.after(app, pilot, "a", "y"))
+        self.drive(steps, self.updates())
+
+    def test_an_answer_from_before_the_approval_is_asked_for_again(self):
+        async def steps(app, pilot):
+            app.source.hold = threading.Event()
+            await pilot.press("r", "a", "y")
+            await pilot.pause(0.1)
+            self.assertEqual((app.source.approvals, app.source.asked), ([(1, "head")], 2))
+            app.source.hold.set()
+            await self.settled(app, pilot)
+            self.assertEqual(app.source.asked, 3)
+        self.drive(steps, self.updates())
 
     def test_what_comes_in_while_the_window_closes_is_dropped(self):
         async def steps(app, pilot):
@@ -412,6 +611,11 @@ class TestText(unittest.TestCase):
         self.assertEqual(mr_inbox.fit("abc", 5), "abc  ")
         self.assertEqual(mr_inbox.fit("abcdef", 4), "abc…")
         self.assertEqual(mr_inbox.cell_len(mr_inbox.fit("日本語テスト", 6)), 6)
+
+    def test_faded(self):
+        def at(share):
+            return [s.style for s in mr_inbox.faded(mr_inbox.Text().append("a", "bold #cdd6f4"), share).spans]
+        self.assertEqual([at(0), at(1)], [["bold " + mr_inbox.CRUST], ["bold #cdd6f4"]])
 
     def test_ago(self):
         now = datetime.datetime(2030, 1, 10, 12, tzinfo=datetime.UTC)

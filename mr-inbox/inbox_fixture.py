@@ -25,14 +25,17 @@ def event(when, body, by="alice"):
             "resolvedBy": None, "first": {"nodes": [{"author": n["author"]}]}, "notes": {"nodes": [n]}}
 
 
-def mr(iid, by, *discussions, title="Add a Fixture", reviewers=(), approved=(), pipeline="SUCCESS", **over):
-    """`reviewers` maps a name to its review state (a plain list: nobody has looked yet)."""
+def mr(iid, by, *discussions, title="Add a Fixture", reviewers=(), approved=(), pipeline="SUCCESS", jobs=(0, 0), **over):
+    """`reviewers` maps a name to its review state (a plain list: nobody has looked yet), `jobs`
+    is how many of the pipeline's are done, and how many it has."""
     states = reviewers if isinstance(reviewers, dict) else dict.fromkeys(reviewers, "UNREVIEWED")
     return {"iid": str(iid), "title": title, "webUrl": f"https://gitlab.example/shop/web/-/merge_requests/{iid}",
             "draft": False, "createdAt": at(1), "updatedAt": at(9), "sourceBranch": f"feat/{iid}",
             "diffHeadSha": "head", "conflicts": False, "approved": bool(approved), "autoMergeEnabled": False,
+            "autoMergeStrategy": None,
             "labels": {"nodes": []}, "author": {"username": by, "name": PEOPLE[by], "bot": by == "renobot"},
-            "headPipeline": {"status": pipeline, "finishedAt": at(8)} if pipeline else None,
+            "headPipeline": {"status": pipeline, "finishedAt": at(8), "mergeRequestEventType": "MERGE_TRAIN",
+                             "done": {"count": jobs[0]}, "all": {"count": jobs[1]}} if pipeline else None,
             "approvedBy": {"nodes": [{"username": a} for a in approved]},
             "reviewers": {"nodes": [{"username": u, "name": PEOPLE[u], "mergeRequestInteraction": {"reviewState": s}}
                                     for u, s in states.items()]},

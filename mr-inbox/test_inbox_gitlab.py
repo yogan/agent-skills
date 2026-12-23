@@ -64,5 +64,34 @@ class TestOpenMrs(unittest.TestCase):
             self.assertEqual(str(e.exception), why)
 
 
+class TestEnded(unittest.TestCase):
+    def test_how_they_ended_and_not_those_still_open(self):
+        asked = []
+
+        def run(cmd):
+            asked.append(" ".join(cmd))
+            nodes = [{"iid": "3", "state": "merged"}, {"iid": "4", "state": "closed"}, {"iid": "5", "state": "opened"}]
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"project": {"mergeRequests": {"nodes": nodes}}}}), "")
+        with patch.object(inbox_gitlab.gitlab, "run", run):
+            self.assertEqual(inbox_gitlab.ended("shop/web", {4, 3, 5}), {3: "merged", 4: "closed"})
+        self.assertIn('iids:["3","4","5"]', asked[0])
+
+
+class TestApprove(unittest.TestCase):
+    def test_only_the_commit_that_was_shown(self):
+        calls = []
+
+        def run(cmd, input=None):
+            calls.append((cmd[cmd.index("-X") + 1], cmd[-3], json.loads(input)))
+            return subprocess.CompletedProcess(cmd, *answer)
+        with patch.object(inbox_gitlab.gitlab, "run", run):
+            answer = (0, "{}", "")
+            self.assertIsNone(inbox_gitlab.approve("shop/web", 7, "abc"))
+            answer = (1, '{"message": "SHA does not match HEAD of source branch"}', "glab: 409")
+            self.assertEqual(inbox_gitlab.approve("shop/web", 7, "abc"), "SHA does not match HEAD of source branch")
+        self.assertEqual(calls[0], ("POST", "projects/shop%2Fweb/merge_requests/7/approve", {"sha": "abc"}))
+
+
 if __name__ == "__main__":
     unittest.main()

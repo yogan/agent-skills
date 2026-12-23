@@ -14,6 +14,8 @@ NEEDS, PROGRESS, WAITING, OTHERS, STALE, SESSIONS = (
 # user's own MRs next, dependency updates last.
 ORDER = ("review", "re-review", "rework", "fix", "merge", "conflict", "approve")
 
+TRAIN = "merge train"
+
 _BUMP = re.compile(r"^\w+(\([^)]*\))?!?: (update|bump) (dependency )?", re.I)
 _SIZES = ("major", "minor", "patch")
 # A pipeline that will still say something, without anybody doing anything.
@@ -82,11 +84,15 @@ def _own(mr, me, threads, approvers):
     if mr["conflicts"]:
         return NEEDS, "conflict", "conflict", None
     if mr["autoMergeEnabled"]:
-        return WAITING, "", "merges by itself" if mr["approved"] else _waits_for(reviewers, approvers), asked
+        return WAITING, "", _merging(mr) if mr["approved"] else _waits_for(reviewers, approvers), asked
     if (mr["approved"] and approvers and pipeline.get("status") in ("SUCCESS", None)
             and all(t["resolved"] for t in threads)):
         return NEEDS, "merge", "approved", _noted(mr, r"^approved this merge request")
     return WAITING, "", _waits_for(reviewers, approvers), asked
+
+
+def _merging(mr):
+    return TRAIN if mr["autoMergeStrategy"] == "merge_train" else "merges by itself"
 
 
 def _waits_for(reviewers, approvers):
@@ -126,7 +132,7 @@ def _theirs(mr, me, threads, approvers, review):
     return WAITING, "", "you reviewed", said
 
 
-def _bots(mr):
+def _bots(mr, me, approvers):
     """(section, verb, info, since) of a bot's MR, a dependency update as a rule."""
     status = (mr["headPipeline"] or {}).get("status")
     size = next((s for s in _SIZES if s in [x["title"] for x in mr["labels"]["nodes"]]), "")
@@ -135,7 +141,15 @@ def _bots(mr):
             return NEEDS, "approve", size, mr["createdAt"]
         # Rebased after another one merged, as a rule: the user's to approve in a few minutes.
         if status in _RUNNING and not mr["conflicts"]:
-            return WAITING, "", f"{size} · running" if size else "running", mr["createdAt"]
+            return WAITING, "", size or "running", mr["createdAt"]
+    if me in approvers:
+        # Approved here or on GitLab: in sight until it is merged, with what it still waits for.
+        when = _noted(mr, r"^approved this merge request")
+        if mr["conflicts"]:
+            return WAITING, "conflict", "conflict", when
+        if status == "FAILED":
+            return WAITING, "fix", "pipeline failed", when
+        return WAITING, "approved", TRAIN if mr["autoMergeStrategy"] == "merge_train" else "approved", when
     broken = "conflict" if mr["conflicts"] else "pipeline failed" if status == "FAILED" else size
     return OTHERS, "", broken, mr["createdAt"]
 
@@ -152,6 +166,9 @@ def _details(mr, me, threads, approvers, session):
     pipeline = (mr["headPipeline"] or {}).get("status")
     lines = [("branch", one_line(mr["sourceBranch"])),
              ("pipeline", pipeline.lower().replace("_", " ") if pipeline else "none")]
+    if pipeline in _RUNNING:
+        p = mr["headPipeline"]
+        lines[-1] = "pipeline", f"{lines[-1][1]}, {p['done']['count']} of {_count(p['all']['count'], 'job', 'jobs')} done"
     named = [f"{first_name(one_line(r['name']))} "
              f"({'approved' if r['username'] in approvers else 'reviewed' if _reviewed(r, approvers) else 'not yet'})"
              for r in mr["reviewers"]["nodes"]]
@@ -170,6 +187,43 @@ def _details(mr, me, threads, approvers, session):
     return lines
 
 
+def _progress(mr, section, owner, verb, info):
+    """(jobs done, jobs) of the pipeline the row waits for, else None."""
+    pipeline = mr["headPipeline"] or {}
+    if info == TRAIN and pipeline.get("mergeRequestEventType") != "MERGE_TRAIN":
+        return 0, 1                          # the train's own has not been made yet
+    if info == TRAIN or (section == WAITING and owner == "bot" and verb in ("", "approved")
+                         and pipeline.get("status") in _RUNNING):
+        return pipeline["done"]["count"], pipeline["all"]["count"]
+    return None
+
+
+def merging(row):
+    """Whether the row is minutes from being merged, so worth asking about more often."""
+    return row["info"] == TRAIN or bool(row["progress"]) and row["verb"] == "approved"
+
+
+def approve_at_once(mrs, me, done):
+    """Shows an approval GitLab took before its next answer does, which may also have been on its
+    way already. `done` maps an MR to the commit approved."""
+    for mr in mrs:
+        nodes = mr["approvedBy"]["nodes"]
+        if done.get(int(mr["iid"])) == mr["diffHeadSha"] and me not in [a["username"] for a in nodes]:
+            nodes.append({"username": me})
+            mr["approved"] = True
+
+
+def ended(row, how):
+    """The row of an MR that was `how` ("merged" or "closed"), for the moment it is still shown."""
+    return {**row, "verb": how, "info": how, "since": None, "progress": None, "broken": False}
+
+
+def approvable(row):
+    """Whether the window may approve the row's MR: a bot's green update known to be small. The
+    others are for a look in the browser first."""
+    return row["verb"] == "approve" and row["info"] in ("minor", "patch")
+
+
 def mr_row(mr, me, review, sessions):
     author = mr["author"]
     owner = "me" if author["username"] == me else "bot" if author["bot"] else "human"
@@ -178,7 +232,7 @@ def mr_row(mr, me, review, sessions):
     if owner == "me":
         section, verb, info, since = _own(mr, me, threads, approvers)
     elif owner == "bot":
-        section, verb, info, since = _bots(mr)
+        section, verb, info, since = _bots(mr, me, approvers)
     else:
         section, verb, info, since = _theirs(mr, me, threads, approvers, review)
     iid = int(mr["iid"])
@@ -193,9 +247,9 @@ def mr_row(mr, me, review, sessions):
             "who": "me" if owner == "me" else "renovate" if owner == "bot" and "renovate" in mr["sourceBranch"]
             else "bot" if owner == "bot" else first_name(one_line(author["name"])),
             "title": _BUMP.sub("", title) if owner == "bot" else title,
-            "info": info, "since": since, "broken": (mr["headPipeline"] or {}).get("status") == "FAILED",
+            "info": info, "progress": _progress(mr, section, owner, verb, info), "since": since, "broken": (mr["headPipeline"] or {}).get("status") == "FAILED",
             "session": session, "url": mr["webUrl"], "branch": mr["sourceBranch"], "draft": mr["draft"],
-            "updated": mr["updatedAt"], "created": mr["createdAt"],
+            "head": mr["diffHeadSha"], "updated": mr["updatedAt"], "created": mr["createdAt"],
             "details": _details(mr, me, threads, approvers, session)}
 
 
@@ -203,7 +257,7 @@ def rows(me, mrs, reviews, sessions, stale):
     """Every row, in the order shown within its section."""
     found = [mr_row(mr, me, reviews.get(int(mr["iid"])), sessions) for mr in mrs]
     shown = {r["session"]["window"] for r in found if r["session"]}
-    blank = {"verb": "", "owner": "", "who": "", "since": None, "broken": False, "session": None,
+    blank = {"verb": "", "owner": "", "who": "", "since": None, "progress": None, "broken": False, "session": None,
              "url": None, "branch": None, "draft": False, "details": []}
     found += [{**blank, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
                "info": "uncommitted changes" if t["dirty"] else ""} for t in stale]
@@ -227,6 +281,6 @@ def action(row, trees):
     if row["verb"] == "rework":
         there = next((t["path"] for t in trees if t["branch"] == row["branch"]), main)
         return "start", "rework-mr", there
-    if row["owner"] == "human":
+    if row["owner"] == "human" and row["verb"] not in ("merged", "closed"):
         return "start", "review-mr", main
     return "open", row["verb"]

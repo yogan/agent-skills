@@ -1,7 +1,8 @@
 """What mr-inbox reads from GitLab: every open MR of the project, with its reviewers, pipeline
-and threads, in one GraphQL query. Read-only.
+and threads, in one GraphQL query. And the one thing it writes there: an approval.
 """
 import json
+from urllib.parse import quote
 
 from lib import gitlab, parallel
 
@@ -15,8 +16,9 @@ DISCUSSIONS = """pageInfo{hasPreviousPage startCursor} nodes{
 
 MRS = """query($path:ID!,$after:String){currentUser{username} project(fullPath:$path){
 mergeRequests(state:opened,first:50,after:$after,sort:UPDATED_DESC){pageInfo{hasNextPage endCursor} nodes{
- iid title webUrl draft createdAt updatedAt sourceBranch diffHeadSha conflicts approved autoMergeEnabled
- labels{nodes{title}} author{username name bot} headPipeline{status finishedAt}
+ iid title webUrl draft createdAt updatedAt sourceBranch diffHeadSha conflicts approved autoMergeEnabled autoMergeStrategy
+ labels{nodes{title}} author{username name bot} headPipeline{status finishedAt mergeRequestEventType all:jobs{count}
+  done:jobs(statuses:[SUCCESS,FAILED,CANCELED,SKIPPED,MANUAL]){count}}
  approvedBy{nodes{username}} reviewers{nodes{username name mergeRequestInteraction{reviewState}}}
  discussions(last:100){""" + DISCUSSIONS + "}}}}}"
 
@@ -73,3 +75,16 @@ def open_mrs(path):
     long = [m for m in mrs if m["discussions"]["pageInfo"]["hasPreviousPage"] and involves(m, me)]
     parallel.each(lambda m: _older(path, m), long)
     return me, mrs
+
+
+def ended(path, iids):
+    """How those of the MRs `iids` that are no longer open ended: {iid: "merged" or "closed"}."""
+    asked = ",".join(f'"{int(i)}"' for i in sorted(iids))
+    nodes = _query("query($path:ID!){project(fullPath:$path){mergeRequests(iids:[%s]){nodes{iid state}}}}" % asked,
+                   path=path)["project"]["mergeRequests"]["nodes"]
+    return {int(m["iid"]): m["state"] for m in nodes if m["state"] in ("merged", "closed")}
+
+
+def approve(path, iid, head):
+    """Approve MR `iid` as the user, as it was at commit `head`; why not, in one line, or None."""
+    return gitlab.approve({"enc": quote(path, safe="")}, iid, head)

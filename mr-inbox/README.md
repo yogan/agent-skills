@@ -5,8 +5,9 @@ review waits for you, what happened since you last looked at one, which of your 
 comments. Enter goes to the Claude Code session that works on the MR, or starts one with
 [`/review-mr`](../skills/review-mr/SKILL.md) or [`/rework-mr`](../skills/rework-mr/SKILL.md).
 
-It is made to stay open in a tmux window. It asks GitLab once a minute and looks at your
-sessions every few seconds, without a model, and writes nothing to GitLab.
+It is made to stay open in a tmux window. It asks GitLab once a minute (every 15 seconds while an
+MR is on its way in) and looks at your sessions every few seconds, without a model. All it writes
+to GitLab is an approval you confirm.
 
 ```bash
 ~/src/agent-skills/mr-inbox/mr_inbox.py [folder]   # any checkout or worktree of the project
@@ -32,7 +33,7 @@ tmux tab in its place: number and icon, peach while it waits for an answer from 
 | | 󰀪 conflict | your MR conflicts with its target branch: a warning, as nothing broke |
 | | 󰔔 approve | a bot's MR is green and nobody has approved it |
 | **In progress** | 󱉻 󱢛 | a session works on it, and nothing new came in |
-| **Waiting** | | your MRs with whom they wait for, those you have reviewed, and a bot's whose pipeline is running |
+| **Waiting** | | your MRs with whom they wait for, those you have reviewed, and a bot's whose pipeline is running or that you approved, until it is merged |
 
 Every section folds. Below, shut at first: the other MRs, review worktrees whose MR is no longer open, and sessions that
 belong to no open MR.
@@ -41,6 +42,11 @@ belong to no open MR.
 nothing: a reply is news until you answer or ack it, a push until you have reviewed it. What you
 acked and reviewed comes from `/review-mr`'s own state, so after a review done by hand, pushes
 and resolved threads are not noticed.
+
+A bar shows how many of a pipeline's jobs are done, where a row waits for one: in the merge train,
+or before a bot's MR can be approved.
+
+An MR that is merged or closed says so in its place for a few seconds before it goes.
 
 The time at the end is how long the row has been like this: since you were asked, since the oldest
 reply you have not dealt with, since the pipeline failed.
@@ -54,10 +60,16 @@ reply you have not dealt with, since the pipeline failed.
 | `l` `h`, `Space` | open or shut a row's details, or a section |
 | a click | select a row and open or shut its details, or a section; it never starts anything |
 | `Esc`, a click beside the rows | select nothing |
+| `a`, then `y` | approve a bot's green update, as you; `n` or `Esc` cancels |
 | `o`, `r`, `q` | open in the browser, ask GitLab now, quit |
 
 A review starts in the main checkout, since `/review-mr` makes a worktree of its own. A rework
 starts in the worktree that has the MR's branch checked out, else in the main checkout.
+
+`a` works on a row that asks for an approval and is labelled `minor` or `patch`, as Renovate can
+be told to; a `major` or unlabelled one is for a look in the browser. GitLab is given the commit
+the row showed, and refuses where the MR has another by now. What an approval sets off, a merge
+for one, is up to your project.
 
 ## Settings
 
@@ -80,7 +92,7 @@ export MR_INBOX_CLAUDE="claude --model opus"
 |---|---|
 | `mr_inbox.py` | the window: drawing and keys |
 | `inbox_rows.py` | the rules; no call to anything |
-| `inbox_gitlab.py` | what is read from GitLab |
+| `inbox_gitlab.py` | what is read from GitLab, and the approval |
 | `inbox_local.py` | sessions, worktrees and reviews on this machine, and opening a window |
 | `inbox_fixture.py` | invented merge requests for the tests |
 
