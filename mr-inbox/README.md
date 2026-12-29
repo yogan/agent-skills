@@ -68,7 +68,7 @@ the project's checkout or one of its worktrees, in the order of their tmux tabs,
   an idle one how long ago you last said something to it.
 - the MR it reviews, reworks or made, and whose it is; the MR's title or the session's; and its branch. Beside it, where
   the MR stands: for a review or a rework how many of its topics are answered, new, draft or waiting, as its cards say, else
-  what the MR's own row says, or how it ended. A yellow dot is news on the MR, as in the other view.
+  what the MR's own row says, or how it ended.
 - the last thing you said to it.
 
 The topics are read from the skill's own script, without GitLab, a second or two after they change.
@@ -76,8 +76,8 @@ The topics are read from the skill's own script, without GitLab, a second or two
 `Enter` goes to its tab, `o` opens its MR. **Other projects** are the remaining Claude Code sessions in the tmux session
 the inbox runs in, with their folder in place of an MR and a branch. Last, shut at first: review worktrees whose MR is no longer open.
 
-While sessions wait for you or are done, their view's name in the title line turns peach or yellow, with how many
-they are, in both views.
+A session that waits for you, is done or has news on its MR has a yellow dot. While any has one, there is a dot behind
+the sessions' name in the title line too, in both views.
 
 The icons are those of your tmux bar where its config sets `@agent_tab`, and *done* is tmux's bell flag.
 
@@ -95,7 +95,7 @@ closed nobody is watching. Rounds that show at the same time come in one notific
 What was said stays at the bottom of the window behind "Your MRs", the newest first; more than
 fits there goes round, one after the other. A click on one goes to its session or its MR, whichever the view shows, and to
 the MR where it has no session. The MR has a yellow dot, in its row and its session's, until you select either or it needs
-nothing any more. Behind each view's name in the title line stands how many there are. A colleague's MR gets one too,
+nothing any more. The MRs' name in the title line has one while any of them does. A colleague's MR gets one too,
 without a notification, once it asks for you anew: a review asked for, a reply, a push.
 
 The terminal's bell rings, which tmux shows on the inbox's tab. To see a banner instead, name a command

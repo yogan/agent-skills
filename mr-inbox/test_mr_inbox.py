@@ -125,7 +125,7 @@ class TestDrawing(Window):
     def test_the_sections_and_what_is_folded(self):
         async def steps(app, pilot):
             lines = [x.strip() for x in self.screen(app) if x.strip()]
-            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\ue0b2 1  Sessions \ue0b2 1  \ue0b2 2  MRs$")
+            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\ue0b2 1  Sessions ● \ue0b2 2  MRs$")
             self.assertEqual([re.sub(" {3,}.*⏎$", "", x) for x in lines[1:] if "\ue0b0" in x],
                              [f"{mr_inbox.OPEN}  Needs You \ue0b0", f"{mr_inbox.OPEN}  Waiting \ue0b0",
                               f"{mr_inbox.SHUT}  Other MRs \ue0b0 2"])
@@ -636,7 +636,7 @@ class TestViews(Window):
         async def steps(app, pilot):
             text = await self.after(app, pilot, "1")
             self.assertEqual(list(app.heads), ["fold-elsewhere", "fold-stale"], "the project's sessions need no header")
-            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 *\n(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +!2 Bob · Has a Reply +1 reply\n")
+            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 *\n(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +● +!2 Bob · Has a Reply +1 reply\n")
             self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
                                    r" +\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
             self.assertNotIn("Needs a Review", text)
@@ -793,17 +793,18 @@ class TestViews(Window):
                 self.assertEqual(app.view, view)
         self.drive(steps)
 
-    def test_the_title_says_how_many_sessions_need_the_user(self):
+    def test_the_title_has_a_dot_while_a_session_needs_the_user(self):
         async def steps(app, pilot):
-            for asking, rang, said, colour in ((0, 0, r"Sessions  \ue0b2 2 ", None), (0, 1, "Sessions \ue0b2 1  \ue0b2", mr_inbox.YELLOW),
-                                               (1, 0, "Sessions \ue0b2 1  \ue0b2", mr_inbox.PEACH), (1, 2, "Sessions \ue0b2 2  \ue0b2", mr_inbox.PEACH)):
+            for asking, rang, said in (0, 0, "Sessions \ue0b2 2 "), (0, 1, "Sessions ● \ue0b2 2 "), (1, 0, "Sessions ● \ue0b2 2 "):
                 for i, s in enumerate(app.source.sessions):
                     s.update(asks=i < asking, rang=i < rang)
                 app.looked([dict(r) for r in app.source.rows()])
                 await pilot.pause()
-                self.assertRegex(self.text(app).split("\n")[1], said)
-                seen = {s.style.color.name for s in app.screen._compositor.render_strips()[1] if s.style and s.style.color}
-                self.assertEqual(seen & {mr_inbox.YELLOW, mr_inbox.PEACH}, {colour} - {None})
+                self.assertIn(said, self.text(app).split("\n")[1])
+                app.action_view(0)
+                await pilot.pause()
+                self.assertEqual(len(re.findall("\n +● ", self.text(app))), max(asking, rang), "in the list as in the title")
+                app.action_view(1)
         self.drive(steps)
 
     def test_a_change_on_this_machine_shows_at_once(self):
@@ -978,7 +979,7 @@ class TestActing(Window):
                 app.source.told = [(3, "Alice approved !3")]
                 await self.after(app, pilot, "r")
                 await pilot.pause()
-                self.assertRegex(self.text(app), r"MRs \ue0b2 1\n(.*\n)* +● +\S +!3 ")
+                self.assertRegex(self.text(app), r"MRs ●\n(.*\n)* +● +\S +!3 ")
             app.source.mrs[2] = mr(3, ME, title="My Own Change", reviewers=["alice"], approved=["alice"])
             with patch.object(app, "bell"), patch.object(app, "open_url", return_value=None):
                 await told()
@@ -988,17 +989,17 @@ class TestActing(Window):
                 await pilot.press("j", "j")
                 await pilot.pause()
                 self.assertEqual(app.selected(), "mr-3")
-                self.assertNotIn("●", self.text(app))
+                self.assertNotRegex(self.text(app), "MRs ●|\n +● ")
                 await told()
                 app.looked(app.source.rows()[:-1])
                 await pilot.pause()
-                self.assertIn("●", self.text(app), "a redraw of the selected row is nobody looking")
+                self.assertRegex(self.text(app), "\n +● ", "a redraw of the selected row is nobody looking")
                 await self.after(app, pilot, "o")
-                self.assertNotIn("●", self.text(app))
+                self.assertNotRegex(self.text(app), "MRs ●|\n +● ")
                 await told()
                 app.source.mrs[2] = mr(3, ME, title="My Own Change", reviewers=["alice"])
                 await self.after(app, pilot, "r")
-                self.assertNotIn("●", self.text(app), "dealt with elsewhere")
+                self.assertNotRegex(self.text(app), "MRs ●|\n +● ", "dealt with elsewhere")
         self.drive(steps)
 
     def test_news_shows_on_the_mrs_session_too_until_either_is_looked_at(self):
@@ -1006,11 +1007,11 @@ class TestActing(Window):
             app.source.told = [(3, "Alice approved !3")]
             with patch.object(app, "bell"):
                 await self.after(app, pilot, "r")
-            self.assertRegex(self.text(app), r"Sessions \ue0b2 2 (?s:.*)\n +● +!3 A Session +→ Alice\n(?s:.*)Your MRs \ue0b0 Alice approved !3")
+            self.assertRegex(self.text(app), r"Sessions ● (?s:.*)\n +● +!3 A Session +→ Alice\n(?s:.*)Your MRs \ue0b0 Alice approved !3")
             await self.after(app, pilot, "n")
             self.assertEqual(app.selected(), "session-4")
             text = await self.after(app, pilot, "2")
-            self.assertNotIn("●", text)
+            self.assertNotRegex(text, "MRs ●|\n +● ")
             self.assertNotIn("Alice approved", text)
         self.drive(steps, first=None, view=0)
 

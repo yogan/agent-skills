@@ -134,20 +134,21 @@ def block(label, colour, ground, beside):
             .append(f" {beside}", SUBTEXT))
 
 
-def tabs(shown, needs):
-    """The views' names for the right end of the title line, slanted as its first block is but the
-    other way: the one `shown` in that block's colour. `needs` has, for each view, how many in it
-    need the user and the colour that is said in: behind the name, with a gap to the next one, as
-    the count would else seem to be that one's. A click on one goes there."""
-    t = Text()
-    for i, ((name, _), (need, colour)) in enumerate(zip(VIEWS, needs, strict=True)):
+def tabs(shown, news):
+    """The views' names for the right end of the title line, each joined to the one before it by a
+    slant like that of the line's first block, but the other way: the one `shown` in that block's
+    colour. `news` says of each view whether it has any: a dot, as its rows have, but in the
+    name's colour. A click on one goes there."""
+    t, before = Text(), None
+    for i, ((name, _), new) in enumerate(zip(VIEWS, news, strict=True)):
         def style(rule, i=i):
             return Style.parse(rule) + Style(meta={"view": i})
         ground, words, key = (MAUVE, f"bold {CRUST}", CRUST) if i == shown else (SURFACE1, TEXT, OVERLAY2)
-        t.append(" " if i else "").append("\ue0b2", style(ground))
+        t.append("\ue0b2", style(f"{ground} on {before}" if before else ground))
         t.append(f" {i + 1}  ", style(f"{key} on {ground}")).append(f"{name} ", style(f"{words} on {ground}"))
-        if need:
-            t.append("\ue0b2", style(f"{colour} on {ground}")).append(f" {need} ", style(f"bold {CRUST} on {colour}"))
+        if new:
+            t.append("● ", style(f"{words} on {ground}"))
+        before = ground
     return t
 
 
@@ -458,6 +459,10 @@ class Inbox(App):
         """Whether there is news on the row's MR: its own row and its sessions' say so alike."""
         return f"mr-{r['iid']}" in self.fresh
 
+    def calls(self, r):
+        """Whether the row has a dot, which its view's name then has too, and `n` stops at it."""
+        return self.has_news(r) or r["verb"] in ("asks", "done")
+
     def seen(self, *names):
         """The user looked at these rows. Never on a redraw: with nobody there, it selects too."""
         looked = {f"mr-{self.shown[name]['iid']}" for name in names if name in self.shown}
@@ -571,7 +576,7 @@ class Inbox(App):
         t.truncate(full - INFO - 6, overflow="ellipsis", pad=True)
         t.append(" ").append_text(beside(r, TINT.get(r["verb"], calm), soft)).append(f" {ago(r['since']):>4}", soft)
         fresh = self.has_news(r)
-        about = Text().append(f" {'●' if fresh else ' '}{'':{LEFT - 2}}", YELLOW)
+        about = Text().append(f" {'●' if self.calls(r) else ' '}{'':{LEFT - 2}}", YELLOW)
         if r["iid"]:
             about.append(f"!{r['iid']} ", "bold " + OWNER.get(r["owner"], calm))
         where = r["branch"].replace(os.path.expanduser("~"), "~") if r["section"] == ELSEWHERE else r["branch"]
@@ -734,9 +739,8 @@ class Inbox(App):
     def bars(self):
         icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
-        wanting = [r["verb"] for r in self.rows or [] if "prompt" in r and (r["verb"] in ("asks", "done") or self.has_news(r))]
-        views = tabs(self.view, [(len(need), PEACH if "asks" in need else YELLOW) for need in (
-            wanting if SESSIONS in dict(sections) else self.fresh for _, sections in VIEWS)])
+        wanting = any("prompt" in r and self.calls(r) for r in self.rows or [])
+        views = tabs(self.view, [wanting if SESSIONS in dict(sections) else bool(self.fresh) for _, sections in VIEWS])
         room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
         if self.error:
             since = f"  as of {self.at}" if self.at else ""
@@ -995,7 +999,7 @@ class Inbox(App):
             self.action_urgent(1)
 
     def action_urgent(self, step):
-        """To the next or previous row of this view that its count in the title line is about, and
+        """To the next or previous row of this view that its dot in the title line is about, and
         round again: an MR with news, a session that asks or is done."""
         at, found = (-1, -1), []                     # nothing selected: above the first row
         for i, (section, _) in enumerate(VIEWS[self.view][1]):
@@ -1004,7 +1008,7 @@ class Inbox(App):
             for j, r in enumerate(r for r in self.rows or [] if r["section"] == section):
                 if r["id"] == self.selected():
                     at = i, j
-                if self.has_news(r) or r["verb"] in ("asks", "done"):
+                if self.calls(r):
                     found.append(((i, j), section, r["id"]))
         if not found:
             self.say("nothing new here")
