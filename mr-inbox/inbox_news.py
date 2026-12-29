@@ -1,4 +1,5 @@
-"""Which reviews of the user's own MRs are news, each review round told once.
+"""What is news: the reviews of the user's own MRs, each review round told once, and what asks for
+the user on a colleague's.
 
 A round is over when its reviewer approves, requests changes or submits a review, all of which
 GitLab notes on the MR. Comments posted one by one leave no such note: they are a round once
@@ -46,6 +47,19 @@ class Rounds:
                 if iid not in told_there:
                     found.append((iid, _line(p["name"], iid, min(ends, default=None), len(new) - len(ends))))
         return found
+
+
+class Arrivals:
+    """The colleagues' MRs that ask for the user anew: a review asked for, a reply, a push. What the
+    first answer has was there before the window, so it is none."""
+
+    def __init__(self):
+        self.latest = None                      # row -> when the latest on it came in, as far as seen
+
+    def new(self, rows):
+        now = {r["id"]: inbox_rows._at(r["news"]) for r in rows if r["news"] and r["section"] == inbox_rows.NEEDS}
+        before, self.latest = self.latest, {**(self.latest or {}), **now}
+        return set() if before is None else {name for name, at in now.items() if at > before.get(name, 0)}
 
 
 def _people(mr, me):

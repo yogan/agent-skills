@@ -21,7 +21,8 @@ RUN_S, JOIN_S, TRAIN_S, REST_S = 24, 3, 18, 12     # an update's pipeline, the w
 JOBS = 12
 CLOSED_S = 40                               # when the colleague's experiment is closed
 QUIET_S = 8                                 # when a reviewer's comments count as all of them
-APPROVED_S, COMMENTS_S, AGAIN_S = 12, (30, 34, 38), 100     # the review of the user's own MR, and when it starts over
+APPROVED_S, COMMENTS_S, AGAIN_S = 12, (30, 34, 38), 100     # the review of the user's own MR, and when all this starts over
+REPLY_S, ASKED_S = 22, 60                   # a colleague answers the user, another asks for a review
 STEP_S = 15                                 # one session works, is done, works, asks, and so on
 
 
@@ -130,7 +131,8 @@ class DemoSource:
 
     def people(self, now):
         """The MRs of people, which stay as they are, but for the one that is closed and the user's
-        own that is reviewed: approved, then commented on, and after a while all that anew."""
+        own that is reviewed: approved, then commented on. Meanwhile one colleague answers and another
+        asks for a review, and after a while all that starts anew."""
         def stamp(t):
             """The clock's time `t`, as GitLab writes it: the same at every look, unlike `when`."""
             return inbox_local._iso((self.wall + t) * 1000)
@@ -148,6 +150,8 @@ class DemoSource:
         approved = now >= begun + APPROVED_S
         said = [thread(f"r{n}", note("bob", stamp(begun + s), text)) for n, (s, text) in enumerate(zip(COMMENTS_S, (
             "What if the shop's clock is wrong?", "This text is cut on a phone.", "Nice!"), strict=True)) if now >= begun + s]
+        replied = [note("bob", stamp(begun + REPLY_S), "Added.")] if now >= begun + REPLY_S else []
+        wanted, asked_now = now >= begun + ASKED_S, event(stamp(begun + ASKED_S), f"requested review from @{ME}")
         if approved:
             said.append(event(stamp(begun + APPROVED_S), "approved this merge request"))
 
@@ -158,7 +162,7 @@ class DemoSource:
             one(31, "bob", 30, "Show Delivery Times on the Product Page",
                 thread("a", note(ME, when(20), "Why twice?"), note("bob", when(2), "Fixed.")), reviewers={ME: "REVIEWED"}, **failed),
             one(32, "alice", 26, "Speed Up the Search Suggestions", asked(7), reviewers=[ME]),
-            one(33, "bob", 50, "Send One Mail per Order", thread("b", note(ME, when(9), "A test?")), reviewers={ME: "REVIEWED"}),
+            one(33, "bob", 50, "Send One Mail per Order", thread("b", note(ME, when(9), "A test?"), *replied), reviewers={ME: "REVIEWED"}),
             one(20, ME, 48, "Print Return Labels in the Browser",
                 thread("c", note("alice", when(3), "Is this used?")), reviewers=["alice"]),
             one(21, ME, 9, "Round Prices the Same Way Everywhere", reviewers=["bob"], **failed),
@@ -169,7 +173,7 @@ class DemoSource:
             one(25, ME, 4, "Warn Before a Basket Expires", asked(3, "alice"), *said, reviewers=["alice", "bob"],
                 approved=["alice"] if approved else []),
             one(35, "bob", 70, "Try a New Colour for the Buttons", draft=True),
-            one(36, "alice", 90, "Count Visits per Store")]
+            one(36, "alice", 90, "Count Visits per Store", *([asked_now] if wanted else []), reviewers=[ME] if wanted else [])]
         if now < self.start + CLOSED_S:
             found.append(one(34, "bob", 80, "Experiment With a Shorter Checkout",
                              thread("d", note(ME, when(12), "Shall we wait?")), reviewers={ME: "REVIEWED"}))

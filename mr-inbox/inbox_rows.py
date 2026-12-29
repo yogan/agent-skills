@@ -102,9 +102,10 @@ def _waits_for(reviewers, approvers):
 
 
 def _theirs(mr, me, threads, approvers, review):
-    """(section, verb, info, since) of a colleague's MR."""
+    """(section, verb, info, since, news) of a colleague's MR; `news` is when the latest of what
+    asks for the user came in."""
     if me in approvers:
-        return WAITING, "", "you approved", _noted(mr, r"^approved this merge request")
+        return WAITING, "", "you approved", _noted(mr, r"^approved this merge request"), None
     mine = [t for t in threads if t["by"] == me]
     asked = _noted(mr, rf"^requested review from.*@{re.escape(me)}\b")
     reviewer = next((r for r in mr["reviewers"]["nodes"] if r["username"] == me), None)
@@ -112,25 +113,28 @@ def _theirs(mr, me, threads, approvers, review):
     if not done:
         # Started, but nothing posted: still a review to do, whatever is noted down locally.
         if reviewer and not mr["draft"]:
-            return NEEDS, "review", "started" if review and review["started"] else "", asked or mr["createdAt"]
-        return OTHERS, "", "draft" if mr["draft"] else "", mr["updatedAt"]
+            since = asked or mr["createdAt"]
+            return NEEDS, "review", "started" if review and review["started"] else "", since, since
+        return OTHERS, "", "draft" if mr["draft"] else "", mr["updatedAt"], None
     acked = (review or {}).get("acked") or {}
     replied = [t["notes"][-1]["createdAt"] for t in mine if not t["resolved"]
                and _user(t["notes"][-1]) != me and _at(t["notes"][-1]["createdAt"]) > _at(acked.get(t["id"]))]
     # Without a review of /review-mr there is no ack that could ever clear a resolved thread.
     resolved = [t["resolved_at"] for t in mine if review and t["id"] in acked and t["resolved"]
                 and t["resolved_by"] != me and _at(t["resolved_at"]) > _at(acked[t["id"]])]
-    pushed = []
+    pushed, noted = [], _noted(mr, r"^added \d+ (new )?commit")
     if review and review["head"] and review["head"] != mr["diffHeadSha"]:
-        pushed = [_noted(mr, r"^added \d+ (new )?commit") or mr["updatedAt"]]
+        pushed = [noted or mr["updatedAt"]]
     news = ([_count(len(replied), "reply", "replies")] if replied else []) + (
         [f"{len(resolved)} resolved"] if resolved else []) + (["new push"] if pushed else [])
     said = max((n["createdAt"] for t in mine for n in t["notes"] if _user(n) == me), key=_at, default=None)
     if not news and said and _at(asked) > _at(said):
-        news, pushed = ["asked again"], [asked]
+        news, pushed, noted = ["asked again"], [asked], asked
     if news:
-        return NEEDS, "re-review", " · ".join(news), _oldest(replied + resolved + pushed)
-    return WAITING, "", "you reviewed", said
+        # Without a note of the push there is no time for it: any comment moves `updatedAt`.
+        latest = max([*replied, *resolved, *([noted] if pushed and noted else [])], key=_at, default=None)
+        return NEEDS, "re-review", " · ".join(news), _oldest(replied + resolved + pushed), latest
+    return WAITING, "", "you reviewed", said, None
 
 
 def _bots(mr, me, approvers):
@@ -229,13 +233,13 @@ def mr_row(mr, me, review, sessions):
     author = mr["author"]
     owner = "me" if author["username"] == me else "bot" if author["bot"] else "human"
     threads = _threads(mr)
-    approvers = {a["username"] for a in mr["approvedBy"]["nodes"]}
+    approvers, news = {a["username"] for a in mr["approvedBy"]["nodes"]}, None
     if owner == "me":
         section, verb, info, since = _own(mr, me, threads, approvers)
     elif owner == "bot":
         section, verb, info, since = _bots(mr, me, approvers)
     else:
-        section, verb, info, since = _theirs(mr, me, threads, approvers, review)
+        section, verb, info, since, news = _theirs(mr, me, threads, approvers, review)
     iid = int(mr["iid"])
     session = _session_of(iid, owner, sessions)
     # A review under way is no longer waiting to be started. Nothing else moves a row that
@@ -248,13 +252,13 @@ def mr_row(mr, me, review, sessions):
             "who": "me" if owner == "me" else "renovate" if owner == "bot" and "renovate" in mr["sourceBranch"]
             else "bot" if owner == "bot" else first_name(one_line(author["name"])),
             "title": _BUMP.sub("", title) if owner == "bot" else title,
-            "info": info, "progress": _progress(mr, section, owner, verb, info), "since": since, "broken": (mr["headPipeline"] or {}).get("status") == "FAILED",
+            "info": info, "progress": _progress(mr, section, owner, verb, info), "since": since, "news": news, "broken": (mr["headPipeline"] or {}).get("status") == "FAILED",
             "session": session, "url": mr["webUrl"], "branch": mr["sourceBranch"], "draft": mr["draft"],
             "head": mr["diffHeadSha"], "updated": mr["updatedAt"], "created": mr["createdAt"],
             "details": _details(mr, me, threads, approvers, session)}
 
 
-_BLANK = {"verb": "", "owner": "", "who": "", "since": None, "progress": None, "broken": False, "session": None,
+_BLANK = {"verb": "", "owner": "", "who": "", "since": None, "news": None, "progress": None, "broken": False, "session": None,
           "url": None, "branch": None, "draft": False, "details": []}
 _STATUS = {"busy": "working", "shell": "shell running"}     # Claude Code's words that say too little
 

@@ -89,8 +89,9 @@ there when the window opened. While a `/rework-mr` or `/review-mr` session on th
 that session, whose mod ([`mods/review-ui`](../mods/review-ui/README.md)) says itself what arrives. While the window is
 closed nobody is watching. Rounds that show at the same time come in one notification.
 
-Its row has a yellow dot until you select it or it needs nothing any more, and the MRs' name in the title line
-says in yellow how many there are.
+Its row has a yellow dot until you select it or it needs nothing any more, and behind the MRs' name in the title line
+stands in yellow how many there are. A colleague's MR gets one too, without a notification, once it asks for you anew: a
+review asked for, a reply, a push.
 
 The terminal's bell rings, which tmux shows on the inbox's tab. To see a banner instead, name a command
 that shows one, see [Settings](#settings).

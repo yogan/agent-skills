@@ -352,7 +352,7 @@ class Inbox(App):
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
         self.asked = None                        # the row whose approval waits for a y
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
-        self.fresh = set()                       # the rows told as reviewed, until the user looks at them
+        self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
@@ -421,7 +421,7 @@ class Inbox(App):
             self.leave(rows)
             self.settle(rows)
             self.rows = rows
-            self.fresh |= {f"mr-{iid}" for iid, _ in news}
+            self.fresh |= {f"mr-{iid}" for iid, _ in news} | self.arrivals.new(rows)
         self.draw()
         if news:                             # in one, as several at once would hide each other
             self.outside("notify you: " + (said := " · ".join(line for _, line in news)), self.notify, said,

@@ -9,7 +9,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import inbox_news  # noqa: E402
 import inbox_rows  # noqa: E402
-from inbox_fixture import ME, at, event, mr, note, session, thread  # noqa: E402
+from inbox_fixture import ME, at, event, mr, note, review, session, thread  # noqa: E402
 
 APPROVED, SUBMITTED, CHANGES = "approved this merge request", "left review comments", "requested changes"
 
@@ -72,6 +72,30 @@ class TestRounds(unittest.TestCase):
         self.assertEqual(self.lines(at(9), event(at(4), APPROVED), iid=2), [])
         self.lines(at(3), by="bob", iid=3)
         self.assertEqual(self.lines(at(9), event(at(4), APPROVED), by="bob", iid=3), [])
+
+
+class TestArrivals(unittest.TestCase):
+    def test_a_colleagues_mr_is_news_when_it_asks_for_the_user_anew(self):
+        arrivals = inbox_news.Arrivals()
+
+        def new(*discussions, iid=1, by="alice", known=None, **over):
+            m = mr(iid, by, *discussions, **{"reviewers": [ME], **over})
+            return arrivals.new(inbox_rows.rows(ME, [m], {iid: known} if known else {}, [], []))
+
+        def asked(hour):
+            return event(at(hour), f"requested review from @{ME}")
+        self.assertEqual(new(asked(2)), set(), "there before the window")
+        self.assertEqual(new(asked(2)), set())
+        self.assertEqual(new(asked(2), iid=2), {"mr-2"}, "a review asked for")
+        mine, first, second = note(ME, at(3)), note("alice", at(4)), note("alice", at(5))
+        self.assertEqual(new(thread("t", mine)), set())
+        self.assertEqual(new(thread("t", mine, first)), {"mr-1"})
+        self.assertEqual(new(thread("t", mine, first), updatedAt=at(8)), set(), "once")
+        self.assertEqual(new(thread("t", mine, first), thread("u", mine, second)), {"mr-1"}, "one more")
+        self.assertEqual(new(thread("t", mine, first)), set(), "one less is none")
+        self.assertEqual(new(thread("t", mine), event(at(6), "added 2 commits"), known=review(), diffHeadSha="newer"), {"mr-1"})
+        self.assertEqual(new(thread("t", mine), known=review(), diffHeadSha="newest", updatedAt=at(9)), set())
+        self.assertEqual(new(iid=3, by=ME, conflicts=True) | new(iid=4, by="renobot"), set(), "only colleagues'")
 
 
 if __name__ == "__main__":

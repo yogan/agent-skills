@@ -999,6 +999,19 @@ class TestActing(Window):
                 self.assertNotIn("●", self.text(app), "dealt with elsewhere")
         self.drive(steps)
 
+    def test_a_colleagues_news_gets_a_dot_and_no_notification(self):
+        async def steps(app, pilot):
+            self.assertEqual(app.fresh, set(), "nothing is new at the start")
+            with patch.object(app, "outside") as outside:
+                app.source.mrs[3] = mr(4, "alice", title="Not Mine", reviewers=[ME])
+                await self.after(app, pilot, "r")
+                self.assertRegex(self.text(app), r" ● +Alice +!4 ")
+                self.assertEqual(app.fresh, {"mr-4"})
+                await self.after(app, pilot, "n")
+                self.assertEqual((app.selected(), app.fresh), ("mr-4", set()))
+                outside.assert_not_called()
+        self.drive(steps)
+
     def test_closing_does_not_wait_for_gitlab(self):
         source = Source()
 
