@@ -6231,5 +6231,23 @@ class TestNoteCards(unittest.TestCase):
         self.assertEqual(self.reply("1", "Yes."), "answered #1 under the note on a.py:3\n")
 
 
+class TestConversation(unittest.TestCase):
+    """What the conversation the MR was made in says, for a reviewer's question."""
+
+    def test_it_is_looked_for_by_the_mrs_address(self):
+        found = [{"at": "", "did": [], "said": [("user", "Keep the cache")]}]
+        with mock.patch.object(T.conversation, "made_in", return_value="/c.jsonl") as made, \
+                mock.patch.object(T.conversation, "exchanges", return_value=found):
+            out = T.render_conversation({"mr_web_url": "https://gitlab.example/shop/web/-/merge_requests/5"}, ["cache"])
+        made.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/5")
+        self.assertIn("Keep the cache", out)
+
+    def test_none_found_sends_the_agent_to_the_user(self):
+        with mock.patch.object(T.conversation, "made_in", return_value=None):
+            self.assertIn("ask the user", T.render_conversation({"mr_web_url": "x"}, []))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            T.render_conversation({}, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

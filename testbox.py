@@ -69,7 +69,7 @@ BOX = {
     "lib/diagram/test_callout.py", "lib/diagram/test_d2.py", "lib/diagram/test_figure.py",
     "lib/diagram/test_overview.py", "lib/diagram/test_palette.py", "lib/diagram/test_place.py",
     "lib/diagram/test_render.py", "lib/diagram/test_route.py", "lib/diagram/test_spec.py",
-    "lib/test_change.py", "lib/test_checks.py", "lib/test_cli.py", "lib/test_code_view.py",
+    "lib/test_change.py", "lib/test_checks.py", "lib/test_cli.py", "lib/test_code_view.py", "lib/test_conversation.py",
     "lib/test_critical_manifest.py", "lib/test_critical_manifest_clients.py",
     "lib/test_diff_url.py", "lib/test_diffsize.py", "lib/test_fences.py", "lib/test_fix_refs.py",
     "lib/test_focus.py", "lib/test_gitlab.py", "lib/test_glyphs.py", "lib/test_hunk.py",

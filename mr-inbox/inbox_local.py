@@ -25,12 +25,11 @@ import subprocess
 import threading
 import time
 
-from lib import tab, tmux
+from lib import conversation, tab, tmux
 from lib.mr_common import state_root
 
 HOME = os.path.expanduser("~")
 NOTES = os.path.join(HOME, ".claude", "review-ui", "sessions")
-TRANSCRIPTS = os.path.join(HOME, ".claude", "projects")
 MARK_OPT = "@mr_inbox"          # on a window opened here: "<skill> <iid> <when>"
 STARTING_S = 60                 # how long such a window counts before a session shows up in it
 ASKING_ICON = "\U000f169f"      # md-robot_confused, as the tmux tab shows a waiting prompt
@@ -123,8 +122,7 @@ class Transcripts:
     end, so each look reads on from where the last one stopped."""
 
     def __init__(self, project, root=None):
-        self.root = root or TRANSCRIPTS
-        self.answer = re.compile(re.escape(project) + r"/-/merge_requests/(\d+)")
+        self.root, self.project = root or conversation.ROOT, project
         self.seen = {}
 
     def of(self, session):
@@ -134,7 +132,7 @@ class Transcripts:
             paths = glob.glob(os.path.join(glob.escape(self.root), "*", f"{glob.escape(session)}.jsonl"))
             if not paths:
                 return None, None
-            s = self.seen[session] = {"path": paths[0], "at": 0, "calls": set(), "iid": None, "all": set(), "prompt": None}
+            s = self.seen[session] = {"path": paths[0], "at": 0, "maker": conversation.Maker(self.project), "iid": None, "all": set(), "prompt": None}
         try:
             with open(s["path"], "rb") as fh:
                 fh.seek(s["at"])
@@ -156,27 +154,9 @@ class Transcripts:
             with contextlib.suppress(ValueError, AttributeError):
                 s["prompt"] = str(json.loads(raw).get("lastPrompt") or "")[:500] or s["prompt"]
             return
-        if (b"save_merge_request" not in raw and b"mr create" not in raw
-                and not any(c.encode() in raw for c in s["calls"])):
-            return
-        try:
-            content = (json.loads(raw).get("message") or {}).get("content")
-        except (ValueError, AttributeError):
-            return
-        for block in content if isinstance(content, list) else ():
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "tool_use":
-                command = str((block.get("input") or {}).get("command", ""))
-                if (block.get("name", "").endswith("save_merge_request")
-                        or re.search(r"\bglab mr create\b", command)):
-                    s["calls"].add(block["id"])
-            elif block.get("type") == "tool_result" and block.get("tool_use_id") in s["calls"]:
-                s["calls"].discard(block["tool_use_id"])
-                m = self.answer.search(json.dumps(block.get("content")))
-                if m:
-                    s["iid"] = int(m[1])
-                    s["all"].add(s["iid"])
+        for iid in s["maker"].line(raw):
+            s["iid"] = iid
+            s["all"].add(iid)
 
 
 class Topics:

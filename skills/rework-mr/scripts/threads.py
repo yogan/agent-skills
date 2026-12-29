@@ -22,6 +22,8 @@ Subcommands:
   present     overview table + the current topic's comment  (the opener; no fetch)
   bodies      print each open thread's first and last note (to summarize from; no fetch)
   plans       print recorded decisions/plans for open topics  (resume; no fetch)
+  conversation [word…]   what was said in the Claude Code conversation the MR was made in,
+              where it mentions a word; without one, what the user said  (no fetch)
   quote <t>   a topic in full: the code the comment is anchored to (the reviewer's own
               line range when they marked one), then the whole thread — original + every
               reply  (no fetch). `--focus` makes it the current topic (lib/focus.py);
@@ -75,7 +77,7 @@ _REPO_ROOT = os.path.dirname(
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from lib import change as change_of, checks, code_view, critical_manifest, diffsize, fix_refs, focus, hunk, judge, note_view, posted, press, tab, ui  # noqa: E402
+from lib import change as change_of, checks, code_view, conversation, critical_manifest, diffsize, fix_refs, focus, hunk, judge, note_view, posted, press, tab, ui  # noqa: E402
 from lib.ui import analysis_heading  # noqa: E402
 # Imported by name: how every git command runs, not the push machinery a test stands in for.
 from lib.checks import private_index, retry_locked  # noqa: E402
@@ -4693,6 +4695,17 @@ def resolve_state(args):
     return ctx, iid, path, state
 
 
+def render_conversation(state, words):
+    """What the conversation this MR was made in says about `words`: research for the agent."""
+    if not state.get("mr_web_url"):
+        die("nothing known of this MR yet: run sync first")
+    path = conversation.made_in(state["mr_web_url"])
+    if not path:
+        return ("No conversation on this machine made this MR: it is older than Claude Code keeps "
+                "them, or the MR was made without it. The reason is not recorded: ask the user.")
+    return conversation.render(conversation.exchanges(path), words)
+
+
 def settable_state(v):
     # done/reply_pending are derived (GitLab resolution / a stored diff_url), never
     # stored — naming one here gets the reason and the fix, not just the two choices.
@@ -4713,6 +4726,11 @@ def main():
     for name in ("sync", "todo", "present", "bodies", "plans", "path", "cleanup-worktree", "cleanup", "merge-mr",
                  "state", "leave"):
         sub.add_parser(name).add_argument("--iid", type=int)
+    pcv = sub.add_parser("conversation", help="what was said about any of these words in the "
+                         "Claude Code conversation this MR was made in; without a word, what the "
+                         "user said")
+    pcv.add_argument("words", nargs="*", metavar="word")
+    pcv.add_argument("--iid", type=int)
     pk = sub.add_parser("code", help="a topic's file as JSON for the mod's sidebar: the "
                         "working tree, the thread's line carried through your changes since")
     pk.add_argument("topic")
@@ -5663,6 +5681,8 @@ def main():
         return
     elif cmd == "plans":
         print(render_plans(state))
+    elif cmd == "conversation":
+        print(render_conversation(state, args.words))
     elif cmd in ("sync", "todo"):
         resync(state, ctx, iid)
         tab.take_mr(tab.REWORK_ICON, iid, state.get("title"))

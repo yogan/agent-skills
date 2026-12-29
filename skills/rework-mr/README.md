@@ -55,12 +55,17 @@ meaning).
 
 - `threads.py` — fetch/reconcile threads, render tables & the reply block. Run
   `threads.py -h` for subcommands
-  (`sync·todo·present·bodies·plans·quote [--focus]·url·reply·reply-view [--refine]·set·merge·
+  (`sync·todo·present·bodies·plans·conversation·quote [--focus]·url·reply·reply-view [--refine]·set·merge·
   path·change-view·diff-view·hunk-notes·hunk-close`).
 - **The current topic** — one topic at a time is current, kept in the state file. `present`
   shows it, `quote <t> --focus` moves to another, and a `quote` of any other topic is
   research the paste gate does not demand (it prints a `note:` saying so). Shared with
   review-mr via `lib/focus.py`.
+- `conversation [word…]` — what was said in the Claude Code conversation the MR was made in, for
+  a reviewer's "why" that the code does not answer. It finds the conversation by GitLab's answer
+  to the call that created the MR (`lib/conversation.py`), so not one made in the browser or by a
+  push option, and not one older than Claude Code keeps (30 days by default,
+  `cleanupPeriodDays`). It reads files on this machine only.
 - `quote <t>` — a topic in full: the code the reviewer's comment is anchored to (read
   from the exact blob the comment hangs on, so the line numbers are the reviewer's),
   then the whole thread. Shows the reviewer's own line range when they marked one —

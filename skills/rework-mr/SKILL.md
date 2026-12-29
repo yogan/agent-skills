@@ -119,7 +119,8 @@ python3 $SD/threads.py set <t> --state waiting     # only for a truly-addressed 
 
 **Now research the current topic — the first open one, or the one a jump left current (see
 "The current topic") — silently, before `present`.** `bodies` already gave you
-its reviewer comment, so you can read the code and work out the trade-off now. Do this first
+its reviewer comment, so you can read the code and work out the trade-off now. Where the
+reviewer asks for a reason the code does not give, see *Why it was built that way*. Do this first
 so that when you run `present` it is the **last** thing you read before you type your reply —
 this is what stops the table getting dropped.
 
@@ -215,6 +216,28 @@ current topic's views must be pasted.
   the reviewer with nothing of yours under way — and `reply-view <t>` makes `t` current. `present` shows it, so a jump also
   survives into the next session. `change-view`/`diff-view` always belong to the topic you are
   on and are always enforced.
+
+## Why it was built that way
+
+The conversation in which the MR was made is still on this machine for a few weeks. It holds
+what the code cannot: what the user decided, what was tried and dropped. Open it for one case:
+**a reviewer asks something that the code, the commits and the description do not answer**
+("why not X?", "is this on purpose?").
+
+```bash
+python3 $SD/threads.py conversation '<word>' ['<word>'…]   # an identifier, a file name, the reviewer's term
+```
+
+It prints the exchanges that mention one of the words, or else those that worked on something
+of that name: what the user said, what was answered, and when. Without a word it lists what the
+user said. It is research: do not paste it.
+
+- **It says what was decided then, not what is right now.** Judge the reviewer's point on the
+  code as it is, and recommend the change where they are right, whatever was decided.
+- **Tell the user where a reason comes from:** "You decided on 12 March to keep both, because
+  …". A reason only the agent gave was never the user's decision: say so.
+- **A reply gives the reason itself**, never that a conversation was searched.
+- Nothing found: say that the reason is not recorded, and ask the user. Never guess one.
 
 ## Rounds (where cards are drawn)
 
@@ -653,7 +676,7 @@ Per topic:
 
 `glab` authenticated; run on (or pass `--iid N` for) the MR branch. `python3`. (`clip.sh` copies to the clipboard via macOS `pbcopy`; where that is missing the
 copy is skipped — the draft is in the chat message and `p` posts through `glab` regardless.)
-`threads.py` subcommands: sync·todo·present·bodies·plans·quote·url·reply·reply-view [--refine]·set·adopt·merge·path·hunk-notes·hunk-reply·hunk-window·hunk-close·checks·verify·push
+`threads.py` subcommands: sync·todo·present·bodies·plans·conversation·quote·url·reply·reply-view [--refine]·set·adopt·merge·path·hunk-notes·hunk-reply·hunk-window·hunk-close·checks·verify·push
 (where cards are drawn also propose·keep-plan, and the mod's own judge-prompt·judge-store·refresh·state·code·open·leave·agree·wait·post·hunk-show, and push on the person's press)
 (plus `change-view`/`diff-view`, the bodies of the two .sh views below).
 **Optional: `hunk` (a terminal diff viewer) inside `tmux`.** With both, a topic's working

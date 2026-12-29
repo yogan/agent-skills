@@ -120,7 +120,8 @@ starts in the worktree that has the MR's branch checked out, else in the main ch
 
 Where the session that made the MR still sits in its tab, idle, a rework asks: `y` quits that session and starts the
 rework in its place, in the same tab; `n` starts it in a new tab; `Esc` does neither. The old conversation stays with
-Claude Code, whose `--resume` finds it; what was typed there and not sent is lost. There is no question, and a new tab,
+Claude Code, whose `--resume` finds it, and `/rework-mr` looks there where a reviewer asks why something was built
+that way; what was typed there and not sent is lost. There is no question, and a new tab,
 where that session works, waits for you, has a command running or made another MR too, or where there is none any more.
 
 Approving works on a row that asks for it and is labelled `minor` or `patch`, as Renovate can
