@@ -12,6 +12,7 @@ Which MR a session is about is known from three places, the surest first:
    own `pr` status is no help: it is the MR of the branch checked out, so every session in one
    checkout shows the same.
 """
+import collections
 import contextlib
 import datetime
 import glob
@@ -20,6 +21,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 
 from lib import tab, tmux
@@ -171,6 +173,36 @@ class Transcripts:
                     s["iid"] = int(m[1])
 
 
+class Topics:
+    """How many topics of each review are in which state, asked of the skill's own script, as only
+    that knows. The script calls nobody, but takes a second to start: it runs in a thread, once for
+    each change of the review's files, and until it is back what it said last counts."""
+
+    def __init__(self, slug, run=_run):
+        self.slug, self.run = slug, run
+        self.known, self.at, self.reads = {}, {}, 0      # `reads` differs once there is something new
+
+    def of(self, note):
+        """{state: how many} of the review a session's note names, or None where nothing is known."""
+        key = note["skill"], note["iid"]
+        folder = os.path.join(state_root(key[0]), f"{self.slug}--mr{key[1]}")
+        changed = []
+        for path in glob.glob(os.path.join(glob.escape(folder), "*.json")):
+            with contextlib.suppress(OSError):
+                changed.append(os.stat(path).st_mtime_ns)
+        if changed and note.get("script") and self.at.get(key) != max(changed):
+            self.at[key] = max(changed)
+            threading.Thread(target=self._read, args=(key, note), daemon=True).start()
+        return self.known.get(key)
+
+    def _read(self, key, note):
+        rc, out = self.run(["python3", str(note["script"]), "state", "--iid", str(key[1])], note.get("cwd"))
+        with contextlib.suppress(ValueError, TypeError, KeyError):
+            if rc == 0:
+                self.known[key] = dict(collections.Counter(t["state"] for t in json.loads(out)["topics"]))
+                self.reads += 1
+
+
 def _windows(run):
     """Every tmux window by its id. `bell`: something in it finished and nobody has looked since.
     `drawn`: its name as the person's tmux config draws it, where that sets `@agent_tab`."""
@@ -245,10 +277,11 @@ def home(env=None, run=_run):
     return out.strip() or None if rc == 0 else None
 
 
-def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None, home=None):
+def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None, home=None, topics=None):
     """The project's Claude Code sessions that sit in a tmux window, and those of other projects
     in the tmux session `home`: {"window", "tab", "tmux", "label", "folder", "icon", "asks",
-    "rang", "name", "status", "since", "prompted", "branch", "prompt", "skill", "iid", "made"}. `rang`: it finished
+    "rang", "name", "status", "since", "prompted", "branch", "prompt", "skill", "iid", "made",
+    "topics"}. `topics`: what `Topics` says of its review. `rang`: it finished
     and nobody has looked at it since. `since`:
     when it got that status. `prompted`: when the user last said something to it. `label`: the tab's name. `folder`: where one of another
     project runs, None for this one's; the number of its MR would be that project's, so it has
@@ -285,13 +318,14 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
                       "name": shown.get("name") or window["name"], "status": shown.get("status") or "",
                       "since": _iso(shown.get("statusUpdatedAt")),
                       "prompted": _iso(shown.get("promptedAt")), "branch": _branch(here, trees), "prompt": prompt,
-                      "skill": skill, "iid": iid or made, "made": bool(made)})
+                      "skill": skill, "iid": iid or made, "made": bool(made),
+                      "topics": topics.of(note) if topics and skill and note else None})
     for window in windows.values():
         mark = _marked(window)
         if mark and window["id"] not in taken and now - mark[2] < STARTING_S:
             found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
                           "label": _label(window), "folder": None, "icon": _icon(window), "asks": False, "rang": False, "name": window["name"],
-                          "status": "starting", "since": None, "prompted": None, "branch": None, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False})
+                          "status": "starting", "since": None, "prompted": None, "branch": None, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False, "topics": None})
     return found
 
 

@@ -226,24 +226,32 @@ class TestRows(unittest.TestCase):
     def test_a_session_says_its_mr_and_what_it_does_since_when(self):
         got = self.session(session(4, 1, "review-mr", name="\U000f127b !1", status="busy", since=at(3), branch="main",
                                    prompt="Go\non"), mr(1, "alice", title="Add a Page"))
-        self.assertEqual([got[k] for k in ("iid", "mr", "title", "info", "since", "branch", "prompt", "url")],
+        self.assertEqual([got[k] for k in ("iid", "by", "title", "info", "since", "branch", "prompt", "url")],
                          [1, "Alice", "Add a Page", "working", at(3), "main", "Go on",
                           "https://gitlab.example/shop/web/-/merge_requests/1"])
         got = self.session(session(4, 2, made=True, name="Tidy up"), mr(2, ME, title="Tidy the Docs", reviewers=["alice"]))
-        self.assertEqual((got["iid"], got["title"], got["mr"]), (2, "Tidy up", "→ Alice"), "its own name says more")
+        self.assertEqual((got["iid"], got["title"], got["stands"]), (2, "Tidy up", "→ Alice"), "its own name says more")
+
+    def test_a_review_says_how_its_topics_stand_in_both_views(self):
+        for topics, said in (({"waiting": 2, "new": 1, "answered": 3, "done": 4}, "3 answered · 1 new · 2 waiting"), ({"draft": 1, "done": 1}, "1 draft topic"),
+                             ({"new": 4}, "4 new topics"), ({"done": 2, "wontfix": 1}, "all topics done"), ({}, ""), (None, "")):
+            with self.subTest(topics):
+                got = inbox_rows.rows(ME, [mr(2, ME, reviewers=["alice"])], {}, [session(4, 2, "rework-mr", topics=topics)], [])
+                self.assertEqual([(r["section"], r.get("stands", r["info"])) for r in got],
+                                 [(PROGRESS, said), (SESSIONS, said)])
 
     def test_a_session_says_how_its_mr_ended(self):
         for past, said in (({9: "merged"}, "merged"), ({9: "closed"}, "closed"), (None, "not open")):
             got = self.session(session(4, 9, "review-mr", name="\U000f127b !9"), past=past)
-            self.assertEqual((got["iid"], got["mr"], got["title"], got["url"]), (9, said, "", None), "its number is not said twice")
+            self.assertEqual((got["iid"], got["stands"], got["title"], got["url"]), (9, said, "", None), "its number is not said twice")
 
     def test_before_gitlab_has_answered_nothing_is_said_about_a_sessions_mr(self):
         got, = inbox_rows.rows(None, None, {}, [session(4, 9, "review-mr")], [])
-        self.assertEqual((got["section"], got["iid"], got["mr"]), (SESSIONS, 9, ""))
+        self.assertEqual((got["section"], got["iid"], got["stands"]), (SESSIONS, 9, ""))
 
     def test_a_session_that_updated_a_colleagues_mr_has_none(self):
         got = self.session(session(4, 1, made=True), mr(1, "alice"))
-        self.assertEqual((got["iid"], got["mr"]), (None, ""))
+        self.assertEqual((got["iid"], got["stands"]), (None, ""))
 
     def test_a_session_that_finished_says_so_unless_it_works_again(self):
         for status, asks, said in (("idle", False, ("done", "done")), ("busy", False, ("", "working")), ("idle", True, ("asks", "waits for you"))):

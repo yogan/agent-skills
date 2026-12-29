@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -130,6 +132,54 @@ class TestSessions(Files):
         self.assertEqual(self.sessions(tmux, self.record("s1", "@9"))[0]["iid"], 12)
         self.write("notes/s1", json.dumps({"review": {"skill": "review-mr", "iid": 13}}))
         self.assertEqual(self.sessions(tmux, self.record("s1", "@9"))[0]["iid"], 13)
+
+
+class TestTopics(Files):
+    def test_the_skills_script_is_asked_once_for_each_change_and_never_waited_for(self):
+        asked, go = [], threading.Event()
+
+        def run(argv, cwd=None):
+            asked.append((argv, cwd))
+            go.wait(5)
+            return 0, json.dumps({"topics": [{"state": "new"}, {"state": "new"}, {"state": "done"}]})
+        note = {"skill": "review-mr", "iid": 7, "script": "/skills/findings.py", "cwd": "/src/web"}
+        with patch.object(local, "state_root", return_value=self.dir):
+            topics = local.Topics("shop-web", run)
+            self.assertIsNone(topics.of(note), "no review kept")
+            path = self.write("shop-web--mr7/findings.json", "{}")
+            self.assertIsNone(topics.of(note), "not waited for")
+            self.assertEqual((topics.of(note), topics.reads), (None, 0))
+            go.set()
+            self.settle(topics, 1)
+            self.assertEqual(topics.of(note), {"new": 2, "done": 1})
+            self.assertEqual(asked, [(["python3", "/skills/findings.py", "state", "--iid", "7"], "/src/web")])
+            os.utime(path, (1, 1))
+            self.assertEqual(topics.of(note), {"new": 2, "done": 1}, "what it said last, until it is back")
+            self.settle(topics, 2)
+
+    def settle(self, topics, reads):
+        for _ in range(200):
+            if topics.reads == reads:
+                return
+            time.sleep(0.01)
+        self.fail("never read")
+
+    def test_a_script_that_fails_leaves_what_was_known(self):
+        for answer in ((1, '{"topics": []}'), (0, "no state"), (0, "[]")):
+            topics = local.Topics("shop-web", lambda argv, cwd=None, answer=answer: answer)
+            topics.known["review-mr", 7] = {"new": 1}
+            topics._read(("review-mr", 7), {"script": "x"})
+            self.assertEqual((topics.known["review-mr", 7], topics.reads), ({"new": 1}, 0), answer)
+
+    def test_only_a_review_with_a_note_is_asked_about(self):
+        class Fake:
+            of = staticmethod(lambda note: {"new": note["iid"]})
+        self.write("notes/s1", json.dumps({"review": {"skill": "review-mr", "iid": 12}}))
+        with patch.object(local, "NOTES", os.path.join(self.dir, "notes")):
+            got = local.sessions(TREES, local.Transcripts("shop/web", self.dir), Tmux(("@1", "1", "", "", "a"), ("@2", "2", "", "review-mr 5 990", "b")),
+                                 [{"sessionId": s, "pid": 1, "tmux": f"Web:{w}.%1", "cwd": "/src/web"} for s, w in (("s1", "@1"), ("s2", "@2"))],
+                                 alive=lambda pid: True, now=1000, topics=Fake)
+        self.assertEqual([s["topics"] for s in got], [{"new": 12}, None])
 
 
 class TestTranscripts(Files):

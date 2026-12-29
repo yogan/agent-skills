@@ -66,9 +66,12 @@ the project's checkout or one of its worktrees, in the order of their tmux tabs,
 - its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `idle`
   after that, `working`, or `shell running` for a command it left running. The time is how long it has done so, but behind `idle` how long ago you last
   said something to it.
-- the MR it reviews, reworks or made, with whose it is and what the MR's own row says, or how it ended; the MR's title
-  or the session's; and its branch.
+- the MR it reviews, reworks or made, and whose it is; the MR's title or the session's; and its branch. Beside it, where
+  the MR stands: for a review or a rework how many of its topics are answered, new, draft or waiting, as its cards say, else
+  what the MR's own row says, or how it ended. A yellow dot is news on the MR, as in the other view.
 - the last thing you said to it.
+
+The topics are read from the skill's own script, without GitLab, a second or two after they change.
 
 `Enter` goes to its tab, `o` opens its MR. **Other projects** are the remaining Claude Code sessions in the tmux session
 the inbox runs in, with their folder in place of an MR and a branch. Last, shut at first: review worktrees whose MR is no longer open.
@@ -89,9 +92,11 @@ there when the window opened. While a `/rework-mr` or `/review-mr` session on th
 that session, whose mod ([`mods/review-ui`](../mods/review-ui/README.md)) says itself what arrives. While the window is
 closed nobody is watching. Rounds that show at the same time come in one notification.
 
-Its row has a yellow dot until you select it or it needs nothing any more, and behind the MRs' name in the title line
-stands in yellow how many there are. A colleague's MR gets one too, without a notification, once it asks for you anew: a
-review asked for, a reply, a push.
+What was said stays at the bottom of the window behind "Your MRs", the newest first; more than
+fits there goes round, one after the other. A click on one goes to its session or its MR, whichever the view shows, and to
+the MR where it has no session. The MR has a yellow dot, in its row and its session's, until you select either or it needs
+nothing any more. Behind each view's name in the title line stands how many there are. A colleague's MR gets one too,
+without a notification, once it asks for you anew: a review asked for, a reply, a push.
 
 The terminal's bell rings, which tmux shows on the inbox's tab. To see a banner instead, name a command
 that shows one, see [Settings](#settings).

@@ -22,6 +22,7 @@ JOBS = 12
 CLOSED_S = 40                               # when the colleague's experiment is closed
 QUIET_S = 8                                 # when a reviewer's comments count as all of them
 APPROVED_S, COMMENTS_S, AGAIN_S = 12, (30, 34, 38), 100     # the review of the user's own MR, and when all this starts over
+CHANGES_S, MORE_S = 50, (54, 56)            # the reviews of two others of the user's: more news than fits in one line
 REPLY_S, ASKED_S = 22, 60                   # a colleague answers the user, another asks for a review
 STEP_S = 15                                 # one session works, is done, works, asks, and so on
 
@@ -107,11 +108,11 @@ class DemoSource:
         docs, agent, when = "\U000f09ee", tab.AGENT_ICON, self.when     # md-file_document_outline
         step, into = self.step(), (self.clock() - self.start) % STEP_S
         return [session(3, 32, "review-mr", label="search suggestions", name="!32", icon=tab.REVIEW_ICON, branch="main", since=when(2),
-                        prompt="/review-mr !32"),
+                        prompt="/review-mr !32", topics={"new": 2, "waiting": 1, "done": 4}),
                 session(4, 25, made=True, label="basket warning", name="Warn before a basket expires", icon=agent, branch="feat/25", since=when(4),
                         prompt="Looks good, open the MR and ask Alice and Bob for a review"),
                 session(5, 24, "rework-mr", asks=True, label="voucher texts", name="!24", icon=inbox_local.ASKING_ICON, branch="feat/24",
-                        since=when(0.4), prompt="Yes, but keep the old message for vouchers that have expired"),
+                        since=when(0.4), topics={"answered": 1, "draft": 2, "done": 1}, prompt="Yes, but keep the old message for vouchers that have expired"),
                 session(6, asks=step == 3, rang=step == 1, label="search engines", name="Compare two search engines", branch="feat/search",
                         icon=(agent, "\U000f06a9", agent, inbox_local.ASKING_ICON)[step],     # md-robot
                         status="idle" if step == 1 else "busy", since=when(into / 3600),
@@ -131,7 +132,7 @@ class DemoSource:
 
     def people(self, now):
         """The MRs of people, which stay as they are, but for the one that is closed and the user's
-        own that is reviewed: approved, then commented on. Meanwhile one colleague answers and another
+        own that are reviewed: one approved, then commented on, and then two others. Meanwhile one colleague answers and another
         asks for a review, and after a while all that starts anew."""
         def stamp(t):
             """The clock's time `t`, as GitLab writes it: the same at every look, unlike `when`."""
@@ -152,6 +153,8 @@ class DemoSource:
             "What if the shop's clock is wrong?", "This text is cut on a phone.", "Nice!"), strict=True)) if now >= begun + s]
         replied = [note("bob", stamp(begun + REPLY_S), "Added.")] if now >= begun + REPLY_S else []
         wanted, asked_now = now >= begun + ASKED_S, event(stamp(begun + ASKED_S), f"requested review from @{ME}")
+        more = [note("alice", stamp(begun + s), text) for s, text in zip(MORE_S, ("And this?", "I would drop it."), strict=True) if now >= begun + s]
+        changes = [event(stamp(begun + CHANGES_S), "requested changes", by="bob")] if now >= begun + CHANGES_S else []
         if approved:
             said.append(event(stamp(begun + APPROVED_S), "approved this merge request"))
 
@@ -164,8 +167,9 @@ class DemoSource:
             one(32, "alice", 26, "Speed Up the Search Suggestions", asked(7), reviewers=[ME]),
             one(33, "bob", 50, "Send One Mail per Order", thread("b", note(ME, when(9), "A test?"), *replied), reviewers={ME: "REVIEWED"}),
             one(20, ME, 48, "Print Return Labels in the Browser",
-                thread("c", note("alice", when(3), "Is this used?")), reviewers=["alice"]),
-            one(21, ME, 9, "Round Prices the Same Way Everywhere", reviewers=["bob"], **failed),
+                thread("c", note("alice", when(3), "Is this used?"), *more), reviewers=["alice"]),
+            one(21, ME, 9, "Round Prices the Same Way Everywhere", *changes,
+                reviewers={"bob": "REQUESTED_CHANGES"} if changes else ["bob"], **failed),
             one(22, ME, 60, "Move the Address Form Into Its Own Page", reviewers=["bob"], conflicts=True),
             one(23, ME, 28, "Remember the Chosen Store", event(when(1), "approved this merge request"),
                 reviewers={"alice": "APPROVED"}, approved=["alice"]),

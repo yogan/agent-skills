@@ -232,8 +232,9 @@ that are usually thrown away.
   Show the owner a change to the window in `mr_inbox.py --demo`, and extend the demo
   (`inbox_demo.py`) where it does not reach the change yet.
   It reads what `review-mr` keeps in `findings.json` (`last_reviewed_head`, each topic's
-  `thread_ids` and `acked_at`, the `worktree` file) and the review-ui mod's note on a session
-  (`review.skill`, `review.iid`), so a change to one of those changes `inbox_local.py` with it.
+  `thread_ids` and `acked_at`, the `worktree` file), the topics' `state` in what both skills'
+  `state` command prints, and the review-ui mod's note on a session (`review.skill`,
+  `review.iid`, `review.script`, `review.cwd`), so a change to one of those changes `inbox_local.py` with it.
 - `hunk-extensions/<name>/` — an extension for Hunk, the diff viewer: TypeScript run by
   Hunk's own Bun, tested with `bun test` through its `test_*.py`. `keep-notes` saves the
   notes a user writes in a viewer to disk at once, where `lib/hunk.py` reads them; its README

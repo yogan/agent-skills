@@ -16,6 +16,7 @@ README.md says what each row means; the rules are in inbox_rows.py and inbox_new
 """
 import contextlib
 import datetime
+import itertools
 import os
 import re
 import sys
@@ -56,6 +57,7 @@ RED, PEACH, YELLOW = "#f38ba8", "#fab387", "#f9e2af"
 # muted ground would not show on a selected row, so MUTED is darker than it.
 GOOD, MUTED = ("#3b6b45", "#c3e88d", "#8fbf7f"), (SURFACE0, "#c0caf5", OVERLAY2)
 
+BELL = "\U000f009a"             # md-bell
 INBOX = "\U000f1274"            # md-inbox_outline, also a fitting name for the tmux window
 
 # Colour says whose MR it is. Only what a session can be started for has an icon, that of the
@@ -99,6 +101,7 @@ END = 9                         # columns at the end of a row: a tab of up to tw
 BESIDE = 25 + LEFT + INFO + END     # columns of a row beside its title
 FADE_S = 1.2                    # how long a row takes to appear where it was moved to, or to go
 STAY_S = 4                      # how long a merged one says so before it goes
+REST_S, SLIDE = 3, 3            # how long the news at the bottom stands before it slides on, and by how many columns at a time
 SPINNER = "\uee06\uee07\uee08\uee09\uee0a\uee0b"      # an arc going round, as large as the icon it stands in for
 
 
@@ -210,6 +213,7 @@ class Source:
         folder = self.trees[0]["path"] if self.trees else self.path
         self.name = inbox_local.given_name() or os.path.basename(folder)
         self.transcripts, self.home = inbox_local.Transcripts(self.path), inbox_local.home()
+        self.topics = inbox_local.Topics(self.slug)
         self.me, self.mrs, self.stale = None, None, []
         self.reading = threading.Lock()
         self.ended = {}                          # MR -> how it ended, of those gone since last asked
@@ -238,11 +242,11 @@ class Source:
         return self.rounds.news(self.me, self.mrs, rows)
 
     def signs(self):
-        return inbox_local.signs()
+        return inbox_local.signs(), self.topics.reads
 
     def sessions(self):
         with self.reading:           # one at a time: `transcripts` reads each one on
-            return inbox_local.sessions(self.trees, self.transcripts, home=self.home)
+            return inbox_local.sessions(self.trees, self.transcripts, home=self.home, topics=self.topics)
 
     def approve(self, row):
         why = inbox_gitlab.approve(self.path, row["iid"], row["head"])
@@ -268,6 +272,16 @@ class Head(Static):
         if view is not None:
             event.stop()
             self.app.action_view(view)
+
+
+class Foot(Static):
+    """The bottom line; a click on a section goes to its MR."""
+
+    def on_click(self, event):
+        name = event.style.meta.get("mr")
+        if name:
+            event.stop()
+            self.app.action_entry(name)
 
 
 class Rows(OptionList):
@@ -353,6 +367,8 @@ class Inbox(App):
         self.asked = None                        # the row whose approval waits for a y
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
+        self.told = []                           # (row, line) of each news the user was told of, the newest first
+        self.slid, self.rest, self.sliding = 0, 0.0, []      # how far the lines at the bottom are, until when, and which
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
@@ -361,7 +377,7 @@ class Inbox(App):
     def compose(self):
         yield Head(id="head")
         yield Rows(id="list")
-        yield Static(id="foot")
+        yield Foot(id="foot")
 
     def on_mount(self):
         self.list = self.query_one(OptionList)
@@ -421,24 +437,32 @@ class Inbox(App):
             self.leave(rows)
             self.settle(rows)
             self.rows = rows
+            told = [(f"mr-{iid}", line) for iid, line in news]
+            self.told = told + [x for x in self.told if x[0] in self.fresh and x not in told]
             self.fresh |= {f"mr-{iid}" for iid, _ in news} | self.arrivals.new(rows)
         self.draw()
         if news:                             # in one, as several at once would hide each other
-            self.outside("notify you: " + (said := " · ".join(line for _, line in news)), self.notify, said,
-                         "-".join(str(iid) for iid, _ in news))
+            self.said = ""                   # the line at the bottom is for these now
+            self.bars()
+            self.notify(" · ".join(line for _, line in news), "-".join(str(iid) for iid, _ in news))
         if self.again:                       # this answer may be from before the approval
             self.again = False
             self.action_refresh()
 
     def settle(self, rows):
-        """What is new on an MR no longer is once it was dealt with, looked at here or not."""
+        """What is new on an MR no longer is once it was dealt with or is gone, looked at here or not."""
         before, now = ({r["id"] for r in some if r["section"] == NEEDS} for some in (self.rows or [], rows))
-        self.fresh -= before - now
+        self.fresh = (self.fresh - (before - now)) & {r["id"] for r in rows}
+
+    def has_news(self, r):
+        """Whether there is news on the row's MR: its own row and its sessions' say so alike."""
+        return f"mr-{r['iid']}" in self.fresh
 
     def seen(self, *names):
         """The user looked at these rows. Never on a redraw: with nobody there, it selects too."""
-        if self.fresh & set(names):
-            self.fresh -= set(names)
+        looked = {f"mr-{self.shown[name]['iid']}" for name in names if name in self.shown}
+        if self.fresh & looked:
+            self.fresh -= looked
             self.draw()
 
     def look(self):
@@ -485,6 +509,7 @@ class Inbox(App):
             self.draw()
 
     def spin(self):
+        self.slide()
         if self.busy:
             self.frame += 1
             self.bars()
@@ -510,7 +535,7 @@ class Inbox(App):
         own = calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
         if self.approving == r["id"]:
             r = {**r, "verb": "approved", "info": "approving …", "progress": None}
-        fresh = r["id"] in self.fresh
+        fresh = self.has_news(r)
         s, t = r["session"], Text(no_wrap=True, overflow="crop").append(f" {'●' if fresh else ' '}{'':{LEFT - 2}}", YELLOW)
         t.append(fit(FACE.get(r["owner"], r["who"]), 9) + " ", own if r["owner"] == "me" else soft)
         t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", ("" if dull else "bold ") + own)
@@ -538,19 +563,23 @@ class Inbox(App):
         return t
 
     def session_line(self, r, lit):
-        """A session's lines: its tmux tab and what it does; its MR, title and branch; and the last
-        thing the user said to it."""
+        """A session's lines: its tmux tab and what it does; its MR, title and branch, and below what
+        it does where the MR stands; and the last thing the user said to it."""
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
         full, left = self.wide - 6, " " * LEFT
         t = Text(no_wrap=True, overflow="crop").append_text(tmux_tab(r["session"], fit(r["label"], min(cell_len(r["label"]), 30))))
         t.truncate(full - INFO - 6, overflow="ellipsis", pad=True)
         t.append(" ").append_text(beside(r, TINT.get(r["verb"], calm), soft)).append(f" {ago(r['since']):>4}", soft)
-        about = Text(left)
+        fresh = self.has_news(r)
+        about = Text().append(f" {'●' if fresh else ' '}{'':{LEFT - 2}}", YELLOW)
         if r["iid"]:
             about.append(f"!{r['iid']} ", "bold " + OWNER.get(r["owner"], calm))
         where = r["branch"].replace(os.path.expanduser("~"), "~") if r["section"] == ELSEWHERE else r["branch"]
-        said = [(r["mr"], soft), (r["title"] if r["title"] != r["label"] else "", TEXT), (where, soft)]
+        said = [(r["by"], soft), (r["title"] if r["title"] != r["label"] else "", TEXT), (where, soft)]
         about.append_text(Text(" · ", soft).join(Text(x, colour) for x, colour in said if x))
+        if r["stands"]:
+            about.truncate(full - INFO - 7, overflow="ellipsis", pad=True)
+            about.append("  ").append(r["stands"], YELLOW if fresh else TINT.get(r["mood"], soft))
         lines = [about, Text(f"{left}❯ ", soft).append(r["prompt"], calm)] if r["prompt"] else [about]
         for line in lines:
             line.truncate(full, overflow="ellipsis")
@@ -705,7 +734,7 @@ class Inbox(App):
     def bars(self):
         icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
-        wanting = [r["verb"] for r in self.rows or [] if r["verb"] in ("asks", "done")]
+        wanting = [r["verb"] for r in self.rows or [] if "prompt" in r and (r["verb"] in ("asks", "done") or self.has_news(r))]
         views = tabs(self.view, [(len(need), PEACH if "asks" in need else YELLOW) for need in (
             wanting if SESSIONS in dict(sections) else self.fresh for _, sections in VIEWS)])
         room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
@@ -718,7 +747,43 @@ class Inbox(App):
         head.truncate(max(0, room), overflow="ellipsis", pad=True)
         head.append(" ").append_text(views)
         self.head.update(head)
-        self.foot.update(Text(self.said, YELLOW))
+        self.foot.update(Text(self.said, YELLOW) if self.said else self.notice())
+
+    def notice(self):
+        """What the user was notified of and has not looked at, at the bottom, as the banner is long
+        gone: a section each, and of more than fit those that `slide` has got to."""
+        lines, room = self.news_lines()
+        if not lines:
+            return Text()
+        strip = Text(style=f"{TEXT} on {SURFACE1}")
+        for name, line in lines:
+            strip.append(f" {line} ", Style(meta={"mr": name})).append("\ue0b1", OVERLAY2)
+        strip.highlight_regex(r"!\d+", f"bold {OWNER['me']}")
+        if strip.cell_len > room:
+            strip = (strip + strip)[self.slid:]
+            strip.truncate(room - 1, overflow="crop", pad=True)
+        else:
+            strip.right_crop(1)
+        return (Text().append(f" {BELL}  Your MRs ", f"bold {CRUST} on {YELLOW}").append("\ue0b0", f"{YELLOW} on {SURFACE1}")
+                .append_text(strip).append("\ue0b0", SURFACE1))
+
+    def news_lines(self):
+        """The lines at the bottom, each with its MR's row, and the columns there are for them."""
+        return [x for x in self.told if x[0] in self.fresh], self.wide - 3 - 14     # the padding, the label
+
+    def slide(self):
+        """More news than fits goes round: each section stands at the left for a while, then the next."""
+        lines, room = self.news_lines()
+        now, ends = time.monotonic(), list(itertools.accumulate(len(line) + 3 for _, line in lines))
+        if lines != self.sliding:
+            self.sliding, self.slid, self.rest = lines, 0, now + REST_S
+            self.bars()
+        elif not self.said and now >= self.rest and sum(cell_len(line) + 3 for _, line in lines) > room:
+            end = next(e for e in ends if e > self.slid)
+            self.slid = min(end, self.slid + SLIDE)
+            if self.slid == end:
+                self.slid, self.rest = end % ends[-1], now + REST_S
+            self.foot.update(self.notice())
 
     def say(self, text):
         self.said, self.said_on = text, self.selected()
@@ -791,21 +856,22 @@ class Inbox(App):
 
     def outside(self, what, act, *args):
         """Everything the window does outside itself, but for an approval, which its source
-        makes: the demo only says it. `act` returns what went wrong, if anything."""
+        makes, and a notification: the demo only says it. `act` returns what went wrong, if anything."""
         self.say(f"demo: this would {what}" if self.demo else act(*args) or "")
 
     def notify(self, body, about):
         """Through the user's own command, which may take its time, else by the terminal's bell,
-        which tmux shows on this window's tab."""
+        which tmux shows on this window's tab. The demo has only the line at the bottom."""
         def send():
             why = inbox_local.notify(f"MR Inbox: {self.source.name}", body, f"{about}-{int(time.time())}")
             if why:
                 self.back(self.say, why)
+        if self.demo:
+            return
         if os.environ.get(inbox_local.NOTIFY_ENV):
             self.aside(send)
         else:
             self.bell()
-        return self.said                     # what the last key did stays to be read
 
     def still(self, row):
         """Whether the row is there as it was asked about: the same commit, still to approve."""
@@ -938,17 +1004,32 @@ class Inbox(App):
             for j, r in enumerate(r for r in self.rows or [] if r["section"] == section):
                 if r["id"] == self.selected():
                     at = i, j
-                if r["id"] in self.fresh or r["verb"] in ("asks", "done"):
+                if self.has_news(r) or r["verb"] in ("asks", "done"):
                     found.append(((i, j), section, r["id"]))
         if not found:
             self.say("nothing new here")
             return
         ahead = [f for f in found if f[0] > at] if step > 0 else [f for f in reversed(found) if f[0] < at]
-        _, section, name = (ahead or found[::step])[0]
+        self.reveal(*(ahead or found[::step])[0][1:])
+
+    def reveal(self, section, name):
+        """Select a row of this view, whether or not its section is open."""
         if section in self.folded:
             self.folded.discard(section)
             self.draw()
         self.list.highlighted = self.list.get_option_index(name)
+
+    def action_entry(self, name):
+        """To the MR whose row is `name`: in this view if it is in it, which among the sessions it is
+        only where it has one, else in the other."""
+        for view in self.view, 1 - self.view:
+            sections = dict(VIEWS[view][1])
+            for r in self.rows or []:
+                if r["section"] in sections and (r["id"] == name or "prompt" in r and f"mr-{r['iid']}" == name):
+                    self.action_view(view)
+                    self.reveal(r["section"], r["id"])
+                    self.seen(r["id"])           # it may have been the selected one all along
+                    return
 
     def action_toggle(self):
         self.seen(self.selected())

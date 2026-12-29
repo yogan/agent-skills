@@ -336,7 +336,7 @@ class TestDemo(Window):
                 app.source.news = lambda rows: [(25, "Alice approved !25")]
                 app.action_refresh()
                 await self.settled(app, pilot)
-                self.assertEqual(app.said, "demo: this would notify you: Alice approved !25")
+                self.assertRegex(self.text(app), r"Your MRs \ue0b0 Alice approved !25")
         with (patch.object(mr_inbox.inbox_local, "jump") as jump, patch.object(mr_inbox.inbox_local, "start") as start,
               patch.object(mr_inbox.inbox_local, "_run") as run, patch.object(mr_inbox.gitlab, "run") as glab,
               patch.object(mr_inbox.inbox_local, "notify") as notify, patch.object(mr_inbox.Inbox, "bell") as bell,
@@ -636,7 +636,7 @@ class TestViews(Window):
         async def steps(app, pilot):
             text = await self.after(app, pilot, "1")
             self.assertEqual(list(app.heads), ["fold-elsewhere", "fold-stale"], "the project's sessions need no header")
-            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 +idle(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +!2 Bob · 1 reply · Has a Reply\n")
+            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 +idle(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +!2 Bob · Has a Reply +1 reply\n")
             self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 +idle *\n +Elsewhere · main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
                                    r" +\ue0b612  \S the site \ue0b4 +idle *\n +~/site\n", "a name is not said twice")
             self.assertNotIn("Needs a Review", text)
@@ -782,7 +782,7 @@ class TestViews(Window):
             source.ask()
             source.ask()
             ended.assert_called_once_with("shop/web", {9})
-            self.assertEqual(next(r["mr"] for r in source.rows() if r["id"] == "session-4"), "merged")
+            self.assertEqual(next(r["stands"] for r in source.rows() if r["id"] == "session-4"), "merged")
 
     def test_a_click_on_a_name_goes_there(self):
         async def steps(app, pilot):
@@ -948,7 +948,7 @@ class TestActing(Window):
 
     def test_reviews_are_handed_to_the_users_command_in_one_or_ring_the_bell(self):
         async def steps(app, pilot):
-            app.source.told = [(3, "Alice approved !3"), (7, "Bob reviewed !7")]
+            app.source.told = [(3, "Alice approved !3"), (7, "Bob reviewed !7")]      # merged meanwhile
             app.say("approved !5")
             with patch.dict(os.environ, {mr_inbox.inbox_local.NOTIFY_ENV: "tell"}), patch.object(app, "bell") as bell, \
                     patch.object(mr_inbox.inbox_local, "notify", return_value=None) as notify:
@@ -956,8 +956,10 @@ class TestActing(Window):
                 self.assertEqual(notify.call_count, 1, "two at once would hide each other")
                 self.assertEqual(notify.call_args.args[:2], ("MR Inbox: web", "Alice approved !3 · Bob reviewed !7"))
                 self.assertRegex(notify.call_args.args[2], r"^3-7-\d+$")
-                self.assertEqual(app.said, "approved !5", "stays to be read")
+                self.assertIn("Your MRs \ue0b0 Alice approved !3 \ue0b1 Bob reviewed !7 \ue0b0", self.text(app))
                 await self.after(app, pilot, "r")
+                self.assertNotIn("!7", self.text(app), "it is not in the list any more")
+                self.assertEqual(app.fresh, {"mr-3"})
                 self.assertEqual(notify.call_count, 1)
                 app.source.told, notify.return_value = [(3, "Alice approved !3")], "tell: not found"
                 await self.after(app, pilot, "r")
@@ -998,6 +1000,79 @@ class TestActing(Window):
                 await self.after(app, pilot, "r")
                 self.assertNotIn("●", self.text(app), "dealt with elsewhere")
         self.drive(steps)
+
+    def test_news_shows_on_the_mrs_session_too_until_either_is_looked_at(self):
+        async def steps(app, pilot):
+            app.source.told = [(3, "Alice approved !3")]
+            with patch.object(app, "bell"):
+                await self.after(app, pilot, "r")
+            self.assertRegex(self.text(app), r"Sessions \ue0b2 2 (?s:.*)\n +● +!3 A Session +→ Alice\n(?s:.*)Your MRs \ue0b0 Alice approved !3")
+            await self.after(app, pilot, "n")
+            self.assertEqual(app.selected(), "session-4")
+            text = await self.after(app, pilot, "2")
+            self.assertNotIn("●", text)
+            self.assertNotIn("Alice approved", text)
+        self.drive(steps, first=None, view=0)
+
+    def test_more_news_than_fits_goes_round_a_section_at_a_time(self):
+        async def steps(app, pilot):
+            def shown():
+                return self.screen(app)[-1].split("Your MRs \ue0b0 ")[1]
+
+            async def slid():
+                app.rest = 0
+                for _ in range(40):
+                    app.slide()
+                    if app.rest:
+                        break
+                await pilot.pause()
+                return shown()
+            with patch.object(app, "bell"), patch.object(mr_inbox, "REST_S", 1000):
+                app.source.told = [(3, "Alice approved !3")]
+                await self.after(app, pilot, "r")
+                app.slide()
+                self.assertEqual((await slid(), app.slid), ("Alice approved !3 \ue0b0", 0), "it fits, and stays")
+                app.source.told = [(3, "Bob requested changes on !3"), (3, "Carol left 12 comments on !3")]
+                await self.after(app, pilot, "r")
+                app.slide()
+                await pilot.pause()
+                first = shown()
+                self.assertTrue(first.startswith("Bob requested changes on !3 \ue0b1 Carol left"), "the newest first: " + first)
+                self.assertTrue(first.endswith("\ue0b0"), first)
+                self.assertRegex(await slid(), "^Carol left 12 comments on !3 \ue0b1 Alice")
+                self.assertRegex(await slid(), "^Alice approved !3 \ue0b1 Bob requested")
+                self.assertEqual(await slid(), first)
+                self.assertRegex(await slid(), "^Carol left 12", "and round again")
+                self.assertEqual({len(x) for x in self.screen(app)[-1:]}, {app.wide - 1})
+                app.seen("mr-3")
+                self.assertNotIn("Your MRs", self.text(app))
+        self.drive(steps, size=(70, 40))
+
+    def test_a_click_on_a_section_goes_to_its_mr_here_if_it_is_here(self):
+        async def steps(app, pilot):
+            async def click(line):
+                last = len(self.screen(app)) - 1
+                await pilot.click(offset=(self.screen(app)[last].index(line) + 2, last))
+                await pilot.pause()
+            app.source.mrs.append(mr(6, ME, title="Without a Session", reviewers=["alice"]))
+            with patch.object(app, "bell"):
+                for view, line, want in ((0, "Alice approved !3", (0, "session-4")), (0, "Bob approved !6", (1, "mr-6")),
+                                         (1, "Alice approved !3", (1, "mr-3"))):
+                    app.action_view(view)
+                    app.source.told = [(3, "Alice approved !3"), (6, "Bob approved !6")]
+                    await self.after(app, pilot, "r")
+                    app.folded |= {r["section"] for r in app.rows}
+                    app.draw()
+                    await click("Your MRs")
+                    self.assertEqual(len(app.fresh), 2, "the label goes nowhere")
+                    await click(line)
+                    self.assertEqual((app.view, app.selected()), want)
+                    self.assertNotIn(line, self.text(app), "looked at")
+                app.source.told = [(3, "Alice approved !3")]
+                await self.after(app, pilot, "r")
+                await click("Alice approved !3")
+                self.assertEqual((app.selected(), app.fresh & {"mr-3"}), ("mr-3", set()), "selected all along")
+        self.drive(steps, first=None, view=0)
 
     def test_a_colleagues_news_gets_a_dot_and_no_notification(self):
         async def steps(app, pilot):

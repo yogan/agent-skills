@@ -245,7 +245,7 @@ def mr_row(mr, me, review, sessions):
     # A review under way is no longer waiting to be started. Nothing else moves a row that
     # needs the user: what is new there is still to be looked at, session or not.
     if session and session["skill"] and (section != NEEDS or verb == "review"):
-        section, info = PROGRESS, ""
+        section, info = PROGRESS, topics_said(session["topics"])
         verb = "reviewing" if session["skill"] == "review-mr" else "reworking"
     title = one_line(mr["title"])
     return {"id": f"mr-{iid}", "iid": iid, "section": section, "verb": verb, "owner": owner,
@@ -261,6 +261,15 @@ def mr_row(mr, me, review, sessions):
 _BLANK = {"verb": "", "owner": "", "who": "", "since": None, "news": None, "progress": None, "broken": False, "session": None,
           "url": None, "branch": None, "draft": False, "details": []}
 _STATUS = {"busy": "working", "shell": "shell running"}     # Claude Code's words that say too little
+
+
+def topics_said(topics):
+    """Where a review's topics stand, in the words of its cards: the user's moves first, "" where
+    nothing is known."""
+    said = [(topics[s], s) for s in ("answered", "new", "draft", "waiting") if (topics or {}).get(s)]
+    if len(said) == 1:
+        return f"{said[0][0]} {said[0][1]} topic" + "s" * (said[0][0] > 1)
+    return " · ".join(f"{n} {s}" for n, s in said) or ("all topics done" if topics else "")
 
 
 def _doing(s):
@@ -283,14 +292,16 @@ def session_row(s, mrs, past):
     # long ago the user was at it, as it may have woken up by itself since.
     since = s["prompted"] or s["since"] if info == "idle" else s["since"]
     name = _ICONS.sub("", one_line(s["name"])).strip()
-    said = [mr["who"] if mr["owner"] == "human" else "", mr["info"]] if mr else [past.get(iid, "not open")] if iid and past is not None else []
+    topics = topics_said(s["topics"])
+    stands = topics or (mr["info"] if mr else past.get(iid, "not open") if iid and past is not None else "")
     return {**_BLANK, "id": f"session-{s['window'][1:]}", "iid": iid, "session": s,
             "section": ELSEWHERE if s["folder"] else SESSIONS, "label": one_line(s["label"]),
             "verb": verb, "owner": mr["owner"] if mr else "", "url": mr["url"] if mr else None,
             # A skill names its session after the MR's number, which the row has already.
             "title": mr["title"] if mr and s["skill"] else "" if name == f"!{iid}" else name,
             "info": info, "since": since,
-            "mr": " · ".join(x for x in said if x), "branch": one_line(s["folder"] or s["branch"] or ""), "prompt": one_line(s["prompt"] or "")}
+            "by": mr["who"] if mr and mr["owner"] == "human" else "", "stands": stands,
+            "mood": mr["verb"] if mr and not topics else "", "branch": one_line(s["folder"] or s["branch"] or ""), "prompt": one_line(s["prompt"] or "")}
 
 
 def rows(me, mrs, reviews, sessions, stale, past=None):
