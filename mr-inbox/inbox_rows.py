@@ -188,7 +188,7 @@ def _details(mr, me, threads, approvers, session):
         lines.append(("threads", said))
     if session:
         lines.append(("session", " · ".join(x for x in (f"tab {session['tab']}", one_line(session["name"]),
-                                                        session["status"]) if x)))
+                                                        _doing(session)[1]) if x)))
     return lines
 
 
@@ -273,12 +273,13 @@ def topics_said(topics):
 
 
 def _doing(s):
-    """What a session does, as (verb, words). One that finished says so until it was looked at."""
+    """What a session does, as (verb, words). One that finished says so until it was looked at, and
+    after that nothing: that it is idle is no news."""
     if s["asks"]:
         return "asks", "waits for you"
     if s["rang"] and s["status"] not in _STATUS:
         return "done", "done"
-    return "", _STATUS.get(s["status"], s["status"])
+    return "", "" if s["status"] == "idle" else _STATUS.get(s["status"], s["status"])
 
 
 def session_row(s, mrs, past):
@@ -290,7 +291,7 @@ def session_row(s, mrs, past):
     verb, info = _doing(s)
     # One time, the one of use: how long it works or keeps the user waiting, but of an idle one how
     # long ago the user was at it, as it may have woken up by itself since.
-    since = s["prompted"] or s["since"] if info == "idle" else s["since"]
+    since = s["prompted"] or s["since"] if not info else s["since"]
     name = _ICONS.sub("", one_line(s["name"])).strip()
     topics = topics_said(s["topics"])
     stands = topics or (mr["info"] if mr else past.get(iid, "not open") if iid and past is not None else "")

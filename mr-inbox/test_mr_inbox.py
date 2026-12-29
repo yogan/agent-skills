@@ -636,9 +636,9 @@ class TestViews(Window):
         async def steps(app, pilot):
             text = await self.after(app, pilot, "1")
             self.assertEqual(list(app.heads), ["fold-elsewhere", "fold-stale"], "the project's sessions need no header")
-            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 +idle(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +!2 Bob · Has a Reply +1 reply\n")
-            self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 +idle *\n +Elsewhere · main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
-                                   r" +\ue0b612  \S the site \ue0b4 +idle *\n +~/site\n", "a name is not said twice")
+            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 *\n(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +!2 Bob · Has a Reply +1 reply\n")
+            self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
+                                   r" +\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
             self.assertNotIn("Needs a Review", text)
             text = await self.after(app, pilot, "2")
             self.assertIn("Needs a Review", text)
@@ -684,7 +684,7 @@ class TestViews(Window):
                 lines = app.line(app.shown["session-12"], lit=True).plain.split("\n")
                 self.assertEqual(len(lines), 3)
                 self.assertLessEqual(max(map(mr_inbox.cell_len, lines)), app.wide - 4)
-                self.assertRegex(lines[0], "….* idle ")
+                self.assertRegex(lines[0], "…")
         self.drive(steps, source)
 
     def test_each_view_keeps_its_selection(self):

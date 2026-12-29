@@ -253,9 +253,10 @@ class TestRows(unittest.TestCase):
         got = self.session(session(4, 1, made=True), mr(1, "alice"))
         self.assertEqual((got["iid"], got["stands"]), (None, ""))
 
-    def test_a_session_that_finished_says_so_unless_it_works_again(self):
-        for status, asks, said in (("idle", False, ("done", "done")), ("busy", False, ("", "working")), ("idle", True, ("asks", "waits for you"))):
-            got = self.session(session(4, rang=True, asks=asks, status=status))
+    def test_a_session_that_finished_says_so_until_looked_at_unless_it_works_again(self):
+        for status, rang, asks, said in (("idle", True, False, ("done", "done")), ("busy", True, False, ("", "working")),
+                                         ("idle", True, True, ("asks", "waits for you")), ("idle", False, False, ("", ""))):
+            got = self.session(session(4, rang=rang, asks=asks, status=status))
             self.assertEqual((got["verb"], got["info"]), said)
 
     def test_an_idle_sessions_time_is_that_of_the_last_prompt(self):
@@ -287,7 +288,7 @@ class TestRows(unittest.TestCase):
                reviewers={"alice": "REVIEWED", "bob": "UNREVIEWED"})
         self.assertEqual(row(m, None, session(4, 2, made=True))["details"], [
             ("branch", "feat/2"), ("pipeline", "success"), ("reviewers", "Alice (reviewed), Bob (not yet)"),
-            ("threads", "1 open of 2, Alice wrote last"), ("session", "tab 4 · A Session · idle")])
+            ("threads", "1 open of 2, Alice wrote last"), ("session", "tab 4 · A Session")])
 
 
 class TestAction(unittest.TestCase):

@@ -63,9 +63,9 @@ reply you have not dealt with, since the pipeline failed.
 The window opens on them, as they are there before GitLab has answered: every Claude Code session that runs in
 the project's checkout or one of its worktrees, in the order of their tmux tabs, whether they work on an MR or not. Of each:
 
-- its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `idle`
-  after that, `working`, or `shell running` for a command it left running. The time is how long it has done so, but behind `idle` how long ago you last
-  said something to it.
+- its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `working`,
+  or `shell running` for a command it left running. An idle one says nothing. The time is how long it has done so, but of
+  an idle one how long ago you last said something to it.
 - the MR it reviews, reworks or made, and whose it is; the MR's title or the session's; and its branch. Beside it, where
   the MR stands: for a review or a rework how many of its topics are answered, new, draft or waiting, as its cards say, else
   what the MR's own row says, or how it ended. A yellow dot is news on the MR, as in the other view.
