@@ -278,12 +278,13 @@ def session_row(s, mrs, past):
     # One time, the one of use: how long it works or keeps the user waiting, but of an idle one how
     # long ago the user was at it, as it may have woken up by itself since.
     since = s["prompted"] or s["since"] if info == "idle" else s["since"]
+    name = _ICONS.sub("", one_line(s["name"])).strip()
     said = [mr["who"] if mr["owner"] == "human" else "", mr["info"]] if mr else [past.get(iid, "not open")] if iid and past is not None else []
     return {**_BLANK, "id": f"session-{s['window'][1:]}", "iid": iid, "session": s,
             "section": ELSEWHERE if s["folder"] else SESSIONS, "label": one_line(s["label"]),
             "verb": verb, "owner": mr["owner"] if mr else "", "url": mr["url"] if mr else None,
             # A skill names its session after the MR's number, which the row has already.
-            "title": mr["title"] if mr and s["skill"] else _ICONS.sub("", one_line(s["name"])).strip(),
+            "title": mr["title"] if mr and s["skill"] else "" if name == f"!{iid}" else name,
             "info": info, "since": since,
             "mr": " · ".join(x for x in said if x), "branch": one_line(s["folder"] or s["branch"] or ""), "prompt": one_line(s["prompt"] or "")}
 

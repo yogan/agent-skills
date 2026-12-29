@@ -235,7 +235,7 @@ class TestRows(unittest.TestCase):
     def test_a_session_says_how_its_mr_ended(self):
         for past, said in (({9: "merged"}, "merged"), ({9: "closed"}, "closed"), (None, "not open")):
             got = self.session(session(4, 9, "review-mr", name="\U000f127b !9"), past=past)
-            self.assertEqual((got["iid"], got["mr"], got["title"], got["url"]), (9, said, "!9", None))
+            self.assertEqual((got["iid"], got["mr"], got["title"], got["url"]), (9, said, "", None), "its number is not said twice")
 
     def test_before_gitlab_has_answered_nothing_is_said_about_a_sessions_mr(self):
         got, = inbox_rows.rows(None, None, {}, [session(4, 9, "review-mr")], [])
