@@ -76,7 +76,7 @@ STARTS = {"re-review": "resume review", "rework": "start rework"}
 # Not Enter: what it does depends on the row, and its section's header says it.
 KEYS = [("1 2", "Sessions, MRs"), ("tab", "the other one of them"), None,
         ("o", "open in the browser"), None,
-        ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
+        ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut: details or a section"), ("space", "the same, either way"), ("esc", "select nothing"), None,
         ("r", "ask GitLab now"), ("q", "quit")]
 
@@ -336,7 +336,7 @@ class Inbox(App):
                 ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
                 ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
                 ("1", "view(0)"), ("2", "view(1)"), ("o", "browser"), ("r", "refresh"), ("escape", "deselect"),
-                ("y", "yes"), ("n", "no"), ("question_mark", "help")]
+                ("y", "yes"), ("n", "no_or_next"), ("p", "urgent(-1)"), ("question_mark", "help")]
     ENABLE_COMMAND_PALETTE = False
 
     def __init__(self, source, demo=False):
@@ -921,6 +921,34 @@ class Inbox(App):
         ahead = [i for i in starts if i > at] if step > 0 else [i for i in reversed(starts) if i < at]
         if ahead:
             self.list.highlighted = ahead[0]
+
+    def action_no_or_next(self):
+        if self.asked:
+            self.action_no()
+        else:
+            self.action_urgent(1)
+
+    def action_urgent(self, step):
+        """To the next or previous row of this view that its count in the title line is about, and
+        round again: an MR with news, a session that asks or is done."""
+        at, found = (-1, -1), []                     # nothing selected: above the first row
+        for i, (section, _) in enumerate(VIEWS[self.view][1]):
+            if section == self.fold_at():
+                at = i, -1
+            for j, r in enumerate(r for r in self.rows or [] if r["section"] == section):
+                if r["id"] == self.selected():
+                    at = i, j
+                if r["id"] in self.fresh or r["verb"] in ("asks", "done"):
+                    found.append(((i, j), section, r["id"]))
+        if not found:
+            self.say("nothing new here")
+            return
+        ahead = [f for f in found if f[0] > at] if step > 0 else [f for f in reversed(found) if f[0] < at]
+        _, section, name = (ahead or found[::step])[0]
+        if section in self.folded:
+            self.folded.discard(section)
+            self.draw()
+        self.list.highlighted = self.list.get_option_index(name)
 
     def action_toggle(self):
         self.seen(self.selected())

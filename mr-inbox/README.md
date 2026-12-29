@@ -102,6 +102,7 @@ that shows one, see [Settings](#settings).
 | `1`, `2`, `Tab` | the sessions, the MRs, the other one of them; a click on the name does the same. Each view keeps its selection |
 | `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n` |
 | `o` | open the MR in the browser |
+| `n` `p` | next or previous in this view with news: a session that waits for you or is done, an MR with a yellow dot. After the last comes the first |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |
 | `l` `h`, `Space` | open or shut a row's details, or a section |
 | a click | select a row and open or shut its details, or a section; it never starts anything |

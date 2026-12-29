@@ -702,6 +702,42 @@ class TestViews(Window):
             self.assertIsNone(app.selected(), "that row is gone")
         self.drive(steps)
 
+    def test_n_and_p_go_through_the_news_of_this_view(self):
+        source = Source()
+        source.sessions[2].update(rang=True)
+
+        async def steps(app, pilot):
+            async def go(*keys):
+                await self.after(app, pilot, *keys)
+                return app.selected()
+            one, two = "session-6", "session-8"
+            self.assertEqual([await go("n") for _ in range(3)], [one, two, one], "round again")
+            self.assertEqual([await go("p") for _ in range(2)], [two, one])
+            await go("G")
+            self.assertEqual((await go("p"), await go("G", "n")), (two, one), "from a row without")
+            await go("escape")
+            self.assertEqual(await go("p"), two, "with nothing selected")
+            await go("2", "n")
+            self.assertEqual((app.view, app.selected(), app.said), (1, None, "nothing new here"),
+                             "though MRs need the user, and there is news in the other view")
+            app.folded.add(mr_inbox.NEEDS)
+            app.fresh = {"mr-2", "mr-3"}
+            app.draw()
+            self.assertEqual([await go("n") for _ in range(3)], ["mr-2", "mr-3", "mr-3"], "in a shut section too, and each once")
+            self.assertEqual((app.fresh, app.said), (set(), "nothing new here"))
+        self.drive(steps, source, first=None, view=0)
+
+    def test_n_answers_a_question_before_it_moves(self):
+        async def steps(app, pilot):
+            app.fresh = {"mr-2"}
+            await self.after(app, pilot, "enter")
+            self.assertTrue(app.asked)
+            await self.after(app, pilot, "n")
+            self.assertEqual((app.asked, app.selected()), (None, "mr-1"))
+            await self.after(app, pilot, "n")
+            self.assertEqual(app.selected(), "mr-2")
+        self.drive(steps, self.updates())
+
     def test_another_projects_session_can_be_gone_to(self):
         source = Source()
         source.sessions = [session(12, folder="/src/site")]
