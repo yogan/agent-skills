@@ -27,6 +27,8 @@ except ModuleNotFoundError as e:
         raise
     mr_inbox = None
 
+os.environ.pop("MR_INBOX_NOTIFY", None)      # the user's own command: news a test invents is not for their screen
+
 
 def textual():
     with open(os.path.join(HERE, "mr_inbox.py"), encoding="utf-8") as fh:
