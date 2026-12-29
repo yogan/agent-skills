@@ -369,7 +369,7 @@ class Inbox(App):
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
-        self.asked = None                        # the row whose approval waits for a y
+        self.asked = None                        # the row with a question: whether to approve it, or where to rework it
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
         self.told = []                           # (row, line) of each news the user was told of, the newest first
@@ -559,8 +559,10 @@ class Inbox(App):
                 icon = s["icon"] if label == "session" else DETAIL[label]
                 t.append(f"\n{'':{LEFT + 17}}{icon}  ", own).append(f"{label:<11}", calm).append(text, TEXT)
         if self.asked and self.asked["id"] == r["id"]:
-            t = self.over_the_end(t, button("\U000f0513", "Approve", "y", GOOD, "yes").append(" ").append_text(
-                button("\U000f0156", "Cancel", "n", MUTED, "no")))      # md-thumb_up, md-close
+            s = inbox_rows.leftover(self.asked)
+            yes, no = ((tab.REWORK_ICON, f"Rework in Tab {s['tab']}"), ("\U000f075c", "New Tab")) if s else (
+                ("\U000f0513", "Approve"), ("\U000f0156", "Cancel"))      # md-tab_plus, md-thumb_up, md-close
+            t = self.over_the_end(t, button(*yes, "y", GOOD, "yes").append(" ").append_text(button(*no, "n", MUTED, "no")))
         since = self.arrived.get(r["id"])
         if r["id"] in self.leaving:
             gone = min(1, max(0, time.monotonic() - self.leaving[r["id"]][2] - STAY_S) / FADE_S)
@@ -673,7 +675,8 @@ class Inbox(App):
         if not self.list.is_attached:           # an answer that came in while closing
             return
         if self.asked and not self.still(self.asked):
-            said, self.asked = f"!{self.asked['iid']} changed meanwhile, not approved", None
+            did = "nothing started" if inbox_rows.leftover(self.asked) else "not approved"
+            said, self.asked = f"!{self.asked['iid']} changed meanwhile, {did}", None
             self.say(said)
         self.measure()
         rows, options, self.shown, self.heads = self.present(), [], {}, {}
@@ -873,6 +876,8 @@ class Inbox(App):
             self.action_toggle()
         elif do and do[0] == "jump":
             self.outside(f"go to tab {do[1]['tab']}", inbox_local.jump, do[1])
+        elif do and do[0] == "start" and inbox_rows.leftover(r):
+            self.ask_about(r)
         elif do and do[0] == "start":
             self.begin(do[1], r["iid"], do[2])
         elif r and r["verb"] == "approve":
@@ -880,8 +885,9 @@ class Inbox(App):
         elif r and r["url"]:
             self.say("no Claude session to start here: o opens it in the browser")
 
-    def begin(self, skill, iid, folder):
-        self.outside(f"start /{skill} !{iid}", inbox_local.start, skill, iid, folder)
+    def begin(self, skill, iid, folder, over=None):
+        self.outside(f"start /{skill} !{iid}" + (f" in tab {over['tab']}" if over else ""),
+                     inbox_local.start, skill, iid, folder, over)
         # The row shows the new window before anything else can be pressed on it.
         self.looked(self.source.rows())
 
@@ -913,9 +919,13 @@ class Inbox(App):
         else:
             self.bell()
 
-    def still(self, row):
-        """Whether the row is there as it was asked about: the same commit, still to approve."""
-        now = next((r for r in self.rows or [] if r["id"] == row["id"]), None)
+    def still(self, row, rows=None):
+        """Whether the row is there as it was asked about: the same commit, still to approve, or the
+        same session, still idle."""
+        now, s = next((r for r in rows or self.rows or [] if r["id"] == row["id"]), None), inbox_rows.leftover(row)
+        if s:
+            there = now and inbox_rows.leftover(now)
+            return bool(there) and there["swap"] == s["swap"]
         return bool(now) and now["head"] == row["head"] and inbox_rows.approvable(now)
 
     def approve_it(self, r):
@@ -923,14 +933,30 @@ class Inbox(App):
         if self.approving:
             return
         if inbox_rows.approvable(r):
-            self.asked = r
-            self.say("")
-            self.draw()
+            self.ask_about(r)
         else:
             self.say("only minor and patch updates are approved here: o opens it in the browser")
 
+    def ask_about(self, r):
+        self.asked = r
+        self.say("")
+        self.draw()
+
+    def rework(self, row, here):
+        """Start the rework of `row`: `here` in the place of the session that made the MR."""
+        do = inbox_rows.action(row, self.source.trees)
+        self.begin(do[1], row["iid"], do[2], inbox_rows.leftover(row) if here else None)
+
     def action_yes(self):
         row, self.asked = self.asked, None
+        if row and inbox_rows.leftover(row):
+            if self.selected() == row["id"]:
+                if self.still(row, self.source.rows()):      # it may have got to work this second
+                    self.rework(row, here=True)
+                else:
+                    self.say(f"tab {row['session']['tab']} is in use again, nothing started")
+            self.draw()
+            return
         if row and not self.approving and self.selected() == row["id"] and self.still(row):
             self.approving = row["id"]
             # Closing the window now leaves `glab` running: the approval still goes through.
@@ -938,8 +964,10 @@ class Inbox(App):
         self.draw()
 
     def action_no(self):
-        if self.asked:
-            self.asked = None
+        row, self.asked = self.asked, None
+        if row and inbox_rows.leftover(row) and self.selected() == row["id"]:
+            self.rework(row, here=False)
+        if row:
             self.draw()
 
     def approve(self, row):
@@ -976,8 +1004,9 @@ class Inbox(App):
         self.action_deselect()
 
     def action_deselect(self):
-        if self.asked:                       # Esc answers the question first
-            self.action_no()
+        if self.asked:                       # Esc takes the question back first
+            self.asked = None
+            self.draw()
             return
         self.deselected, self.said = True, ""
         self.list.highlighted = None

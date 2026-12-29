@@ -313,6 +313,16 @@ class TestAction(unittest.TestCase):
         self.assertEqual(self.does(mr(2, ME, thread("a", note("alice", at(3)))), made)[0], "start")
         self.assertEqual(self.does(mr(2, ME), made), ("jump", made))
 
+    def test_a_rework_may_take_the_place_of_an_idle_session_that_made_only_that_mr(self):
+        asked = thread("a", note("alice", at(3)))
+        for m, s, may in ((mr(2, ME, asked), session(4, 2, made=True), True), (mr(2, ME), session(4, 2, made=True), False),
+                          (mr(2, ME, asked), session(4, 2, made=True, status="busy"), False),
+                          (mr(2, ME, asked), session(4, 2, made=True, status="shell"), False),
+                          (mr(2, ME, asked), session(4, 2, made=True, asks=True), False),
+                          (mr(2, ME, asked), session(4, 2, made=True, swap=None), False), (mr(2, ME, asked), None, False)):
+            with self.subTest(s):
+                self.assertEqual(inbox_rows.leftover(row(m, None, *[s] if s else [])), s if may else None)
+
     def test_what_only_the_browser_can_do(self):
         self.assertIsNone(self.does(mr(3, "renobot")))
         self.assertIsNone(self.does(mr(2, ME, approved=["alice"])))

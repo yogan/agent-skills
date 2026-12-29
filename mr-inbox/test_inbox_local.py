@@ -2,6 +2,7 @@
 """Which window works on which MR, what a review left behind, and how a session is started."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import inbox_local as local  # noqa: E402
+from inbox_fixture import session  # noqa: E402
 
 TREES = [{"path": "/src/web", "branch": "main"}, {"path": "/src/web.wt/two", "branch": "feat/2"}]
 ANSWER = "https://gitlab.example/shop/web/-/merge_requests/"
@@ -200,6 +202,14 @@ class TestTranscripts(Files):
                    + self.said(self.answer("b", ANSWER + "6")))
         self.assertEqual(created.of("s")[0], 6, "read on from where the last look stopped")
 
+    def test_a_session_that_made_two_is_not_alone_with_either(self):
+        created = local.Transcripts("shop/web", self.dir)
+        for n, alone in ((6, True), (6, True), (7, False)):
+            self.write("p/s.jsonl", self.said(self.call("b", command="glab mr create")) + self.said(self.answer("b", f"{ANSWER}{n}")))
+            created.of("s")
+            self.assertEqual(created.alone("s"), alone)
+        self.assertFalse(created.alone("none"))
+
     def test_the_users_last_prompt(self):
         told = local.Transcripts("shop/web", self.dir)
         for said, want in (("Fix it", "Fix it"), ("Now the docs", "Now the docs"), ("", "Now the docs")):
@@ -262,18 +272,43 @@ class TestActing(unittest.TestCase):
 
     def test_a_session_starts_in_a_window_of_its_own_and_is_marked(self):
         tmux = Tmux()
-        self.assertIsNone(local.start("review-mr", 12, "/src/my web", self.IN_TMUX, tmux, now=1000))
+        self.assertIsNone(local.start("review-mr", 12, "/src/my web", env=self.IN_TMUX, run=tmux, now=1000))
         new = next(c for c in tmux.calls if c[1] == "new-window")
         self.assertEqual(new[new.index("-c") + 1], "/src/my web")
         self.assertEqual(new[-1], "claude --model opus '/review-mr !12'; exec /opt/bin/fish -l")
         self.assertEqual(tmux.calls[-1], ["tmux", "set-option", "-w", "-t", "@9", local.MARK_OPT, "review-mr 12 1000"])
 
+    def test_a_session_takes_the_place_of_another_once_that_has_quit(self):
+        tmux, over = Tmux(), session(4, 12, made=True)
+        def end(pid):
+            tmux.calls.append(["quit", pid])
+            return True
+        self.assertIsNone(local.start("rework-mr", 12, "/src/web", over, self.IN_TMUX, tmux, 1000, end))
+        self.assertEqual([c for c in tmux.calls if c[1] not in ("display-message", "show-options")], [
+            ["tmux", "set-option", "-p", "-t", "%4", "remain-on-exit", "on"], ["quit", 1004],
+            ["tmux", "respawn-pane", "-k", "-t", "%4", "-c", "/src/web", "claude --model opus '/rework-mr !12'; exec /opt/bin/fish -l"],
+            ["tmux", "set-option", "-p", "-u", "-t", "%4", "remain-on-exit"],
+            ["tmux", "set-option", "-w", "-t", "@4", local.MARK_OPT, "rework-mr 12 1000"],
+            ["tmux", "select-window", "-t", "@4"]])
+
+    def test_a_session_that_does_not_quit_keeps_its_place(self):
+        tmux = Tmux()
+        self.assertIn("tab 4 does not quit", local.start("rework-mr", 12, "/x", session(4, 12, made=True), self.IN_TMUX, tmux, end=lambda pid: False))
+        self.assertNotIn("respawn-pane", [c[1] for c in tmux.calls])
+        self.assertEqual(tmux.calls[-1][-3:], ["-t", "%4", "remain-on-exit"], "the pane is as it was")
+
+    def test_quitting_waits_until_the_process_is_gone(self):
+        with subprocess.Popen(["sleep", "30"]) as p:
+            threading.Thread(target=p.wait, daemon=True).start()       # else it stays a zombie, which still counts
+            self.assertTrue(local._quit(p.pid))
+        self.assertTrue(local._quit(p.pid), "gone before")
+
     def test_without_the_setting_it_is_plain_claude(self):
         self.assertEqual(local.command("rework-mr", 3, {}), ["claude", "/rework-mr !3"])
 
     def test_outside_tmux_and_when_tmux_refuses_it_says_so(self):
-        self.assertIn("cd /src/web && claude '/review-mr !1'", local.start("review-mr", 1, "/src/web", {}, Tmux()))
-        self.assertEqual(local.start("review-mr", 1, "/x", self.IN_TMUX, Tmux(refuses=["new-window"])), "can't find window")
+        self.assertIn("cd /src/web && claude '/review-mr !1'", local.start("review-mr", 1, "/src/web", env={}, run=Tmux()))
+        self.assertEqual(local.start("review-mr", 1, "/x", env=self.IN_TMUX, run=Tmux(refuses=["new-window"])), "can't find window")
 
     def test_a_notification_goes_to_the_users_command(self):
         folder = tempfile.TemporaryDirectory()

@@ -317,6 +317,13 @@ def rows(me, mrs, reviews, sessions, stale, past=None):
     return found
 
 
+def leftover(row):
+    """The session the row's MR was made in, where a rework may take its place: it is idle, and
+    that MR is all it made. Else None."""
+    s = row["session"]
+    return s if row["verb"] == "rework" and s and s["swap"] and s["status"] == "idle" and not s["asks"] else None
+
+
 def action(row, trees):
     """What Enter does on a row: ("jump", session), ("start", skill, folder), or
     None where no session is of use. A review starts in the main checkout, since /review-mr makes a

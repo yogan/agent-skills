@@ -913,7 +913,7 @@ class TestActing(Window):
                 app.source.sessions[0]["status"] = "busy"       # so that the list is drawn anew
                 await pilot.press("enter")
                 await pilot.pause()
-                start.assert_called_once_with("review-mr", 1, "/src/web")
+                start.assert_called_once_with("review-mr", 1, "/src/web", None)
                 self.assertIn("tmux said no", self.text(app), "a redraw keeps the message")
                 await pilot.press("j")
                 await pilot.pause()
@@ -1107,6 +1107,33 @@ class TestActing(Window):
                 await click("Alice approved !3")
                 self.assertEqual((app.selected(), app.fresh & {"mr-3"}), ("mr-3", set()), "selected all along")
         self.drive(steps, first=None, view=0)
+
+    def test_a_rework_asks_whether_to_take_the_tab_of_the_session_that_made_the_mr(self):
+        async def steps(app, pilot):
+            app.source.mrs[2] = mr(3, ME, thread("t", note("alice", at(4))), title="My Own Change", reviewers=["alice"])
+            text = await self.after(app, pilot, "r", "g", "g", "j", "j", "j")
+            self.assertEqual(app.selected(), "mr-3", text)
+            old = app.source.sessions[0]
+            with patch.object(mr_inbox.inbox_local, "start", return_value=None) as start:
+                self.assertRegex(await self.after(app, pilot, "enter", "enter"), r"!3 +My Own Change +\ue0b6 \S Rework in Tab 4  y .*New Tab  n ")
+                await self.after(app, pilot, "escape", "y")
+                start.assert_not_called()
+                self.assertNotIn("New Tab", self.text(app))
+                for key, over in ("n", None), ("y", old):
+                    await self.after(app, pilot, "enter", key)
+                    start.assert_called_once_with("rework-mr", 3, "/src/web", over)
+                    start.reset_mock()
+                await self.after(app, pilot, "enter")
+                app.source.sessions[0] = {**old, "status": "busy"}       # not seen by the window yet
+                self.assertIn("tab 4 is in use again", await self.after(app, pilot, "y"))
+                start.assert_not_called()
+                for sessions in app.source.sessions, []:     # in use, or closed long ago
+                    app.source.sessions = sessions
+                    app.looked(app.source.rows())
+                    await self.after(app, pilot, "enter")
+                    start.assert_called_once_with("rework-mr", 3, "/src/web", None)
+                    start.reset_mock()
+        self.drive(steps, first=None)
 
     def test_a_colleagues_news_gets_a_dot_and_no_notification(self):
         async def steps(app, pilot):

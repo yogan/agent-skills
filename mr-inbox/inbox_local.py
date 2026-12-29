@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -133,7 +134,7 @@ class Transcripts:
             paths = glob.glob(os.path.join(glob.escape(self.root), "*", f"{glob.escape(session)}.jsonl"))
             if not paths:
                 return None, None
-            s = self.seen[session] = {"path": paths[0], "at": 0, "calls": set(), "iid": None, "prompt": None}
+            s = self.seen[session] = {"path": paths[0], "at": 0, "calls": set(), "iid": None, "all": set(), "prompt": None}
         try:
             with open(s["path"], "rb") as fh:
                 fh.seek(s["at"])
@@ -145,6 +146,10 @@ class Transcripts:
         except OSError:
             pass
         return s["iid"], s["prompt"]
+
+    def alone(self, session):
+        """Whether one MR is all the session has made, as far as `of` has read."""
+        return len(self.seen.get(session, {}).get("all", ())) == 1
 
     def _line(self, s, raw):
         if b'"last-prompt"' in raw[:100]:            # written after every turn, so the last one counts
@@ -171,6 +176,7 @@ class Transcripts:
                 m = self.answer.search(json.dumps(block.get("content")))
                 if m:
                     s["iid"] = int(m[1])
+                    s["all"].add(s["iid"])
 
 
 class Topics:
@@ -281,7 +287,8 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
     """The project's Claude Code sessions that sit in a tmux window, and those of other projects
     in the tmux session `home`: {"window", "tab", "tmux", "label", "folder", "icon", "asks",
     "rang", "name", "status", "since", "prompted", "branch", "prompt", "skill", "iid", "made",
-    "topics"}. `topics`: what `Topics` says of its review. `rang`: it finished
+    "topics", "swap"}. `topics`: what `Topics` says of its review. `swap`: its pane and process, where
+    another session may take its place once it is idle: it made one MR and no other. `rang`: it finished
     and nobody has looked at it since. `since`:
     when it got that status. `prompted`: when the user last said something to it. `label`: the tab's name. `folder`: where one of another
     project runs, None for this one's; the number of its MR would be that project's, so it has
@@ -293,7 +300,7 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
     background = {str(r["jobId"]): r for r in records if r.get("kind") == "bg" and r.get("jobId")}
     found, taken = [], set()
     for r in records:
-        m = re.search(r":(@\d+)\.%\d+$", str(r.get("tmux") or ""))
+        m = re.search(r":(@\d+)\.(%\d+)$", str(r.get("tmux") or ""))
         window = windows.get(m[1]) if m else None
         here = os.path.realpath(str(r.get("cwd") or os.sep)) + os.sep
         ours = here.startswith(tuple(roots))
@@ -319,13 +326,14 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
                       "since": _iso(shown.get("statusUpdatedAt")),
                       "prompted": _iso(shown.get("promptedAt")), "branch": _branch(here, trees), "prompt": prompt,
                       "skill": skill, "iid": iid or made, "made": bool(made),
-                      "topics": topics.of(note) if topics and skill and note else None})
+                      "topics": topics.of(note) if topics and skill and note else None,
+                      "swap": {"pane": m[2], "pid": r["pid"]} if made and shown is r and transcripts.alone(sid) else None})
     for window in windows.values():
         mark = _marked(window)
         if mark and window["id"] not in taken and now - mark[2] < STARTING_S:
             found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
                           "label": _label(window), "folder": None, "icon": _icon(window), "asks": False, "rang": False, "name": window["name"],
-                          "status": "starting", "since": None, "prompted": None, "branch": None, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False, "topics": None})
+                          "status": "starting", "since": None, "prompted": None, "branch": None, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False, "topics": None, "swap": None})
     return found
 
 
@@ -337,9 +345,37 @@ def command(skill, iid, env=None):
     return shlex.split(env.get(COMMAND_ENV) or "claude") + [f"/{skill} !{iid}"]
 
 
-def start(skill, iid, cwd, env=None, run=_run, now=None):
+def _quit(pid):
+    """Ask a Claude Code process to end, which gives its tab's name back. Whether it did, soon."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(60):
+            time.sleep(0.05)
+            os.kill(pid, 0)
+        return False
+    return True
+
+
+def _swap(session, cwd, line, run, end):
+    """Put the command `line` in the place of a session, in its pane. Returns why not, else None."""
+    pane = session["swap"]["pane"]
+    # A pane whose only program was Claude Code would be gone with it.
+    rc, out = run(["tmux", "set-option", "-p", "-t", pane, "remain-on-exit", "on"])
+    if rc != 0:
+        return out.strip() or "that tab is gone"
+    try:
+        if not end(session["swap"]["pid"]):
+            return f"the session in tab {session['tab']} does not quit"
+        rc, out = run(["tmux", "respawn-pane", "-k", "-t", pane, "-c", cwd, line])
+        return None if rc == 0 else out.strip() or "tmux started nothing"
+    finally:
+        run(["tmux", "set-option", "-p", "-u", "-t", pane, "remain-on-exit"])
+
+
+def start(skill, iid, cwd, over=None, env=None, run=_run, now=None, end=_quit):
     """Open a tmux window at the end of this session's with a fresh Claude Code session on the
-    MR, and go there. Returns why it did not work, else None."""
+    MR, or put that in the place of the session `over`, and go there. Returns why it did not
+    work, else None."""
     env = os.environ if env is None else env
     cmd = shlex.join(command(skill, iid, env))
     if not env.get("TMUX_PANE"):
@@ -351,13 +387,18 @@ def start(skill, iid, cwd, env=None, run=_run, now=None):
     shell = shell.strip() if rc == 0 and shell.startswith("/") else env.get("SHELL") or "/bin/sh"
     # Quitting Claude Code lands in the person's shell, in the same folder. The window gets no
     # name: tmux's own naming is what tells the tab hook that it may name it.
-    rc, window = run(["tmux", "new-window", "-P", "-F", "#{window_id}", "-t", f"{home.strip()}:",
-                      "-c", cwd, f"{cmd}; exec {shlex.quote(shell)} -l"])
-    if rc != 0:
-        return window.strip() or "tmux opened no window"
+    line = f"{cmd}; exec {shlex.quote(shell)} -l"
+    if over:
+        window, why = over["window"], _swap(over, cwd, line, run, end)
+        if why:
+            return why
+    else:
+        rc, window = run(["tmux", "new-window", "-P", "-F", "#{window_id}", "-t", f"{home.strip()}:", "-c", cwd, line])
+        if rc != 0:
+            return window.strip() or "tmux opened no window"
     mark = f"{skill} {iid} {int(time.time() if now is None else now)}"
     run(["tmux", "set-option", "-w", "-t", window.strip(), MARK_OPT, mark])
-    return None
+    return jump(over, env, run) if over else None
 
 
 def notify(title, body, name, env=None, run=subprocess.run):

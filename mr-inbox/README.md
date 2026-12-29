@@ -118,6 +118,11 @@ that shows one, see [Settings](#settings).
 A review starts in the main checkout, since `/review-mr` makes a worktree of its own. A rework
 starts in the worktree that has the MR's branch checked out, else in the main checkout.
 
+Where the session that made the MR still sits in its tab, idle, a rework asks: `y` quits that session and starts the
+rework in its place, in the same tab; `n` starts it in a new tab; `Esc` does neither. The old conversation stays with
+Claude Code, whose `--resume` finds it; what was typed there and not sent is lost. There is no question, and a new tab,
+where that session works, waits for you, has a command running or made another MR too, or where there is none any more.
+
 Approving works on a row that asks for it and is labelled `minor` or `patch`, as Renovate can
 be told to; a `major` or unlabelled one is for a look in the browser. GitLab is given the commit
 the row showed, and refuses where the MR has another by now. What an approval sets off, a merge
