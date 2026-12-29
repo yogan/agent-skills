@@ -339,8 +339,7 @@ class Inbox(App):
     Screen {{ background: ansi_default; }}
     #head, #foot {{ background: ansi_default; }}
     #head, #foot {{ height: 1; padding: 0 1 0 2; }}
-    #head {{ margin: 1 0; }}
-    #foot {{ margin: 1 0 0 0; }}
+    #head, #foot {{ margin: 1 0; }}
     OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 1 0 2; background: ansi_default;
       scrollbar-size-vertical: 1; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
       scrollbar-color-active: {SURFACE2}; scrollbar-background: ansi_default;

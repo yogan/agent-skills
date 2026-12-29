@@ -1051,7 +1051,7 @@ class TestActing(Window):
     def test_more_news_than_fits_goes_round_a_section_at_a_time(self):
         async def steps(app, pilot):
             def shown():
-                return self.screen(app)[-1].split("Your MRs \ue0b0 ")[1]
+                return self.screen(app)[-2].split("Your MRs \ue0b0 ")[1]
 
             async def slid():
                 app.rest = 0
@@ -1077,7 +1077,7 @@ class TestActing(Window):
                 self.assertRegex(await slid(), "^Alice approved !3 \ue0b1 Bob requested")
                 self.assertEqual(await slid(), first)
                 self.assertRegex(await slid(), "^Carol left 12", "and round again")
-                self.assertEqual({len(x) for x in self.screen(app)[-1:]}, {app.wide - 1})
+                self.assertEqual({len(x) for x in self.screen(app)[-2:]}, {app.wide - 1, 0}, "a free line below, as above the title")
                 app.seen("mr-3")
                 self.assertNotIn("Your MRs", self.text(app))
         self.drive(steps, size=(70, 40))
@@ -1085,7 +1085,7 @@ class TestActing(Window):
     def test_a_click_on_a_section_goes_to_its_mr_here_if_it_is_here(self):
         async def steps(app, pilot):
             async def click(line):
-                last = len(self.screen(app)) - 1
+                last = len(self.screen(app)) - 2
                 await pilot.click(offset=(self.screen(app)[last].index(line) + 2, last))
                 await pilot.pause()
             app.source.mrs.append(mr(6, ME, title="Without a Session", reviewers=["alice"]))
