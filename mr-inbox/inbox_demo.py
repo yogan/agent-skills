@@ -92,7 +92,7 @@ class DemoSource:
             inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
 
     def rows(self):
-        return None if self.mrs is None else inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale, {19: "merged"})
+        return inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale if self.mrs else [], {19: "merged"})
 
     def news(self, rows):
         return self.rounds.news(ME, self.mrs, rows, self.wall + self.clock())

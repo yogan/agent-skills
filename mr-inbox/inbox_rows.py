@@ -269,7 +269,8 @@ def _doing(s):
 
 
 def session_row(s, mrs, past):
-    """A session's own row; `mrs` are the rows of the open MRs by number, `past` how others ended."""
+    """A session's own row; `mrs` are the rows of the open MRs by number, `past` how others ended,
+    None while GitLab has not said which are open."""
     iid, mr = s["iid"], mrs.get(s["iid"])
     if mr and s["made"] and mr["owner"] != "me":     # it only updated that one, see _session_of
         iid = mr = None
@@ -277,7 +278,7 @@ def session_row(s, mrs, past):
     # One time, the one of use: how long it works or keeps the user waiting, but of an idle one how
     # long ago the user was at it, as it may have woken up by itself since.
     since = s["prompted"] or s["since"] if info == "idle" else s["since"]
-    said = [mr["who"] if mr["owner"] == "human" else "", mr["info"]] if mr else [past.get(iid, "not open")] if iid else []
+    said = [mr["who"] if mr["owner"] == "human" else "", mr["info"]] if mr else [past.get(iid, "not open")] if iid and past is not None else []
     return {**_BLANK, "id": f"session-{s['window'][1:]}", "iid": iid, "session": s,
             "section": ELSEWHERE if s["folder"] else SESSIONS, "label": one_line(s["label"]),
             "verb": verb, "owner": mr["owner"] if mr else "", "url": mr["url"] if mr else None,
@@ -288,11 +289,12 @@ def session_row(s, mrs, past):
 
 
 def rows(me, mrs, reviews, sessions, stale, past=None):
-    """Every row, in the order shown within its section: the sessions in that of their tmux tabs."""
-    found = sorted((mr_row(mr, me, reviews.get(int(mr["iid"])), sessions) for mr in mrs),
+    """Every row, in the order shown within its section: the sessions in that of their tmux tabs.
+    `mrs` is None before GitLab's first answer."""
+    found = sorted((mr_row(mr, me, reviews.get(int(mr["iid"])), sessions) for mr in mrs or ()),
                    key=lambda r: (ORDER.index(r["verb"]) if r["verb"] in ORDER else len(ORDER), r["owner"] == "bot"))
     known = {r["iid"]: r for r in found}
-    found += [session_row(s, known, past or {}) for s in sorted(sessions, key=lambda s: (s["tmux"], int(s["tab"])))]
+    found += [session_row(s, known, None if mrs is None else past or {}) for s in sorted(sessions, key=lambda s: (s["tmux"], int(s["tab"])))]
     found += [{**_BLANK, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
                "info": "uncommitted changes" if t["dirty"] else ""} for t in stale]
     return found

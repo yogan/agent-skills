@@ -74,15 +74,16 @@ DETAIL = {"branch": "\U000f062c",       # md-source_branch
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks": PEACH, "done": YELLOW}
 STARTS = {"re-review": "resume review", "rework": "start rework"}
 # Not Enter: what it does depends on the row, and its section's header says it.
-KEYS = [("1 2", "MRs, sessions"), ("tab", "the other one of them"), None,
+KEYS = [("1 2", "Sessions, MRs"), ("tab", "the other one of them"), None,
         ("o", "open in the browser"), None,
         ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut: details or a section"), ("space", "the same, either way"), ("esc", "select nothing"), None,
         ("r", "ask GitLab now"), ("q", "quit")]
 
 # What the window switches between: its name, and the sections in it. One without a name has no header.
-VIEWS = [("MRs", [(NEEDS, "needs you"), (PROGRESS, "in progress"), (WAITING, "waiting"), (OTHERS, "other MR")]),
-         ("sessions", [(SESSIONS, ""), (ELSEWHERE, "other projects"), (STALE, "stale worktree")])]
+# The sessions come first, and are what the window opens on: they are there before GitLab has answered.
+VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Stale Worktree")]),
+         ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MR")])]
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
 
 # md-chevron_right_circle_outline and its _down_ twin: one outline for both, so that neither is
@@ -130,17 +131,21 @@ def block(label, colour, ground, beside):
             .append(f" {beside}", SUBTEXT))
 
 
-def pill(n, name, on, need, colour):
-    """A view's name in the title line, drawn as a tmux tab: its key, the view shown (`on`)
-    brighter, and in `colour` how many in it `need` the user. A click goes there."""
-    cap, ground = colour if need else MAUVE if on else SURFACE2, SURFACE1 if on else SURFACE0
-    def style(rule):
-        return Style.parse(rule) + Style(meta={"view": n - 1})
-    t = (Text().append("\ue0b6", style(cap)).append(f"{n} ", style(f"{CRUST if need or on else TEXT} on {cap}"))
-         .append(f" {name}", style(f"{'bold ' + TEXT if on else SUBTEXT} on {ground}")))
-    if need:
-        t.append(f" {need}", style(f"bold {colour} on {ground}"))
-    return t.append(" ", style(f"on {ground}")).append("\ue0b4", style(ground))
+def tabs(shown, needs):
+    """The views' names for the right end of the title line, slanted as its first block is but the
+    other way: the one `shown` in that block's colour. `needs` has, for each view, how many in it
+    need the user and the colour that is said in: behind the name, with a gap to the next one, as
+    the count would else seem to be that one's. A click on one goes there."""
+    t = Text()
+    for i, ((name, _), (need, colour)) in enumerate(zip(VIEWS, needs, strict=True)):
+        def style(rule, i=i):
+            return Style.parse(rule) + Style(meta={"view": i})
+        ground, words, key = (MAUVE, f"bold {CRUST}", CRUST) if i == shown else (SURFACE1, TEXT, OVERLAY2)
+        t.append(" " if i else "").append("\ue0b2", style(ground))
+        t.append(f" {i + 1}  ", style(f"{key} on {ground}")).append(f"{name} ", style(f"{words} on {ground}"))
+        if need:
+            t.append("\ue0b2", style(f"{colour} on {ground}")).append(f" {need} ", style(f"bold {CRUST} on {colour}"))
+    return t
 
 
 def button(icon, label, key, look, answer):
@@ -246,9 +251,9 @@ class Source:
         return why
 
     def rows(self):
-        """The rows as of GitLab's last answer and this machine now; None before the first one."""
+        """The rows as of GitLab's last answer and this machine now: before the first one, the sessions."""
         if self.mrs is None:
-            return None
+            return inbox_rows.rows(None, None, {}, self.sessions(), [])
         # Only for as long as GitLab may not say so itself: after that, its word alone counts.
         fresh = {i: head for i, (head, at) in self.done.copy().items() if time.monotonic() - at < GITLAB_S}
         inbox_rows.approve_at_once(self.mrs, self.me, fresh)
@@ -315,7 +320,7 @@ class Inbox(App):
     CSS = f"""
     Screen {{ background: ansi_default; }}
     #head, #foot {{ background: ansi_default; }}
-    #head, #foot {{ height: 1; padding: 0 2; }}
+    #head, #foot {{ height: 1; padding: 0 1 0 2; }}
     #head {{ margin: 1 0; }}
     OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 1 0 2; background: ansi_default;
       scrollbar-size-vertical: 1; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
@@ -363,6 +368,7 @@ class Inbox(App):
         self.head, self.foot = self.query_one("#head", Static), self.query_one("#foot", Static)
         self.list.focus()
         self.draw()
+        self.look()
         self.action_refresh()
         self.set_interval(DEMO_S if self.demo else GITLAB_S, self.action_refresh)
         self.set_interval(MERGING_S, self.hurry)
@@ -437,7 +443,7 @@ class Inbox(App):
 
     def look(self):
         """This machine only: a session started, asks, or is gone. Whether it could."""
-        if self.busy or self.looking or self.rows is None:
+        if self.busy or self.looking:
             return False
         self.looking = True
         self.aside(self.look_around)
@@ -462,15 +468,18 @@ class Inbox(App):
             self.signs = signs
 
     def look_around(self):
+        at = self.at
         try:
-            self.back(self.looked, self.source.rows())
+            rows = self.source.rows()
+            # Not over GitLab's first answer, had that come meanwhile: these are without its MRs.
+            self.back(lambda: self.looked(rows) if at or not self.at else None)
         except Exception:  # noqa: BLE001, S110 — a file caught half-written: the next look is seconds away
             pass
         finally:
             self.looking = False
 
     def looked(self, rows):
-        if rows != self.rows and not self.busy:
+        if rows != self.rows and not (self.busy and self.at):
             self.settle(rows)
             self.rows = rows
             self.draw()
@@ -640,7 +649,9 @@ class Inbox(App):
                     if "prompt" in r:               # of several lines each
                         options.append(gap)
 
-        for section, label in VIEWS[self.view][1] if self.rows is not None else ():
+        sections = VIEWS[self.view][1]
+        ready = self.rows is not None and bool(self.at or SESSIONS in dict(sections))      # `at`: GitLab has answered
+        for section, label in sections if ready else ():
             here = [r for r in rows if r["section"] == section]
             n = sum(r["id"] not in self.leaving for r in here)
             if not label:
@@ -656,12 +667,12 @@ class Inbox(App):
                         options.append(gap)
                     add(section)
                     if not here:
-                        clear = "nothing, all clear".center(self.wide - 3).rstrip()    # 3: the list's padding
+                        clear = "Nothing, all clear".center(self.wide - 3).rstrip()    # 3: the list's padding
                         options.append(Option(Text(clear, GREEN), disabled=True))
                 if options[-1] is not gap:
                     options.append(gap)
-        if self.rows is not None and not options:
-            options.append(Option(Text("no session is open".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+        if ready and not options:
+            options.append(Option(Text("No session is open".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
         # The selection stays with its row wherever that moved to, and near its place where the
         # row is gone.
         was, row = self.list.highlighted, self.list.highlighted_option
@@ -695,16 +706,17 @@ class Inbox(App):
         icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
         wanting = [r["verb"] for r in self.rows or [] if r["verb"] in ("asks", "done")]
-        for i, (name, sections) in enumerate(VIEWS):
-            need = wanting if SESSIONS in dict(sections) else self.fresh
-            head.append(" " if i else "   ").append_text(
-                pill(i + 1, name, i == self.view, len(need), PEACH if "asks" in need else YELLOW))
+        views = tabs(self.view, [(len(need), PEACH if "asks" in need else YELLOW) for need in (
+            wanting if SESSIONS in dict(sections) else self.fresh for _, sections in VIEWS)])
+        room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
         if self.error:
-            since = f"  as of {self.at}" if self.rows is not None else ""
-            room = self.wide - 4 - head.cell_len - 2 - len(since)        # 4: the line's padding
-            head.append(f"  {fit(self.error, max(8, min(room, cell_len(self.error))))}", RED).append(since, OVERLAY1)
-        elif self.rows is None:
+            since = f"  as of {self.at}" if self.at else ""
+            left = room - head.cell_len - 2 - len(since)
+            head.append(f"  {fit(self.error, max(8, min(left, cell_len(self.error))))}", RED).append(since, OVERLAY1)
+        elif not self.at:
             head.append("  asking GitLab", OVERLAY1)
+        head.truncate(max(0, room), overflow="ellipsis", pad=True)
+        head.append(" ").append_text(views)
         self.head.update(head)
         self.foot.update(Text(self.said, YELLOW))
 

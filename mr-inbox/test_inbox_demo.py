@@ -24,7 +24,7 @@ class TestDemo(unittest.TestCase):
         return {r["id"]: r for r in self.source.rows()}
 
     def test_it_shows_every_section_and_everything_there_is_to_do(self):
-        self.assertIsNone(self.source.rows(), "before the first answer, as the real one")
+        self.assertEqual({r["section"] for r in self.source.rows()}, {inbox_rows.SESSIONS, inbox_rows.ELSEWHERE}, "before the first answer")
         rows = self.after(0).values()
         self.assertEqual({r["section"] for r in rows}, {
             inbox_rows.NEEDS, inbox_rows.PROGRESS, inbox_rows.WAITING, inbox_rows.OTHERS, inbox_rows.STALE,

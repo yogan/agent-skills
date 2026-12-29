@@ -4,7 +4,7 @@ What the open merge requests of a GitLab project need from you, in one terminal 
 review waits for you, what happened since you last looked at one, which of your own MRs got
 comments. Enter goes to the Claude Code session that works on the MR, or starts one with
 [`/review-mr`](../skills/review-mr/SKILL.md) or [`/rework-mr`](../skills/rework-mr/SKILL.md).
-A second view lists the project's Claude Code sessions, whether they work on an MR or not.
+Another view lists the project's Claude Code sessions, whether they work on an MR or not.
 
 It is made to stay open in a tmux window. It asks GitLab once a minute (every 15 seconds while an
 MR is on its way in) and looks at your sessions as soon as one of them changes, without a model. All it writes
@@ -60,8 +60,8 @@ reply you have not dealt with, since the pipeline failed.
 
 ## The sessions
 
-`2` or `Tab` shows every Claude Code session that runs in the project's checkout or one of its worktrees, in the order of
-their tmux tabs, whether they work on an MR or not. Of each:
+The window opens on them, as they are there before GitLab has answered: every Claude Code session that runs in
+the project's checkout or one of its worktrees, in the order of their tmux tabs, whether they work on an MR or not. Of each:
 
 - its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `idle`
   after that, `working`, or `shell running` for a command it left running. The time is how long it has done so, but behind `idle` how long ago you last
@@ -99,7 +99,7 @@ that shows one, see [Settings](#settings).
 
 | key | |
 |---|---|
-| `1`, `2`, `Tab` | the MRs, the sessions, the other one of them; a click on the name does the same. Each view keeps its selection |
+| `1`, `2`, `Tab` | the sessions, the MRs, the other one of them; a click on the name does the same. Each view keeps its selection |
 | `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n` |
 | `o` | open the MR in the browser |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |

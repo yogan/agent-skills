@@ -237,6 +237,10 @@ class TestRows(unittest.TestCase):
             got = self.session(session(4, 9, "review-mr", name="\U000f127b !9"), past=past)
             self.assertEqual((got["iid"], got["mr"], got["title"], got["url"]), (9, said, "!9", None))
 
+    def test_before_gitlab_has_answered_nothing_is_said_about_a_sessions_mr(self):
+        got, = inbox_rows.rows(None, None, {}, [session(4, 9, "review-mr")], [])
+        self.assertEqual((got["section"], got["iid"], got["mr"]), (SESSIONS, 9, ""))
+
     def test_a_session_that_updated_a_colleagues_mr_has_none(self):
         got = self.session(session(4, 1, made=True), mr(1, "alice"))
         self.assertEqual((got["iid"], got["mr"]), (None, ""))
