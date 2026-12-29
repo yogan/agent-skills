@@ -291,6 +291,9 @@ class Rows(OptionList):
     starts sessions."""
     BINDINGS = [("tab,shift+tab", "app.other_view")]        # here, as the screen's own would come before the app's
 
+    def on_resize(self):
+        self.call_after_refresh(self.scroll_to_highlight)       # a smaller window may have left it outside
+
     def on_click(self, event):
         event.prevent_default()
         answer = event.style.meta.get("answer")
@@ -337,6 +340,7 @@ class Inbox(App):
     #head, #foot {{ background: ansi_default; }}
     #head, #foot {{ height: 1; padding: 0 1 0 2; }}
     #head {{ margin: 1 0; }}
+    #foot {{ margin: 1 0 0 0; }}
     OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 1 0 2; background: ansi_default;
       scrollbar-size-vertical: 1; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
       scrollbar-color-active: {SURFACE2}; scrollbar-background: ansi_default;
@@ -707,8 +711,11 @@ class Inbox(App):
                     options.append(gap)
         if ready and not options:
             options.append(Option(Text("No session is open".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+        while options and options[-1] is gap:       # the bottom line keeps its own distance
+            options.pop()
         # The selection stays with its row wherever that moved to, and near its place where the
-        # row is gone.
+        # row is gone. What is in view stays too, as Textual starts a new list at its top.
+        top, followed = self.list.scroll_offset.y, self.in_view(self.list.highlighted)
         was, row = self.list.highlighted, self.list.highlighted_option
         ids = [o.id for o in options]
         self.list.clear_options()
@@ -723,7 +730,36 @@ class Inbox(App):
                 i for i, o in enumerate(options) if not o.disabled]
             self.list.highlighted = next((i for i in some if i >= (was or 0)), some[-1] if some else None)
         self.light()
+        self.scroll(top)
+        if followed:
+            self.list.scroll_to_highlight()
         self.bars()
+
+    def lines_of(self, i):
+        """The first line of the list's option `i` and the one after its last."""
+        self.list._update_lines()                # Textual has no public way to ask
+        at = self.list._index_to_line[i]
+        return at, at + self.list._heights[i]
+
+    def in_view(self, i):
+        if i is None:
+            return False
+        top, (start, stop) = self.list.scroll_offset.y, self.lines_of(i)
+        return start < top + self.list.scrollable_content_region.height and stop > top
+
+    def scroll(self, y):
+        self.list.scroll_to(y=y, animate=False, force=True, immediate=True)
+
+    def show_opened(self):
+        """Bring what was just opened into view: the section or the row's details, from its start
+        where all of it does not fit."""
+        at, section = self.selected(), self.fold_at()
+        if section in self.folded or not (section or at in self.unfolded):
+            return
+        last = [name for name, r in self.shown.items() if r["section"] == section][-1:] or [at]
+        start, stop = (self.lines_of(self.list.get_option_index(name)) for name in (at, last[0]))
+        room = self.list.scrollable_content_region.height
+        self.scroll(min(start[0], max(self.list.scroll_offset.y, stop[1] - room)))
 
     def light(self):
         """The selected line drawn brighter, the one before it as it was, and the headers, which
@@ -956,6 +992,7 @@ class Inbox(App):
         self.view, self.asked, self.said = view, None, ""
         self.list.highlighted, self.deselected = None, True
         self.draw()
+        self.scroll(0)
         back = self.left.get(view)
         if back in self.shown or back in self.heads:
             self.list.highlighted = self.list.get_option_index(back)
@@ -1043,6 +1080,7 @@ class Inbox(App):
         elif r and r["details"]:
             self.unfolded ^= {r["id"]}
         self.draw()
+        self.show_opened()
 
     def action_unfold(self, wide):
         """l opens a section or a row's details, h shuts them; h on a row with nothing open shuts
@@ -1058,6 +1096,7 @@ class Inbox(App):
             self.list.highlighted = self.list.get_option_index(f"fold-{r['section']}")
             self.folded.add(r["section"])
         self.draw()
+        self.show_opened()
 
 
 def main(argv):

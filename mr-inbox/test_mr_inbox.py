@@ -793,6 +793,39 @@ class TestViews(Window):
                 self.assertEqual(app.view, view)
         self.drive(steps)
 
+    def test_what_is_opened_comes_into_view_and_a_redraw_leaves_it_there(self):
+        async def steps(app, pilot):
+            app.source.mrs += [mr(n, "bob", title=f"Other {n}") for n in range(20, 24)]
+            await self.after(app, pilot, "r", "G")
+            self.assertNotIn("Other 23", self.text(app))
+            for key in "l", "space":
+                await self.after(app, pilot, key)
+                text = self.text(app)
+                self.assertRegex(text, "Other MRs(?s:.*)Other 23")
+                app.draw()
+                await pilot.pause()
+                self.assertEqual(self.text(app), text)
+                await self.after(app, pilot, "h")
+            await self.after(app, pilot, "l", "G", "l")
+            self.assertRegex(self.text(app), "Other 23(?s:.*)activity", "a row's details")
+            app.scroll(0)
+            for _ in range(2):
+                await self.after(app, pilot, "r")
+                self.assertEqual(app.list.scroll_offset.y, 0, "scrolled away from the selected row")
+            app.source.mrs += [mr(n, "bob", title=f"Other {n}") for n in range(30, 60)]
+            await self.after(app, pilot, "r", "h", "h", "l")
+            top = next(x for x in self.screen(app)[3:] if x.strip())
+            self.assertIn("Other MRs", top, "from its start where it does not fit")
+            app.source.sessions += [session(n) for n in range(20, 26)]
+            await self.after(app, pilot, "r", "1")
+            self.assertEqual(app.list.scroll_offset.y, 0, "another view starts at its top")
+            await self.after(app, pilot, "G")
+            await pilot.resize_terminal(110, 14)
+            await pilot.pause()
+            await pilot.pause()
+            self.assertTrue(app.in_view(app.list.highlighted), "in a smaller window too")
+        self.drive(steps, size=(110, 18))
+
     def test_the_title_has_a_dot_while_a_session_needs_the_user(self):
         async def steps(app, pilot):
             for asking, rang, said in (0, 0, "Sessions \ue0b2 2 "), (0, 1, "Sessions ● \ue0b2 2 "), (1, 0, "Sessions ● \ue0b2 2 "):
