@@ -8,7 +8,7 @@ def at(hour, day=10):
 
 
 def note(by, when, body="", system=False):
-    return {"author": {"username": by, "name": PEOPLE[by]}, "createdAt": when, "system": system, "body": body}
+    return {"author": {"username": by, "name": PEOPLE[by], "bot": by == "renobot"}, "createdAt": when, "system": system, "body": body}
 
 
 def thread(tid, *notes, resolved=None):

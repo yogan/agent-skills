@@ -9,9 +9,10 @@
     mr_inbox.py --demo        # an invented project to play with; nothing real is read or done
 
 Meant to stay open in a tmux window: it asks GitLab once a minute (more often while an MR is on
-its way in) and looks at the local sessions every few seconds. A second view lists those. No session starts but on Enter,
-and nothing is written to GitLab but an approval, on Enter and then y.
-README.md says what each row means; the rules are in inbox_rows.py.
+its way in) and looks at the local sessions every few seconds. A second view lists those. It
+notifies you when one of your own MRs was reviewed. No session starts but on Enter, and nothing is
+written to GitLab but an approval, on Enter and then y.
+README.md says what each row means; the rules are in inbox_rows.py and inbox_news.py.
 """
 import contextlib
 import datetime
@@ -34,6 +35,7 @@ from textual.widgets.option_list import Option  # noqa: E402
 
 import inbox_gitlab  # noqa: E402
 import inbox_local  # noqa: E402
+import inbox_news  # noqa: E402
 import inbox_rows  # noqa: E402
 from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
 from lib import gitlab, tab  # noqa: E402
@@ -208,6 +210,7 @@ class Source:
         self.ended = {}                          # MR -> how it ended, of those gone since last asked
         self.past = {}                           # the same of the sessions' MRs, kept
         self.done = {}                           # MR -> (commit approved here, when)
+        self.rounds = inbox_news.Rounds()
 
     def ask(self):
         """Ask GitLab, and git for what follows from its answer."""
@@ -224,6 +227,10 @@ class Source:
         if past:
             with contextlib.suppress(inbox_gitlab.Unavailable):
                 self.past.update(inbox_gitlab.ended(self.path, past))
+
+    def news(self, rows):
+        """The reviews of the user's MRs that ended since the last answer, see `inbox_news`."""
+        return self.rounds.news(self.me, self.mrs, rows)
 
     def signs(self):
         return inbox_local.signs()
@@ -340,6 +347,7 @@ class Inbox(App):
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
         self.asked = None                        # the row whose approval waits for a y
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
+        self.fresh = set()                       # the rows told as reviewed, until the user looks at them
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
@@ -389,26 +397,43 @@ class Inbox(App):
                 self.call_from_thread(call, *args)
 
     def ask(self):
-        error, rows = "", None
+        error, rows, news = "", None, []
         try:
             self.source.ask()
             rows = self.source.rows()
+            news = self.source.news(rows)
         except inbox_gitlab.Unavailable as e:
             error = str(e)
         except Exception as e:  # noqa: BLE001 — the window stays up on its last rows, and says why
             error = f"{type(e).__name__}: {e}"
-        self.back(self.answered, rows, error)
+        self.back(self.answered, rows, error, news)
 
-    def answered(self, rows, error):
+    def answered(self, rows, error, news=()):
         self.busy, self.error = False, error
         if not error:
             self.at = time.strftime("%H:%M")
             self.leave(rows)
+            self.settle(rows)
             self.rows = rows
+            self.fresh |= {f"mr-{iid}" for iid, _ in news}
         self.draw()
+        if news:                             # in one, as several at once would hide each other
+            self.outside("notify you: " + (said := " · ".join(line for _, line in news)), self.notify, said,
+                         "-".join(str(iid) for iid, _ in news))
         if self.again:                       # this answer may be from before the approval
             self.again = False
             self.action_refresh()
+
+    def settle(self, rows):
+        """What is new on an MR no longer is once it was dealt with, looked at here or not."""
+        before, now = ({r["id"] for r in some if r["section"] == NEEDS} for some in (self.rows or [], rows))
+        self.fresh -= before - now
+
+    def seen(self, *names):
+        """The user looked at these rows. Never on a redraw: with nobody there, it selects too."""
+        if self.fresh & set(names):
+            self.fresh -= set(names)
+            self.draw()
 
     def look(self):
         """This machine only: a session started, asks, or is gone. Whether it could."""
@@ -446,6 +471,7 @@ class Inbox(App):
 
     def looked(self, rows):
         if rows != self.rows and not self.busy:
+            self.settle(rows)
             self.rows = rows
             self.draw()
 
@@ -475,12 +501,13 @@ class Inbox(App):
         own = calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
         if self.approving == r["id"]:
             r = {**r, "verb": "approved", "info": "approving …", "progress": None}
-        s, t = r["session"], Text(" " * LEFT, no_wrap=True, overflow="crop")
+        fresh = r["id"] in self.fresh
+        s, t = r["session"], Text(no_wrap=True, overflow="crop").append(f" {'●' if fresh else ' '}{'':{LEFT - 2}}", YELLOW)
         t.append(fit(FACE.get(r["owner"], r["who"]), 9) + " ", own if r["owner"] == "me" else soft)
         t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", ("" if dull else "bold ") + own)
         t.append(fit(title_of(r), self.title_w) + "   ",
                  ("bold " if r["owner"] == "me" else "") + (calm if dull else TEXT))
-        t.append_text(beside(r, TINT.get(r["verb"], calm if r["section"] == NEEDS else soft), OVERLAY1 if lit else SURFACE2)).append(" ")
+        t.append_text(beside(r, TINT.get(r["verb"], YELLOW if fresh else calm if r["section"] == NEEDS else soft), OVERLAY1 if lit else SURFACE2)).append(" ")
         t.append(f"{ago(r['since']):>4}", soft)
         t.append_text(end(s, ICON.get(r["verb"], " "), TINT.get(r["verb"], own)))
         if r["id"] in self.unfolded:
@@ -669,9 +696,9 @@ class Inbox(App):
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
         wanting = [r["verb"] for r in self.rows or [] if r["verb"] in ("asks", "done")]
         for i, (name, sections) in enumerate(VIEWS):
+            need = wanting if SESSIONS in dict(sections) else self.fresh
             head.append(" " if i else "   ").append_text(
-                pill(i + 1, name, i == self.view, len(wanting) if SESSIONS in dict(sections) else 0,
-                     PEACH if "asks" in wanting else YELLOW))
+                pill(i + 1, name, i == self.view, len(need), PEACH if "asks" in need else YELLOW))
         if self.error:
             since = f"  as of {self.at}" if self.rows is not None else ""
             room = self.wide - 4 - head.cell_len - 2 - len(since)        # 4: the line's padding
@@ -715,10 +742,14 @@ class Inbox(App):
         self.deselected = self.selected() is None
         if self.selected() != self.said_on:      # a redraw selects the same row again
             self.said, self.asked = "", None
+        was = self.lit
         self.light()
         self.bars()
+        if was != self.lit:                      # moved by the user: a redraw has set `lit` already
+            self.seen(was, self.lit)
 
     def on_option_list_option_selected(self):
+        self.seen(self.selected())
         r = self.current()
         do = inbox_rows.action(r, self.source.trees) if r else None
         if self.fold_at():
@@ -741,6 +772,7 @@ class Inbox(App):
         self.push_screen(Help())
 
     def action_browser(self):
+        self.seen(self.selected())
         r = self.current()
         if r and r["url"]:
             self.outside(f"open !{r['iid']} in the browser", self.open_url, r["url"])
@@ -749,6 +781,19 @@ class Inbox(App):
         """Everything the window does outside itself, but for an approval, which its source
         makes: the demo only says it. `act` returns what went wrong, if anything."""
         self.say(f"demo: this would {what}" if self.demo else act(*args) or "")
+
+    def notify(self, body, about):
+        """Through the user's own command, which may take its time, else by the terminal's bell,
+        which tmux shows on this window's tab."""
+        def send():
+            why = inbox_local.notify(f"MR Inbox: {self.source.name}", body, f"{about}-{int(time.time())}")
+            if why:
+                self.back(self.say, why)
+        if os.environ.get(inbox_local.NOTIFY_ENV):
+            self.aside(send)
+        else:
+            self.bell()
+        return self.said                     # what the last key did stays to be read
 
     def still(self, row):
         """Whether the row is there as it was asked about: the same commit, still to approve."""
@@ -866,6 +911,7 @@ class Inbox(App):
             self.list.highlighted = ahead[0]
 
     def action_toggle(self):
+        self.seen(self.selected())
         section, r = self.fold_at(), self.current()
         if section:
             self.folded ^= {section}

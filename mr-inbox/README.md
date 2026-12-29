@@ -78,6 +78,23 @@ they are, in both views.
 
 The icons are those of your tmux bar where its config sets `@agent_tab`, and *done* is tmux's bell flag.
 
+## When it notifies you
+
+When one of your own MRs was reviewed, once per review round: `Alice approved !25`, `Bob left 3 comments on !25`.
+A round is over when the reviewer approves, requests changes or submits the review, or, with comments
+posted one by one, after 10 minutes without another. It then shows with GitLab's next answer.
+
+Nothing is said about comments you have answered already, about what a bot writes, or about reviews that were
+there when the window opened. While a `/rework-mr` or `/review-mr` session on the MR is open, the inbox leaves it to
+that session, whose mod ([`mods/review-ui`](../mods/review-ui/README.md)) says itself what arrives. While the window is
+closed nobody is watching. Rounds that show at the same time come in one notification.
+
+Its row has a yellow dot until you select it or it needs nothing any more, and the MRs' name in the title line
+says in yellow how many there are.
+
+The terminal's bell rings, which tmux shows on the inbox's tab. To see a banner instead, name a command
+that shows one, see [Settings](#settings).
+
 ## Keys
 
 | key | |
@@ -114,14 +131,19 @@ git config mr-inbox.name "My Shop"
 export MR_INBOX_CLAUDE="claude --model opus"
 ```
 
+`MR_INBOX_NOTIFY` is a command that shows a notification, in place of the bell. It gets JSON on its stdin:
+`title` and `body`, `tmux_pane` for a click to go to, a `session_id` that differs for each one, and
+`source` (`mr-inbox`) and `event` (`attention`).
+
 ## Files
 
 | file | |
 |---|---|
 | `mr_inbox.py` | the window: drawing and keys |
 | `inbox_rows.py` | the rules; no call to anything |
+| `inbox_news.py` | which reviews of your MRs are news |
 | `inbox_gitlab.py` | what is read from GitLab, and the approval |
-| `inbox_local.py` | sessions, worktrees and reviews on this machine, and opening a window |
+| `inbox_local.py` | sessions, worktrees and reviews on this machine, opening a window, and your notification command |
 | `inbox_demo.py` | the invented project of `--demo` |
 | `inbox_fixture.py` | invented merge requests for the tests and the demo |
 

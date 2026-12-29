@@ -11,6 +11,7 @@ import threading
 import time
 
 import inbox_local
+import inbox_news
 import inbox_rows
 from inbox_fixture import ME, event, mr, note, review, session, thread
 from lib import tab
@@ -19,6 +20,8 @@ ASK_S, APPROVE_S = 0.5, 0.8                 # how long "GitLab" takes
 RUN_S, JOIN_S, TRAIN_S, REST_S = 24, 3, 18, 12     # an update's pipeline, the wait for the train, the train, the gap
 JOBS = 12
 CLOSED_S = 40                               # when the colleague's experiment is closed
+QUIET_S = 8                                 # when a reviewer's comments count as all of them
+APPROVED_S, COMMENTS_S, AGAIN_S = 12, (30, 34, 38), 100     # the review of the user's own MR, and when it starts over
 STEP_S = 15                                 # one session works, is done, works, asks, and so on
 
 
@@ -59,6 +62,7 @@ class DemoSource:
     def __init__(self, clock=time.monotonic, sleep=time.sleep):
         self.clock, self.sleep, self.start = clock, sleep, clock()
         self.mrs, self.ended, self.lock = None, {}, threading.Lock()
+        self.wall, self.rounds = time.time() - self.start, inbox_news.Rounds(QUIET_S)
         t = self.start
         self.updates = [Update(41, "paddle to v4.2", "minor", t - 7200), Update(42, "lantern to v1.8.3", "patch", t - 3600),
                         Update(43, "compass to v9", "major", t - 90000), Update(44, "anchor to v2.1", "minor", t),
@@ -89,6 +93,9 @@ class DemoSource:
 
     def rows(self):
         return None if self.mrs is None else inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale, {19: "merged"})
+
+    def news(self, rows):
+        return self.rounds.news(ME, self.mrs, rows, self.wall + self.clock())
 
     def step(self):
         return int((self.clock() - self.start) // STEP_S) % 4
@@ -122,14 +129,27 @@ class DemoSource:
         return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def people(self, now):
-        """The MRs of people, which stay as they are, but for the one that is closed."""
-        when = self.when
+        """The MRs of people, which stay as they are, but for the one that is closed and the user's
+        own that is reviewed: approved, then commented on, and after a while all that anew."""
+        def stamp(t):
+            """The clock's time `t`, as GitLab writes it: the same at every look, unlike `when`."""
+            return inbox_local._iso((self.wall + t) * 1000)
+
+        def when(hours):
+            return stamp(self.start - hours * 3600)
 
         def one(iid, by, hours, title, *discussions, **over):
             return mr(iid, by, *discussions, title=title, createdAt=when(hours), updatedAt=when(hours / 2), **over)
 
         def asked(hours, who=ME):
             return event(when(hours), f"requested review from @{who}")
+
+        begun = now - (now - self.start) % AGAIN_S
+        approved = now >= begun + APPROVED_S
+        said = [thread(f"r{n}", note("bob", stamp(begun + s), text)) for n, (s, text) in enumerate(zip(COMMENTS_S, (
+            "What if the shop's clock is wrong?", "This text is cut on a phone.", "Nice!"), strict=True)) if now >= begun + s]
+        if approved:
+            said.append(event(stamp(begun + APPROVED_S), "approved this merge request"))
 
         failed = {"headPipeline": {"status": "FAILED", "finishedAt": when(1), "mergeRequestEventType": "DETACHED",
                                    "done": {"count": JOBS}, "all": {"count": JOBS}}}
@@ -146,7 +166,8 @@ class DemoSource:
             one(23, ME, 28, "Remember the Chosen Store", event(when(1), "approved this merge request"),
                 reviewers={"alice": "APPROVED"}, approved=["alice"]),
             one(24, ME, 33, "Explain Why a Voucher Was Refused", asked(6, "bob"), reviewers=["bob"]),
-            one(25, ME, 4, "Warn Before a Basket Expires", asked(3, "alice"), reviewers=["alice", "bob"]),
+            one(25, ME, 4, "Warn Before a Basket Expires", asked(3, "alice"), *said, reviewers=["alice", "bob"],
+                approved=["alice"] if approved else []),
             one(35, "bob", 70, "Try a New Colour for the Buttons", draft=True),
             one(36, "alice", 90, "Count Visits per Store")]
         if now < self.start + CLOSED_S:

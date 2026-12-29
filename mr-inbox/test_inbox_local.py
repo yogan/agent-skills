@@ -225,6 +225,18 @@ class TestActing(unittest.TestCase):
         self.assertIn("cd /src/web && claude '/review-mr !1'", local.start("review-mr", 1, "/src/web", {}, Tmux()))
         self.assertEqual(local.start("review-mr", 1, "/x", self.IN_TMUX, Tmux(refuses=["new-window"])), "can't find window")
 
+    def test_a_notification_goes_to_the_users_command(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        out = os.path.join(folder.name, "said")
+        env = {"TMUX_PANE": "%3", local.NOTIFY_ENV: f"tee '{out}'"}
+        self.assertIsNone(local.notify("MR Inbox: web", "Alice approved !3", "3-1000", env))
+        with open(out, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"source": "mr-inbox", "event": "attention", "session_id": "3-1000", "tmux_pane": "%3",
+                                             "title": "MR Inbox: web", "body": "Alice approved !3"})
+        self.assertIn(local.NOTIFY_ENV, local.notify("t", "b", "n", {local.NOTIFY_ENV: "/no/such/command"}))
+        self.assertIn("exit code 1", local.notify("t", "b", "n", {local.NOTIFY_ENV: "false"}))
+
     def test_going_to_a_window(self):
         tmux = Tmux()
         self.assertIsNone(local.jump({"window": "@4", "tmux": "$1"}, self.IN_TMUX, tmux))

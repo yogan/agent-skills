@@ -39,7 +39,7 @@ class Source:
 
     def __init__(self):
         self.asked, self.error, self.hold, self.sign = 0, None, None, 0
-        self.approvals, self.refusal, self.ended = [], None, {}
+        self.approvals, self.refusal, self.ended, self.told = [], None, {}, []
         self.reviews, self.stale = {}, [{"iid": 90, "path": "/src/web.wt/old", "dirty": False}]
         self.sessions = [session(4, 3, made=True), session(6, 2, "review-mr", asks=True), session(8, name="Elsewhere")]
         self.mrs = [mr(1, "alice", title="Needs a Review", reviewers=[ME]),
@@ -60,6 +60,10 @@ class Source:
         if not self.refusal:
             mr_inbox.inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
         return self.refusal
+
+    def news(self, rows):
+        told, self.told = self.told, []
+        return told
 
     def signs(self):
         return self.sign
@@ -327,11 +331,16 @@ class TestDemo(Window):
                 self.assertLessEqual({"demo: this would go to tab N", "demo: this would start /review-mr !N",
                                       "demo: this would start /rework-mr !N",
                                       "demo: this would open !N in the browser"}, said)
+                app.source.news = lambda rows: [(25, "Alice approved !25")]
+                app.action_refresh()
+                await self.settled(app, pilot)
+                self.assertEqual(app.said, "demo: this would notify you: Alice approved !25")
         with (patch.object(mr_inbox.inbox_local, "jump") as jump, patch.object(mr_inbox.inbox_local, "start") as start,
               patch.object(mr_inbox.inbox_local, "_run") as run, patch.object(mr_inbox.gitlab, "run") as glab,
+              patch.object(mr_inbox.inbox_local, "notify") as notify, patch.object(mr_inbox.Inbox, "bell") as bell,
               patch.object(mr_inbox.Inbox, "open_url") as browser):
             asyncio.run(go())
-        for act in (jump, start, run, glab, browser):
+        for act in (jump, start, run, glab, browser, notify, bell):
             act.assert_not_called()
 
 
@@ -870,6 +879,59 @@ class TestActing(Window):
             app.looked([])
             app.answered([], "")
             app.bars()
+        self.drive(steps)
+
+    def test_reviews_are_handed_to_the_users_command_in_one_or_ring_the_bell(self):
+        async def steps(app, pilot):
+            app.source.told = [(3, "Alice approved !3"), (7, "Bob reviewed !7")]
+            app.say("approved !5")
+            with patch.dict(os.environ, {mr_inbox.inbox_local.NOTIFY_ENV: "tell"}), patch.object(app, "bell") as bell, \
+                    patch.object(mr_inbox.inbox_local, "notify", return_value=None) as notify:
+                await self.after(app, pilot, "r")
+                self.assertEqual(notify.call_count, 1, "two at once would hide each other")
+                self.assertEqual(notify.call_args.args[:2], ("MR Inbox: web", "Alice approved !3 · Bob reviewed !7"))
+                self.assertRegex(notify.call_args.args[2], r"^3-7-\d+$")
+                self.assertEqual(app.said, "approved !5", "stays to be read")
+                await self.after(app, pilot, "r")
+                self.assertEqual(notify.call_count, 1)
+                app.source.told, notify.return_value = [(3, "Alice approved !3")], "tell: not found"
+                await self.after(app, pilot, "r")
+                await pilot.pause(0.1)
+                self.assertEqual(app.said, "tell: not found")
+                bell.assert_not_called()
+                app.source.told = [(3, "Alice approved !3")]
+                del os.environ[mr_inbox.inbox_local.NOTIFY_ENV]
+                await self.after(app, pilot, "r")
+                self.assertEqual((notify.call_count, bell.call_count), (2, 1))
+        self.drive(steps)
+
+    def test_a_reviewed_mr_is_marked_until_the_user_looks_at_it(self):
+        async def steps(app, pilot):
+            async def told():
+                app.source.told = [(3, "Alice approved !3")]
+                await self.after(app, pilot, "r")
+                await pilot.pause()
+                self.assertRegex(self.text(app), r"MRs 1 .*\n(.*\n)* +● +\S +!3 ")
+            app.source.mrs[2] = mr(3, ME, title="My Own Change", reviewers=["alice"], approved=["alice"])
+            with patch.object(app, "bell"), patch.object(app, "open_url", return_value=None):
+                await told()
+                app.action_view(1)
+                self.assertEqual(app.fresh, {"mr-3"}, "not seen from the other view")
+                app.action_view(0)
+                await pilot.press("j", "j")
+                await pilot.pause()
+                self.assertEqual(app.selected(), "mr-3")
+                self.assertNotIn("●", self.text(app))
+                await told()
+                app.looked(app.source.rows()[:-1])
+                await pilot.pause()
+                self.assertIn("●", self.text(app), "a redraw of the selected row is nobody looking")
+                await self.after(app, pilot, "o")
+                self.assertNotIn("●", self.text(app))
+                await told()
+                app.source.mrs[2] = mr(3, ME, title="My Own Change", reviewers=["alice"])
+                await self.after(app, pilot, "r")
+                self.assertNotIn("●", self.text(app), "dealt with elsewhere")
         self.drive(steps)
 
     def test_closing_does_not_wait_for_gitlab(self):

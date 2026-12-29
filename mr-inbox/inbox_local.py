@@ -1,6 +1,6 @@
 """What mr-inbox reads from this machine: the project's worktrees, its Claude Code sessions with
-their tmux windows, and what /review-mr remembers of each review. And the one thing it does
-here: open a tmux window with a fresh session in it.
+their tmux windows, and what /review-mr remembers of each review. And what it does here: open a
+tmux window with a fresh session in it, and hand a notification to the user's own command.
 
 Which MR a session is about is known from three places, the surest first:
 
@@ -32,6 +32,7 @@ MARK_OPT = "@mr_inbox"          # on a window opened here: "<skill> <iid> <when>
 STARTING_S = 60                 # how long such a window counts before a session shows up in it
 ASKING_ICON = "\U000f169f"      # md-robot_confused, as the tmux tab shows a waiting prompt
 COMMAND_ENV = "MR_INBOX_CLAUDE"  # how to start Claude Code, flags included
+NOTIFY_ENV = "MR_INBOX_NOTIFY"   # the command that shows a notification
 SKILLS = ("review-mr", "rework-mr")
 
 
@@ -323,6 +324,20 @@ def start(skill, iid, cwd, env=None, run=_run, now=None):
     mark = f"{skill} {iid} {int(time.time() if now is None else now)}"
     run(["tmux", "set-option", "-w", "-t", window.strip(), MARK_OPT, mark])
     return None
+
+
+def notify(title, body, name, env=None, run=subprocess.run):
+    """Hand a notification to the user's command, as JSON on its stdin. `name` is its own, for a
+    command that drops what it has shown already. Returns why it did not work, else None."""
+    env = os.environ if env is None else env
+    said = {"source": "mr-inbox", "event": "attention", "session_id": name, "title": title, "body": body,
+            "tmux_pane": env.get("TMUX_PANE") or ""}
+    try:
+        p = run([os.path.expanduser(x) for x in shlex.split(env[NOTIFY_ENV])], input=json.dumps(said),
+                capture_output=True, text=True, timeout=60)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"{NOTIFY_ENV}: {e}"
+    return f"{NOTIFY_ENV}: {(p.stderr.strip() or f'exit code {p.returncode}').splitlines()[-1]}" if p.returncode else None
 
 
 def jump(session, env=None, run=_run):

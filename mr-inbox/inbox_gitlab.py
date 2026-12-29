@@ -12,7 +12,7 @@ from lib import gitlab, parallel
 DISCUSSIONS = """pageInfo{hasPreviousPage startCursor} nodes{
  id resolvable resolved resolvedAt resolvedBy{username}
  first:notes(first:1){nodes{author{username}}}
- notes(last:10){nodes{author{username name} createdAt system body}}}"""
+ notes(last:10){nodes{author{username name bot} createdAt system body}}}"""
 
 MRS = """query($path:ID!,$after:String){currentUser{username} project(fullPath:$path){
 mergeRequests(state:opened,first:50,after:$after,sort:UPDATED_DESC){pageInfo{hasNextPage endCursor} nodes{

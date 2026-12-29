@@ -51,6 +51,13 @@ class TestDemo(unittest.TestCase):
         self.assertEqual([info for info, _ in seen], ["working", "done", "working", "waits for you", "working"])
         self.assertTrue(all(a[1] != b[1] for a, b in zip(seen, seen[1:])), seen)
 
+    def test_the_users_mr_is_reviewed_in_two_rounds_and_then_anew(self):
+        said = []
+        for _ in range(2 * inbox_demo.AGAIN_S // 2):
+            rows = list(self.after(2).values())
+            said += [line for _, line in self.source.news(rows)]
+        self.assertEqual(said, ["Alice approved !25", "Bob left 3 comments on !25"] * 2)
+
     def test_one_is_closed(self):
         self.assertIn("mr-34", self.after(0))
         self.assertNotIn("mr-34", self.after(CLOSED_S))
