@@ -38,7 +38,7 @@ class Source:
     name, trees = "web", [{"path": "/src/web", "branch": "main"}]
 
     def __init__(self):
-        self.asked, self.error, self.hold = 0, None, None
+        self.asked, self.error, self.hold, self.sign = 0, None, None, 0
         self.approvals, self.refusal, self.ended = [], None, {}
         self.reviews, self.stale = {}, [{"iid": 90, "path": "/src/web.wt/old", "dirty": False}]
         self.sessions = [session(4, 3, made=True), session(6, 2, "review-mr", asks=True), session(8, name="Elsewhere")]
@@ -60,6 +60,9 @@ class Source:
         if not self.refusal:
             mr_inbox.inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
         return self.refusal
+
+    def signs(self):
+        return self.sign
 
     def rows(self):
         return mr_inbox.inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions, self.stale)
@@ -117,11 +120,10 @@ class TestDrawing(Window):
     def test_the_sections_and_what_is_folded(self):
         async def steps(app, pilot):
             lines = [x.strip() for x in self.screen(app) if x.strip()]
-            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web$")
+            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\ue0b61  MRs \ue0b4 \ue0b62  sessions 1 \ue0b4$")
             self.assertEqual([re.sub(" {3,}.*⏎$", "", x) for x in lines[1:] if "\ue0b0" in x],
                              [f"{mr_inbox.OPEN}  needs you \ue0b0", f"{mr_inbox.OPEN}  waiting \ue0b0",
-                              f"{mr_inbox.SHUT}  other MRs \ue0b0 2", f"{mr_inbox.SHUT}  stale worktree \ue0b0 1",
-                              f"{mr_inbox.SHUT}  other session \ue0b0 1"])
+                              f"{mr_inbox.SHUT}  other MRs \ue0b0 2"])
             self.assertRegex(self.text(app), r"Bob +!2 +Has a Reply +1 reply +\d+[mhd] +\ue0b66  \S \ue0b4")
             app.folded.add(mr_inbox.NEEDS)
             app.draw()
@@ -183,8 +185,9 @@ class TestDrawing(Window):
     def test_a_row_ends_with_its_tab_or_its_icon_in_the_same_column(self):
         plain = mr_inbox.end(None, "i", mr_inbox.TEAL)
         self.assertEqual((plain.plain.index("i"), plain.cell_len), (6, mr_inbox.END))
-        for tab, asks, colour in (("4", False, mr_inbox.OVERLAY2), ("12", True, mr_inbox.PEACH)):
-            got = mr_inbox.end({"tab": tab, "icon": "i", "asks": asks}, "x", mr_inbox.TEAL)
+        for tab, asks, rang, colour in (("4", False, False, mr_inbox.OVERLAY2), ("12", True, True, mr_inbox.PEACH),
+                                        ("5", False, True, mr_inbox.YELLOW)):
+            got = mr_inbox.end({"tab": tab, "icon": "i", "asks": asks, "rang": rang}, "x", mr_inbox.TEAL)
             self.assertEqual(got.plain.split(), ["\ue0b6" + tab, "i", "\ue0b4"], "the tab's icon, not the row's")
             self.assertEqual((got.plain.index("i"), got.cell_len), (6, mr_inbox.END))
             self.assertIn(colour, str(got.spans[0].style))
@@ -202,7 +205,7 @@ class TestDrawing(Window):
                     at += seg.cell_length
             self.assertEqual(app.selected(), "mr-1")
             self.assertEqual(starts("Needs a Review", mr_inbox.SURFACE1), 2)
-            self.assertEqual(starts("needs you", mr_inbox.SURFACE1), 2)
+            self.assertEqual(starts("needs you \ue0b0", mr_inbox.SURFACE1), 2)
         self.drive(steps)
 
     def test_a_header_fills_the_line_and_every_section_folds(self):
@@ -214,7 +217,7 @@ class TestDrawing(Window):
             app.draw()
             self.assertEqual(app.selected(), "fold-needs", "a refresh leaves it shut")
             strips = app.screen._compositor.render_strips()
-            for text, ground in (("needs you", mr_inbox.SURFACE1), ("waiting", mr_inbox.SURFACE0)):
+            for text, ground in (("needs you \ue0b0", mr_inbox.SURFACE1), ("waiting", mr_inbox.SURFACE0)):
                 cells = [s.style.bgcolor.name if s.style and s.style.bgcolor else ""
                          for s in next(s for s in strips if text in s.text) for _ in range(s.cell_length)]
                 self.assertEqual(set(cells[30:app.wide - 1]), {ground}, "up to where the view ends")
@@ -313,8 +316,9 @@ class TestDemo(Window):
                 app.folded.clear()
                 app.draw()
                 said = set()
-                for at in list(app.shown):
+                for view, at in [(0, at) for at in app.shown] + [(1, "session-3"), (1, "session-7")]:
                     for key in ("enter", "o"):
+                        app.action_view(view)
                         app.list.highlighted = app.list.get_option_index(at)
                         await pilot.pause()
                         await pilot.press(key)
@@ -501,9 +505,9 @@ class TestSelecting(Window):
             self.assertEqual(await after("j"), "mr-2")
             self.assertEqual(await after("right_square_bracket"), "mr-3")
             self.assertEqual(await after("right_square_bracket"), "fold-others")
-            self.assertEqual(await after("G"), "fold-sessions")
-            self.assertEqual(await after("left_square_bracket"), "fold-stale")
-            self.assertEqual(await after("g"), "fold-stale", "one g waits for the second")
+            self.assertEqual(await after("G"), "fold-others")
+            self.assertEqual(await after("left_square_bracket"), "mr-3")
+            self.assertEqual(await after("g"), "mr-3", "one g waits for the second")
             self.assertEqual(await after("g"), "fold-needs")
             self.assertEqual(await after("j"), "mr-1")
         self.drive(steps)
@@ -574,7 +578,7 @@ class TestSelecting(Window):
     def test_escape_and_a_click_beside_the_rows_deselect_for_good(self):
         async def steps(app, pilot):
             lines = self.screen(app)
-            heading = next(i for i, x in enumerate(lines) if "needs you" in x)
+            heading = next(i for i, x in enumerate(lines) if "needs you \ue0b0" in x)
             places = {"below the rows": (30, len(lines) - 4), "right of them": (app.wide + 5, heading + 1),
                       "between two sections": (30, heading + 3)}
             for where, offset in [*places.items(), ("escape", None)]:
@@ -609,6 +613,159 @@ class TestSelecting(Window):
             await pilot.pause()
             self.assertEqual(app.selected(), "mr-1")
         self.drive(steps, first=None)
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestViews(Window):
+    def test_the_sessions_have_a_view_of_their_own(self):
+        source = Source()
+        source.sessions[2].update(branch="main", prompt="Go on")
+        source.sessions.append(session(12, folder=os.path.expanduser("~/site"), label="the site", name="the site"))
+
+        async def steps(app, pilot):
+            text = await self.after(app, pilot, "2")
+            self.assertEqual(list(app.heads), ["fold-elsewhere", "fold-stale"], "the project's sessions need no header")
+            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 +idle(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +!2 Bob · 1 reply · Has a Reply\n")
+            self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 +idle *\n +Elsewhere · main\n +❯ Go on\n *\n.*other projects.*\n *\n"
+                                   r" +\ue0b612  \S the site \ue0b4 +idle *\n +~/site\n", "a name is not said twice")
+            self.assertNotIn("Needs a Review", text)
+            text = await self.after(app, pilot, "1")
+            self.assertIn("Needs a Review", text)
+            self.assertNotIn("Elsewhere", text)
+        self.drive(steps, source)
+
+    def test_a_session_too_wide_is_cut(self):
+        source = Source()
+        source.sessions = [session(12, 2, "review-mr", name="x" * 300, label="l" * 300, branch="b" * 300, prompt="p" * 300)]
+
+        async def steps(app, pilot):
+            await self.after(app, pilot, "2", "j")
+            for width in (60, 90, 150):
+                await pilot.resize_terminal(width, 30)
+                await pilot.pause()
+                lines = app.line(app.shown["session-12"], lit=True).plain.split("\n")
+                self.assertEqual(len(lines), 3)
+                self.assertLessEqual(max(map(mr_inbox.cell_len, lines)), app.wide - 4)
+                self.assertRegex(lines[0], "….* idle ")
+        self.drive(steps, source)
+
+    def test_each_view_keeps_its_selection(self):
+        async def steps(app, pilot):
+            await self.after(app, pilot, "j", "tab")
+            self.assertIsNone(app.selected(), "nothing at first, here too")
+            await self.after(app, pilot, "j", "j")
+            self.assertEqual(app.selected(), "session-6")
+            for key, view, name in (("tab", 0, "mr-2"), ("shift+tab", 1, "session-6"), ("2", 1, "session-6"), ("1", 0, "mr-2")):
+                with self.subTest(key):
+                    await self.after(app, pilot, key)
+                    self.assertEqual((app.view, app.selected()), (view, name))
+            app.source.mrs.pop(1)
+            await self.after(app, pilot, "2", "r", "1")
+            self.assertIsNone(app.selected(), "that row is gone")
+        self.drive(steps)
+
+    def test_another_projects_session_can_be_gone_to(self):
+        source = Source()
+        source.sessions = [session(12, folder="/src/site")]
+
+        async def steps(app, pilot):
+            with patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump:
+                text = await self.after(app, pilot, "2", "j", "enter")
+                self.assertEqual((text.count("⏎"), jump.call_args.args[0]["tab"]), (0, "12"))
+            await self.after(app, pilot, "h")
+            self.assertEqual(app.selected(), "fold-elsewhere")
+        self.drive(steps, source)
+
+    def test_moving_among_the_sessions(self):
+        async def steps(app, pilot):
+            for keys, name in ((["2", "right_square_bracket"], "session-4"), (["h", "l", "space"], "session-4"), (["j"], "session-6"),
+                               (["right_square_bracket"], "fold-stale"), (["left_square_bracket"], "session-4"),
+                               (["G"], "fold-stale"), (["g", "g"], "session-4")):
+                with self.subTest(keys):
+                    await self.after(app, pilot, *keys)
+                    self.assertEqual(app.selected(), name)
+        self.drive(steps)
+
+    def test_enter_goes_to_the_session_and_o_to_its_mr(self):
+        async def steps(app, pilot):
+            with (patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
+                  patch.object(app, "open_url", return_value=None) as browser):
+                self.assertNotIn("⏎", await self.after(app, pilot, "2", "j", "j"), "all there is to do here")
+                await self.after(app, pilot, "enter", "o")
+                self.assertEqual(jump.call_args.args[0]["tab"], "6")
+                browser.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/2")
+        self.drive(steps)
+
+    def test_how_a_sessions_mr_ended_is_asked_once(self):
+        with (patch.object(mr_inbox.gitlab, "remote_url", return_value="git@gitlab.example:shop/web.git"),
+              patch.object(mr_inbox.inbox_local, "worktrees", return_value=[]),
+              patch.object(mr_inbox.inbox_local, "given_name", return_value="web"),
+              patch.object(mr_inbox.inbox_local, "reviews", return_value={}),
+              patch.object(mr_inbox.inbox_local, "sessions", return_value=[session(4, 9), session(5, 1), session(6)]),
+              patch.object(mr_inbox.inbox_gitlab, "open_mrs", return_value=(ME, [mr(1, ME)])),
+              patch.object(mr_inbox.inbox_gitlab, "ended", return_value={9: "merged"}) as ended):
+            source = mr_inbox.Source(os.getcwd())
+            source.ask()
+            source.ask()
+            ended.assert_called_once_with("shop/web", {9})
+            self.assertEqual(next(r["mr"] for r in source.rows() if r["id"] == "session-4"), "merged")
+
+    def test_a_click_on_a_name_goes_there(self):
+        async def steps(app, pilot):
+            for name, view in (("sessions", 1), ("MRs", 0)):
+                y, line = next((i, x) for i, x in enumerate(self.screen(app)) if " sessions" in x)
+                await pilot.click(offset=(line.index(name) + 1, y))
+                await pilot.pause()
+                self.assertEqual(app.view, view)
+        self.drive(steps)
+
+    def test_the_title_says_how_many_sessions_need_the_user(self):
+        async def steps(app, pilot):
+            for asking, rang, said, colour in ((0, 0, r"sessions \ue0b4", None), (0, 1, "sessions 1 \ue0b4", mr_inbox.YELLOW),
+                                               (1, 0, "sessions 1 \ue0b4", mr_inbox.PEACH), (1, 2, "sessions 2 \ue0b4", mr_inbox.PEACH)):
+                for i, s in enumerate(app.source.sessions):
+                    s.update(asks=i < asking, rang=i < rang)
+                app.looked([dict(r) for r in app.source.rows()])
+                await pilot.pause()
+                self.assertRegex(self.text(app).split("\n")[1], said)
+                seen = {s.style.color.name for s in app.screen._compositor.render_strips()[1] if s.style and s.style.color}
+                self.assertEqual(seen & {mr_inbox.YELLOW, mr_inbox.PEACH}, {colour} - {None})
+        self.drive(steps)
+
+    def test_a_change_on_this_machine_shows_at_once(self):
+        async def steps(app, pilot):
+            await self.after(app, pilot, "2")
+            app.compare(app.source.sign)
+            await pilot.pause(0.1)
+            app.source.sessions[2]["rang"], app.source.sign = True, 1
+            app.busy = True                              # GitLab is being asked: not now, but not forgotten
+            app.compare(app.source.sign)
+            app.busy = False
+            self.assertNotEqual(app.signs, app.source.sign)
+            app.glance()
+            await pilot.pause(0.2)
+            self.assertRegex(self.text(app), r"\ue0b68  \S tab \ue0b4 +done")
+            with patch.object(app, "look") as look:
+                app.glance()
+                await pilot.pause(0.2)
+                look.assert_not_called()
+        self.drive(steps)
+
+    def test_leaving_the_view_answers_no(self):
+        async def steps(app, pilot):
+            await self.after(app, pilot, "enter")
+            self.assertTrue(app.asked)
+            self.assertNotIn("Cancel", await self.after(app, pilot, "tab", "tab", "y"))
+            self.assertEqual(app.source.approvals, [])
+        self.drive(steps, self.updates())
+
+    def test_no_session_at_all(self):
+        source = self.updates()
+        source.stale = []
+
+        async def steps(app, pilot):
+            self.assertIn("no session is open", await self.after(app, pilot, "2", "j", "G"))
+        self.drive(steps, source)
 
 
 @unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")

@@ -17,7 +17,7 @@ ANSWER = "https://gitlab.example/shop/web/-/merge_requests/"
 
 
 class Tmux:
-    """tmux with these windows: (id, index, ask, mark, name)."""
+    """tmux with these windows: (id, index, ask, mark, name), and where given (bell, name as drawn)."""
 
     def __init__(self, *windows, refuses=()):
         self.windows, self.refuses, self.calls = windows, refuses, []
@@ -27,7 +27,8 @@ class Tmux:
         if argv[1] in self.refuses:
             return 1, "can't find window"
         if argv[1] == "list-windows":
-            return 0, "".join("\t".join([i, n, "$1", ask, mark, name]) + "\n" for i, n, ask, mark, name in self.windows)
+            return 0, "".join("\t".join([i, n, "$1", ask, mark, *(more or ("0", "")), name]) + "\n"
+                              for i, n, ask, mark, name, *more in self.windows)
         return 0, {"display-message": "$1\n", "show-options": "/opt/bin/fish\n", "new-window": "@9\n"}.get(argv[1], "")
 
 
@@ -46,10 +47,10 @@ class Files(unittest.TestCase):
 
 
 class TestSessions(Files):
-    def sessions(self, tmux, *records, now=1000, created=None):
+    def sessions(self, tmux, *records, now=1000, created=None, home=None):
         with patch.object(local, "NOTES", os.path.join(self.dir, "notes")):
-            return local.sessions(TREES, created or local.CreatedMrs("shop/web", self.dir), tmux,
-                                  list(records), alive=lambda pid: pid != 666, now=now)
+            return local.sessions(TREES, created or local.Transcripts("shop/web", self.dir), tmux,
+                                  list(records), alive=lambda pid: pid != 666, now=now, home=home)
 
     def record(self, sid, window, cwd="/src/web", **over):
         return {"sessionId": sid, "pid": 1, "tmux": f"Web:{window}.%1", "cwd": cwd, "name": sid, "status": "idle", **over}
@@ -60,10 +61,53 @@ class TestSessions(Files):
         self.assertEqual((got["tab"], got["skill"], got["iid"], got["made"], got["icon"]),
                          ("6", "review-mr", 12, False, "\U000f127b"))
 
+    def test_a_session_says_its_branch_and_since_when_its_status_holds(self):
+        tmux = Tmux(("@1", "1", "", "", "a"), ("@2", "2", "", "", "b"))
+        two, one = self.sessions(tmux, self.record("s1", "@1", "/src/web.wt/two/docs", statusUpdatedAt=1893456000000,
+                                                    promptedAt=1893452400000),
+                                 self.record("s2", "@2"))
+        self.assertEqual((two["branch"], two["since"], two["prompted"]),
+                         ("feat/2", "2030-01-01T00:00:00Z", "2029-12-31T23:00:00Z"))
+        self.assertEqual((one["branch"], one["since"], one["prompt"]), ("main", None, None), "an older Claude Code does not say")
+
     def test_other_projects_dead_sessions_and_closed_windows_are_left_out(self):
         tmux = Tmux(("@1", "1", "", "", "a"))
         self.assertEqual(self.sessions(tmux, self.record("s1", "@1", "/src/website"), self.record("s2", "@1", pid=666),
                                        self.record("s3", "@8"), {"sessionId": "s4", "pid": 1, "cwd": "/src/web"}), [])
+
+    def test_other_projects_sessions_count_in_the_same_tmux_session_only(self):
+        self.write("notes/s1", json.dumps({"review": {"skill": "review-mr", "iid": 12}}))
+        self.write("p/s1.jsonl", json.dumps({"type": "last-prompt", "lastPrompt": "Go on"}) + "\n")
+        tmux = Tmux(("@1", "1", "", "review-mr 13 990", "\U000f1a1a the site "))
+        other = self.record("s1", "@1", "/src/website")
+        got, = self.sessions(tmux, other, home="$1")
+        self.assertEqual([got[k] for k in ("folder", "label", "prompt", "iid", "skill", "branch")],
+                         ["/src/website", "the site", "Go on", None, None, None], "its MR's number is not one of ours")
+        self.assertEqual(self.sessions(tmux, other, home="$2", now=2000), [])
+        got, = self.sessions(tmux, self.record("s2", "@1"), home="$1")
+        self.assertIsNone(got["folder"])
+
+    def test_a_tab_that_rang_and_its_icon_as_the_persons_tmux_draws_it(self):
+        for ask, drawn, icon in (("", "\U000f06a9 a", "\U000f06a9"), ("", "#[bold]\U000f06a9 a", "\U000f06a9"), ("", "", "\U000f167a"),
+                                 ("1", "\U000f06a0 a", "\U000f06a0"), ("1", "", local.ASKING_ICON)):
+            with self.subTest(ask=ask, drawn=drawn):
+                got, = self.sessions(Tmux(("@1", "1", ask, "", "\U000f167a a", "1", drawn)), self.record("s1", "@1"))
+                self.assertEqual((got["rang"], got["icon"], got["label"]), (True, icon, "a"))
+
+    def test_signs_differ_once_a_tab_rings_or_a_session_changes(self):
+        self.write("s/1.json", "{}")
+        with patch.object(local.tmux, "SESSIONS", os.path.join(self.dir, "s")):
+            quiet, rang = (Tmux(("@1", "1", "", "", "a", bell, "")) for bell in "01")
+            before = local.signs(quiet)
+            self.assertEqual(local.signs(quiet), before)
+            self.assertNotEqual(local.signs(rang), before)
+            os.utime(os.path.join(self.dir, "s", "1.json"), (1, 1))
+            self.assertNotEqual(local.signs(quiet), before)
+
+    def test_the_tmux_session_of_this_window(self):
+        self.assertEqual(local.home({"TMUX_PANE": "%1"}, Tmux()), "$1")
+        self.assertIsNone(local.home({}, Tmux()))
+        self.assertIsNone(local.home({"TMUX_PANE": "%1"}, Tmux(refuses=("display-message",))))
 
     def test_a_waiting_prompt_shows_as_in_its_tab(self):
         got, = self.sessions(Tmux(("@1", "1", "1", "", "plain")), self.record("s1", "@1"))
@@ -88,7 +132,7 @@ class TestSessions(Files):
         self.assertEqual(self.sessions(tmux, self.record("s1", "@9"))[0]["iid"], 13)
 
 
-class TestCreatedMrs(Files):
+class TestTranscripts(Files):
     def said(self, *blocks):
         return json.dumps({"message": {"content": list(blocks)}}) + "\n"
 
@@ -99,27 +143,35 @@ class TestCreatedMrs(Files):
         return {"type": "tool_result", "tool_use_id": cid, "content": [{"type": "text", "text": text}]}
 
     def test_only_the_answer_to_making_one_counts(self):
-        created = local.CreatedMrs("shop/web", self.dir)
+        created = local.Transcripts("shop/web", self.dir)
         self.write("p/s.jsonl", self.said(self.call("a", command="glab mr view 5")) + self.said(self.answer("a", ANSWER + "5")))
-        self.assertIsNone(created.of("s"))
+        self.assertIsNone(created.of("s")[0])
         self.write("p/s.jsonl", self.said(self.call("b", command="git push && glab mr create --fill"))
                    + self.said(self.answer("b", ANSWER + "6")))
-        self.assertEqual(created.of("s"), 6, "read on from where the last look stopped")
+        self.assertEqual(created.of("s")[0], 6, "read on from where the last look stopped")
+
+    def test_the_users_last_prompt(self):
+        told = local.Transcripts("shop/web", self.dir)
+        for said, want in (("Fix it", "Fix it"), ("Now the docs", "Now the docs"), ("", "Now the docs")):
+            self.write("p/s.jsonl", json.dumps({"type": "last-prompt", "lastPrompt": said}) + "\n" + self.said())
+            self.assertEqual(told.of("s"), (None, want))
+        self.write("p/s.jsonl", json.dumps({"type": "last-prompt", "lastPrompt": "x" * 9000}) + "\n")
+        self.assertLess(len(told.of("s")[1]), 1000, "a pasted log is not kept")
 
     def test_the_gitlab_connector_and_another_project(self):
-        created = local.CreatedMrs("shop/web", self.dir)
+        created = local.Transcripts("shop/web", self.dir)
         self.write("p/s.jsonl", self.said(self.call("a", "mcp__gitlab__save_merge_request")) + self.said(self.answer("a", ANSWER + "7")))
         self.write("p/t.jsonl", self.said(self.call("a", "mcp__gitlab__save_merge_request"))
                    + self.said(self.answer("a", "https://gitlab.example/shop/api/-/merge_requests/8")))
-        self.assertEqual((created.of("s"), created.of("t"), created.of("none")), (7, None, None))
+        self.assertEqual((created.of("s")[0], created.of("t")[0], created.of("none")[0]), (7, None, None))
 
     def test_a_line_still_being_written_is_read_next_time(self):
-        created = local.CreatedMrs("shop/web", self.dir)
+        created = local.Transcripts("shop/web", self.dir)
         line = self.said(self.answer("a", ANSWER + "7"))
         self.write("p/s.jsonl", self.said(self.call("a", command="glab mr create")) + line[:20])
-        self.assertIsNone(created.of("s"))
+        self.assertIsNone(created.of("s")[0])
         self.write("p/s.jsonl", line[20:])
-        self.assertEqual(created.of("s"), 7)
+        self.assertEqual(created.of("s")[0], 7)
 
 
 class TestReviews(Files):

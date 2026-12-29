@@ -9,7 +9,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import inbox_rows  # noqa: E402
 from inbox_fixture import ME, at, event, mr, note, review, session, thread  # noqa: E402
-from inbox_rows import NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
+from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
 
 TREES = [{"path": "/src/web", "branch": "main"}, {"path": "/src/web.wt/two", "branch": "feat/2"}]
 
@@ -212,12 +212,53 @@ class TestRows(unittest.TestCase):
         got = inbox_rows.rows(ME, mrs, {}, [], [])
         self.assertEqual([r["verb"] for r in got], ["review", "rework", "fix", "approve"])
 
-    def test_sessions_without_an_open_mr_and_stale_worktrees_have_rows_of_their_own(self):
-        got = inbox_rows.rows(ME, [mr(2, ME)], {}, [session(4, 2, made=True), session(5, 99, "review-mr"), session(6)],
-                              [{"iid": 98, "path": "/src/web.wt/old", "dirty": True}])
+    def test_every_session_and_stale_worktree_has_a_row_of_its_own(self):
+        found = [session(12), session(4, 2, made=True), session(6, asks=True)]
+        got = inbox_rows.rows(ME, [mr(2, ME)], {}, found, [{"iid": 98, "path": "/src/web.wt/old", "dirty": True}])
         self.assertEqual([(r["section"], r["session"] and r["session"]["tab"]) for r in got],
-                         [(WAITING, "4"), (STALE, None), (SESSIONS, "5"), (SESSIONS, "6")])
-        self.assertEqual(got[1]["info"], "uncommitted changes")
+                         [(WAITING, "4"), (SESSIONS, "4"), (SESSIONS, "6"), (SESSIONS, "12"), (STALE, None)], "as the tabs are")
+        self.assertEqual(len({r["id"] for r in got}), len(got), "the MR's row and its session's are two")
+        self.assertEqual(got[-1]["info"], "uncommitted changes")
+
+    def session(self, s, *mrs, past=None):
+        return next(r for r in inbox_rows.rows(ME, mrs, {}, [s], [], past) if r["section"] == SESSIONS)
+
+    def test_a_session_says_its_mr_and_what_it_does_since_when(self):
+        got = self.session(session(4, 1, "review-mr", name="\U000f127b !1", status="busy", since=at(3), branch="main",
+                                   prompt="Go\non"), mr(1, "alice", title="Add a Page"))
+        self.assertEqual([got[k] for k in ("iid", "mr", "title", "info", "since", "branch", "prompt", "url")],
+                         [1, "Alice", "Add a Page", "working", at(3), "main", "Go on",
+                          "https://gitlab.example/shop/web/-/merge_requests/1"])
+        got = self.session(session(4, 2, made=True, name="Tidy up"), mr(2, ME, title="Tidy the Docs", reviewers=["alice"]))
+        self.assertEqual((got["iid"], got["title"], got["mr"]), (2, "Tidy up", "→ Alice"), "its own name says more")
+
+    def test_a_session_says_how_its_mr_ended(self):
+        for past, said in (({9: "merged"}, "merged"), ({9: "closed"}, "closed"), (None, "not open")):
+            got = self.session(session(4, 9, "review-mr", name="\U000f127b !9"), past=past)
+            self.assertEqual((got["iid"], got["mr"], got["title"], got["url"]), (9, said, "!9", None))
+
+    def test_a_session_that_updated_a_colleagues_mr_has_none(self):
+        got = self.session(session(4, 1, made=True), mr(1, "alice"))
+        self.assertEqual((got["iid"], got["mr"]), (None, ""))
+
+    def test_a_session_that_finished_says_so_unless_it_works_again(self):
+        for status, asks, said in (("idle", False, ("done", "done")), ("busy", False, ("", "working")), ("idle", True, ("asks", "waits for you"))):
+            got = self.session(session(4, rang=True, asks=asks, status=status))
+            self.assertEqual((got["verb"], got["info"]), said)
+
+    def test_an_idle_sessions_time_is_that_of_the_last_prompt(self):
+        for over, want in (({"status": "idle"}, at(2)), ({"status": "idle", "prompted": None}, at(5)), ({"status": "busy"}, at(5)),
+                           ({"status": "idle", "rang": True}, at(5)), ({"status": "idle", "asks": True}, at(5))):
+            with self.subTest(over):
+                self.assertEqual(self.session(session(4, **{"since": at(5), "prompted": at(2), **over}))["since"], want)
+
+    def test_another_projects_session_says_its_folder(self):
+        got, = inbox_rows.rows(ME, [], {}, [session(4, folder="/src/site", label="the site")], [])
+        self.assertEqual([got[k] for k in ("section", "label", "branch", "iid")], [ELSEWHERE, "the site", "/src/site", None])
+
+    def test_a_session_that_asks_says_only_that(self):
+        got = self.session(session(4, 1, "review-mr", asks=True, status="busy"), mr(1, "alice"))
+        self.assertEqual((got["verb"], got["info"]), ("asks", "waits for you"))
 
     def test_a_skills_session_wins_over_the_one_that_made_the_mr(self):
         r = row(mr(2, ME), None, session(4, 2, made=True), session(5, 2, "rework-mr"))

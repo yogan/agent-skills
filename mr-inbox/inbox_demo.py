@@ -5,6 +5,7 @@ The dependency updates go round for ever: their pipeline runs, they can be appro
 the merge train, they are merged, and a while later the next one is there.
 """
 import datetime
+import os
 import re
 import threading
 import time
@@ -18,6 +19,7 @@ ASK_S, APPROVE_S = 0.5, 0.8                 # how long "GitLab" takes
 RUN_S, JOIN_S, TRAIN_S, REST_S = 24, 3, 18, 12     # an update's pipeline, the wait for the train, the train, the gap
 JOBS = 12
 CLOSED_S = 40                               # when the colleague's experiment is closed
+STEP_S = 15                                 # one session works, is done, works, asks, and so on
 
 
 def following(package):
@@ -63,9 +65,6 @@ class DemoSource:
                         Update(45, "rope to v3.0.1", "patch", t - 5400, approved=t)]
         self.next = 46
         self.reviews = {31: review(), 32: review(), 33: review()}
-        self.sessions = [{**session(3, 32, "review-mr", name="Review !32"), "icon": tab.REVIEW_ICON},
-                         {**session(5, 24, "rework-mr", asks=True, name="Rework !24"), "icon": inbox_local.ASKING_ICON},
-                         {**session(7, name="Tidy the Docs"), "icon": "\U000f09ee"}]     # md-file_document_outline
         self.stale = [{"iid": 12, "path": "/src/shop.wt/review-12", "dirty": True}]
 
     def ask(self):
@@ -89,7 +88,32 @@ class DemoSource:
             inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
 
     def rows(self):
-        return None if self.mrs is None else inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions, self.stale)
+        return None if self.mrs is None else inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale, {19: "merged"})
+
+    def step(self):
+        return int((self.clock() - self.start) // STEP_S) % 4
+
+    signs = step
+
+    def sessions(self):
+        docs, agent, when = "\U000f09ee", tab.AGENT_ICON, self.when     # md-file_document_outline
+        step, into = self.step(), (self.clock() - self.start) % STEP_S
+        return [session(3, 32, "review-mr", label="search suggestions", name="!32", icon=tab.REVIEW_ICON, branch="main", since=when(2),
+                        prompt="/review-mr !32"),
+                session(4, 25, made=True, label="basket warning", name="Warn before a basket expires", icon=agent, branch="feat/25", since=when(4),
+                        prompt="Looks good, open the MR and ask Alice and Bob for a review"),
+                session(5, 24, "rework-mr", asks=True, label="voucher texts", name="!24", icon=inbox_local.ASKING_ICON, branch="feat/24",
+                        since=when(0.4), prompt="Yes, but keep the old message for vouchers that have expired"),
+                session(6, asks=step == 3, rang=step == 1, label="search engines", name="Compare two search engines", branch="feat/search",
+                        icon=(agent, "\U000f06a9", agent, inbox_local.ASKING_ICON)[step],     # md-robot
+                        status="idle" if step == 1 else "busy", since=when(into / 3600),
+                        prompt="Try both on last month's searches and show me where they differ, one table is enough"),
+                session(7, label="Tidy the docs", name="Tidy the docs", icon=docs, branch="main", since=when(26),
+                        prompt="What did we want to do about the outdated pictures?"),
+                session(8, 19, made=True, label="gift wrapping", name="Offer gift wrapping at the checkout", icon=agent, branch="feat/19",
+                        since=when(70), prompt="Merge it once it is green"),
+                session(9, label="dotfiles", name="Clean up the shell configuration", icon=tab.SKILLS_ICON,
+                        folder=os.path.expanduser("~/dotfiles"), since=when(3), prompt="Which of these aliases do I still use?")]
 
     @staticmethod
     def when(hours):

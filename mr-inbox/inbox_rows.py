@@ -8,8 +8,8 @@ import re
 
 from lib.mr_common import first_name, instant
 
-NEEDS, PROGRESS, WAITING, OTHERS, STALE, SESSIONS = (
-    "needs", "progress", "waiting", "others", "stale", "sessions")
+NEEDS, PROGRESS, WAITING, OTHERS = "needs", "progress", "waiting", "others"
+SESSIONS, ELSEWHERE, STALE = "sessions", "elsewhere", "stale"      # of other projects; the worktrees left behind
 # What there is to do, in the order the rows come in: people who wait on the user first, the
 # user's own MRs next, dependency updates last.
 ORDER = ("review", "re-review", "rework", "fix", "merge", "conflict", "approve")
@@ -17,6 +17,7 @@ ORDER = ("review", "re-review", "rework", "fix", "merge", "conflict", "approve")
 TRAIN = "merge train"
 
 _BUMP = re.compile(r"^\w+(\([^)]*\))?!?: (update|bump) (dependency )?", re.I)
+_ICONS = re.compile("[\ue000-\uf8ff\U000f0000-\U0010ffff]")      # a Nerd Font's, as a session's name starts with
 _SIZES = ("major", "minor", "patch")
 # A pipeline that will still say something, without anybody doing anything.
 _RUNNING = ("CREATED", "WAITING_FOR_RESOURCE", "PREPARING", "WAITING_FOR_CALLBACK", "PENDING", "RUNNING")
@@ -253,19 +254,48 @@ def mr_row(mr, me, review, sessions):
             "details": _details(mr, me, threads, approvers, session)}
 
 
-def rows(me, mrs, reviews, sessions, stale):
-    """Every row, in the order shown within its section."""
-    found = [mr_row(mr, me, reviews.get(int(mr["iid"])), sessions) for mr in mrs]
-    shown = {r["session"]["window"] for r in found if r["session"]}
-    blank = {"verb": "", "owner": "", "who": "", "since": None, "progress": None, "broken": False, "session": None,
-             "url": None, "branch": None, "draft": False, "details": []}
-    found += [{**blank, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
+_BLANK = {"verb": "", "owner": "", "who": "", "since": None, "progress": None, "broken": False, "session": None,
+          "url": None, "branch": None, "draft": False, "details": []}
+_STATUS = {"busy": "working", "shell": "shell running"}     # Claude Code's words that say too little
+
+
+def _doing(s):
+    """What a session does, as (verb, words). One that finished says so until it was looked at."""
+    if s["asks"]:
+        return "asks", "waits for you"
+    if s["rang"] and s["status"] not in _STATUS:
+        return "done", "done"
+    return "", _STATUS.get(s["status"], s["status"])
+
+
+def session_row(s, mrs, past):
+    """A session's own row; `mrs` are the rows of the open MRs by number, `past` how others ended."""
+    iid, mr = s["iid"], mrs.get(s["iid"])
+    if mr and s["made"] and mr["owner"] != "me":     # it only updated that one, see _session_of
+        iid = mr = None
+    verb, info = _doing(s)
+    # One time, the one of use: how long it works or keeps the user waiting, but of an idle one how
+    # long ago the user was at it, as it may have woken up by itself since.
+    since = s["prompted"] or s["since"] if info == "idle" else s["since"]
+    said = [mr["who"] if mr["owner"] == "human" else "", mr["info"]] if mr else [past.get(iid, "not open")] if iid else []
+    return {**_BLANK, "id": f"session-{s['window'][1:]}", "iid": iid, "session": s,
+            "section": ELSEWHERE if s["folder"] else SESSIONS, "label": one_line(s["label"]),
+            "verb": verb, "owner": mr["owner"] if mr else "", "url": mr["url"] if mr else None,
+            # A skill names its session after the MR's number, which the row has already.
+            "title": mr["title"] if mr and s["skill"] else _ICONS.sub("", one_line(s["name"])).strip(),
+            "info": info, "since": since,
+            "mr": " · ".join(x for x in said if x), "branch": one_line(s["folder"] or s["branch"] or ""), "prompt": one_line(s["prompt"] or "")}
+
+
+def rows(me, mrs, reviews, sessions, stale, past=None):
+    """Every row, in the order shown within its section: the sessions in that of their tmux tabs."""
+    found = sorted((mr_row(mr, me, reviews.get(int(mr["iid"])), sessions) for mr in mrs),
+                   key=lambda r: (ORDER.index(r["verb"]) if r["verb"] in ORDER else len(ORDER), r["owner"] == "bot"))
+    known = {r["iid"]: r for r in found}
+    found += [session_row(s, known, past or {}) for s in sorted(sessions, key=lambda s: (s["tmux"], int(s["tab"])))]
+    found += [{**_BLANK, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
                "info": "uncommitted changes" if t["dirty"] else ""} for t in stale]
-    found += [{**blank, "id": f"session-{s['window'][1:]}", "iid": None, "section": SESSIONS,
-               "title": one_line(s["name"]), "info": s["status"], "session": s}
-              for s in sessions if s["window"] not in shown]
-    return sorted(found, key=lambda r: (ORDER.index(r["verb"]) if r["verb"] in ORDER else len(ORDER),
-                                        r["owner"] == "bot"))
+    return found
 
 
 def action(row, trees):

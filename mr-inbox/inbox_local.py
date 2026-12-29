@@ -12,6 +12,8 @@ Which MR a session is about is known from three places, the surest first:
    own `pr` status is no help: it is the MR of the branch checked out, so every session in one
    checkout shows the same.
 """
+import contextlib
+import datetime
 import glob
 import json
 import os
@@ -112,8 +114,8 @@ def stale_worktrees(trees, known, open_iids, run=_run):
 # ---------------------------------------------------------------- sessions
 
 
-class CreatedMrs:
-    """The MR each session created. A transcript grows to tens of megabytes and only ever at its
+class Transcripts:
+    """What each session's transcript tells: the MR it created, and the user's last prompt. A transcript grows to tens of megabytes and only ever at its
     end, so each look reads on from where the last one stopped."""
 
     def __init__(self, project, root=None):
@@ -122,12 +124,13 @@ class CreatedMrs:
         self.seen = {}
 
     def of(self, session):
+        """(the MR's number, the prompt), each None where there is none."""
         s = self.seen.get(session)
         if s is None:
             paths = glob.glob(os.path.join(glob.escape(self.root), "*", f"{glob.escape(session)}.jsonl"))
             if not paths:
-                return None
-            s = self.seen[session] = {"path": paths[0], "at": 0, "calls": set(), "iid": None}
+                return None, None
+            s = self.seen[session] = {"path": paths[0], "at": 0, "calls": set(), "iid": None, "prompt": None}
         try:
             with open(s["path"], "rb") as fh:
                 fh.seek(s["at"])
@@ -138,9 +141,13 @@ class CreatedMrs:
                     self._line(s, raw)
         except OSError:
             pass
-        return s["iid"]
+        return s["iid"], s["prompt"]
 
     def _line(self, s, raw):
+        if b'"last-prompt"' in raw[:100]:            # written after every turn, so the last one counts
+            with contextlib.suppress(ValueError, AttributeError):
+                s["prompt"] = str(json.loads(raw).get("lastPrompt") or "")[:500] or s["prompt"]
+            return
         if (b"save_merge_request" not in raw and b"mr create" not in raw
                 and not any(c.encode() in raw for c in s["calls"])):
             return
@@ -164,15 +171,27 @@ class CreatedMrs:
 
 
 def _windows(run):
+    """Every tmux window by its id. `bell`: something in it finished and nobody has looked since.
+    `drawn`: its name as the person's tmux config draws it, where that sets `@agent_tab`."""
     fields = "\t".join(["#{window_id}", "#{window_index}", "#{session_id}", "#{@agent_ask}",
-                        f"#{{{MARK_OPT}}}", "#{window_name}"])
+                        f"#{{{MARK_OPT}}}", "#{window_bell_flag}", "#{E:@agent_tab}", "#{window_name}"])
     rc, out = run(["tmux", "list-windows", "-a", "-F", fields])
     found = {}
     for line in out.splitlines() if rc == 0 else ():
-        parts = line.split("\t", 5)
-        if len(parts) == 6:
-            found[parts[0]] = dict(zip(("id", "index", "session", "ask", "mark", "name"), parts))
+        parts = line.split("\t", 7)
+        if len(parts) == 8:
+            found[parts[0]] = dict(zip(("id", "index", "session", "ask", "mark", "bell", "drawn", "name"), parts))
     return found
+
+
+def signs(run=_run):
+    """Something that differs once a session starts, stops, asks, or was looked at: one tmux call
+    and a look at some file times, cheap enough for every second."""
+    changed = {}
+    for path in glob.glob(os.path.join(glob.escape(tmux.SESSIONS), "*.json")):
+        with contextlib.suppress(OSError):
+            changed[path] = os.stat(path).st_mtime_ns
+    return _windows(run), changed
 
 
 def _marked(window):
@@ -193,16 +212,47 @@ def _alive(pid):
 
 def _icon(window):
     """The window's icon as its tab shows it (lib/tab.py), so a row and its tab look alike."""
-    if window["ask"]:
+    if window["ask"] and not window["drawn"]:
         return ASKING_ICON
-    name = window["name"]
+    name = re.sub(r"#\[[^]]*\]", "", window["drawn"]) or window["name"]
     return name[0] if name and ord(name[0]) >= 0xE000 else tab.AGENT_ICON
 
 
-def sessions(trees, created, run=_run, records=None, alive=_alive, now=None):
-    """The project's Claude Code sessions that sit in a tmux window: {"window", "tab", "tmux",
-    "icon", "asks", "name", "status", "skill", "iid", "made"}. `made`: the MR is one the
-    session created, not one a skill works through in it."""
+def _label(window):
+    """The tab's name without its icon."""
+    return "".join(c for c in window["name"] if ord(c) < 0xE000).strip()
+
+
+def _iso(ms):
+    """Claude Code's time, in milliseconds, as GitLab writes one; None where there is none."""
+    if not isinstance(ms, (int, float)) or ms <= 0:
+        return None
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _branch(here, trees):
+    """The branch checked out in the worktree around the folder `here`."""
+    around = [(len(root), t.get("branch")) for t in trees
+              if here.startswith(root := os.path.realpath(t["path"]) + os.sep)]
+    return max(around, key=lambda x: x[0])[1] if around else None
+
+
+def home(env=None, run=_run):
+    """The tmux session this window is in, or None."""
+    pane = (os.environ if env is None else env).get("TMUX_PANE")
+    rc, out = run(["tmux", "display-message", "-p", "-t", pane, "#{session_id}"]) if pane else (1, "")
+    return out.strip() or None if rc == 0 else None
+
+
+def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None, home=None):
+    """The project's Claude Code sessions that sit in a tmux window, and those of other projects
+    in the tmux session `home`: {"window", "tab", "tmux", "label", "folder", "icon", "asks",
+    "rang", "name", "status", "since", "prompted", "branch", "prompt", "skill", "iid", "made"}. `rang`: it finished
+    and nobody has looked at it since. `since`:
+    when it got that status. `prompted`: when the user last said something to it. `label`: the tab's name. `folder`: where one of another
+    project runs, None for this one's; the number of its MR would be that project's, so it has
+    none. `made`: the MR is one the session created, not one a skill works
+    through in it."""
     records = tmux._records() if records is None else records
     now = time.time() if now is None else now
     windows, roots = _windows(run), [os.path.realpath(t["path"]) + os.sep for t in trees]
@@ -212,30 +262,35 @@ def sessions(trees, created, run=_run, records=None, alive=_alive, now=None):
         m = re.search(r":(@\d+)\.%\d+$", str(r.get("tmux") or ""))
         window = windows.get(m[1]) if m else None
         here = os.path.realpath(str(r.get("cwd") or os.sep)) + os.sep
-        if not window or not here.startswith(tuple(roots)) or not alive(r.get("pid")):
+        ours = here.startswith(tuple(roots))
+        if not window or not (ours or home and window["session"] == home) or not alive(r.get("pid")):
             continue
         # A conversation moved to the background goes on under an id of its own, while the
         # record with the window stays that of the viewer it left behind (lib/tmux.py).
         shown = background.get(str(r.get("parkedJobId") or ""), r)
         sid = str(shown.get("sessionId") or "")
         note = _json(os.path.join(NOTES, sid)).get("review") if sid else None
-        note, mark = note if isinstance(note, dict) else {}, _marked(window)
+        note, mark = note if ours and isinstance(note, dict) else {}, _marked(window) if ours else None
         skill = note.get("skill") if note.get("skill") in SKILLS else None
         iid = note.get("iid") if skill else None
         if not iid and mark:
             skill, iid = mark[:2]
-        made = None if iid else created.of(sid) if sid else None
+        made, prompt = transcripts.of(sid) if sid else (None, None)
+        made = made if ours and not iid else None
         taken.add(window["id"])
         found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
-                      "icon": _icon(window), "asks": bool(window["ask"]),
+                      "label": _label(window), "folder": None if ours else here.rstrip(os.sep) or os.sep,
+                      "icon": _icon(window), "asks": bool(window["ask"]), "rang": window["bell"] == "1",
                       "name": shown.get("name") or window["name"], "status": shown.get("status") or "",
+                      "since": _iso(shown.get("statusUpdatedAt")),
+                      "prompted": _iso(shown.get("promptedAt")), "branch": _branch(here, trees), "prompt": prompt,
                       "skill": skill, "iid": iid or made, "made": bool(made)})
     for window in windows.values():
         mark = _marked(window)
         if mark and window["id"] not in taken and now - mark[2] < STARTING_S:
             found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
-                          "icon": _icon(window), "asks": False, "name": window["name"],
-                          "status": "starting", "skill": mark[0], "iid": mark[1], "made": False})
+                          "label": _label(window), "folder": None, "icon": _icon(window), "asks": False, "rang": False, "name": window["name"],
+                          "status": "starting", "since": None, "prompted": None, "branch": None, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False})
     return found
 
 

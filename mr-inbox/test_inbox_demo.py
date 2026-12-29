@@ -9,7 +9,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import inbox_demo  # noqa: E402
 import inbox_rows  # noqa: E402
-from inbox_demo import CLOSED_S, JOIN_S, REST_S, RUN_S, TRAIN_S  # noqa: E402
+from inbox_demo import CLOSED_S, JOIN_S, REST_S, RUN_S, STEP_S, TRAIN_S  # noqa: E402
 
 
 class TestDemo(unittest.TestCase):
@@ -28,7 +28,7 @@ class TestDemo(unittest.TestCase):
         rows = self.after(0).values()
         self.assertEqual({r["section"] for r in rows}, {
             inbox_rows.NEEDS, inbox_rows.PROGRESS, inbox_rows.WAITING, inbox_rows.OTHERS, inbox_rows.STALE,
-            inbox_rows.SESSIONS})
+            inbox_rows.SESSIONS, inbox_rows.ELSEWHERE})
         self.assertLessEqual(set(inbox_rows.ORDER), {r["verb"] for r in rows if r["section"] == inbox_rows.NEEDS})
 
     def test_an_approved_update_rides_the_train_is_merged_and_the_next_one_comes(self):
@@ -45,6 +45,11 @@ class TestDemo(unittest.TestCase):
         new = next(r for r in self.after(REST_S).values() if r["title"] == "paddle to v4.3")
         self.assertEqual((new["section"], inbox_rows.approvable(new)), (inbox_rows.WAITING, False))
         self.assertTrue(inbox_rows.approvable(self.after(RUN_S)[new["id"]]))
+
+    def test_a_session_works_is_done_and_asks_and_each_is_a_sign(self):
+        seen = [(self.after(STEP_S * (n > 0))["session-6"]["info"], self.source.signs()) for n in range(5)]
+        self.assertEqual([info for info, _ in seen], ["working", "done", "working", "waits for you", "working"])
+        self.assertTrue(all(a[1] != b[1] for a, b in zip(seen, seen[1:])), seen)
 
     def test_one_is_closed(self):
         self.assertIn("mr-34", self.after(0))

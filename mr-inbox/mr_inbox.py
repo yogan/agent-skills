@@ -9,7 +9,7 @@
     mr_inbox.py --demo        # an invented project to play with; nothing real is read or done
 
 Meant to stay open in a tmux window: it asks GitLab once a minute (more often while an MR is on
-its way in) and looks at the local sessions every few seconds. No session starts but on Enter,
+its way in) and looks at the local sessions every few seconds. A second view lists those. No session starts but on Enter,
 and nothing is written to GitLab but an approval, on Enter and then y.
 README.md says what each row means; the rules are in inbox_rows.py.
 """
@@ -35,11 +35,12 @@ from textual.widgets.option_list import Option  # noqa: E402
 import inbox_gitlab  # noqa: E402
 import inbox_local  # noqa: E402
 import inbox_rows  # noqa: E402
-from inbox_rows import NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
+from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
 from lib import gitlab, tab  # noqa: E402
 from lib.mr_common import instant  # noqa: E402
 
 GITLAB_S, LOCAL_S = 60, 5       # how often each side is asked
+SIGNS_S = 1                     # ...and how often this machine whether anything changed, to look at once
 DEMO_S = 3                      # the demo's invented GitLab is always asked this often
 MERGING_S = 15                  # ...and GitLab while an MR is on its way in, a matter of minutes
 
@@ -68,17 +69,19 @@ DETAIL = {"branch": "\U000f062c",       # md-source_branch
           "threads": "\U000f0861",      # md-comment_text_multiple_outline
           "activity": "\U000f0150"}     # md-clock_outline
 # What takes a colour of its own: a conflict is work to do, nothing that broke.
-TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN}
+TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks": PEACH, "done": YELLOW}
 STARTS = {"re-review": "resume review", "rework": "start rework"}
 # Not Enter: what it does depends on the row, and its section's header says it.
-KEYS = [("o", "open in the browser"), None,
+KEYS = [("1 2", "MRs, sessions"), ("tab", "the other one of them"), None,
+        ("o", "open in the browser"), None,
         ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut: details or a section"), ("space", "the same, either way"), ("esc", "select nothing"), None,
         ("r", "ask GitLab now"), ("q", "quit")]
 
-SECTIONS = [(NEEDS, "needs you"), (PROGRESS, "in progress"), (WAITING, "waiting")]
-FOLDABLE = [(OTHERS, "other MR"), (STALE, "stale worktree"), (SESSIONS, "other session")]
-FOLDS = {section for section, _ in FOLDABLE}       # shut until opened, and quieter than the others
+# What the window switches between: its name, and the sections in it. One without a name has no header.
+VIEWS = [("MRs", [(NEEDS, "needs you"), (PROGRESS, "in progress"), (WAITING, "waiting"), (OTHERS, "other MR")]),
+         ("sessions", [(SESSIONS, ""), (ELSEWHERE, "other projects"), (STALE, "stale worktree")])]
+FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
 
 # md-chevron_right_circle_outline and its _down_ twin: one outline for both, so that neither is
 # drawn smaller than the other, as two bare chevrons are in a terminal's narrow cells.
@@ -125,6 +128,19 @@ def block(label, colour, ground, beside):
             .append(f" {beside}", SUBTEXT))
 
 
+def pill(n, name, on, need, colour):
+    """A view's name in the title line, drawn as a tmux tab: its key, the view shown (`on`)
+    brighter, and in `colour` how many in it `need` the user. A click goes there."""
+    cap, ground = colour if need else MAUVE if on else SURFACE2, SURFACE1 if on else SURFACE0
+    def style(rule):
+        return Style.parse(rule) + Style(meta={"view": n - 1})
+    t = (Text().append("\ue0b6", style(cap)).append(f"{n} ", style(f"{CRUST if need or on else TEXT} on {cap}"))
+         .append(f" {name}", style(f"{'bold ' + TEXT if on else SUBTEXT} on {ground}")))
+    if need:
+        t.append(f" {need}", style(f"bold {colour} on {ground}"))
+    return t.append(" ", style(f"on {ground}")).append("\ue0b4", style(ground))
+
+
 def button(icon, label, key, look, answer):
     """A button like those on the review cards, its key behind the label as a menu shows one; a
     click on it runs the app's `action_<answer>`."""
@@ -137,14 +153,20 @@ def button(icon, label, key, look, answer):
 
 def end(session, icon, colour):
     """What a row ends with, in END columns: its session's tmux tab in small (number and icon,
-    peach while it asks), else `icon`. The icons of both stand in one column, the tab's number
+    see `tmux_tab`), else `icon`. The icons of both stand in one column, the tab's number
     before it."""
     if not session:
         return Text(" " * (END - 3)).append(f"{icon}  ", colour)
-    cap = PEACH if session["asks"] else OVERLAY2
-    t = Text(" " * max(0, 3 - len(session["tab"]))).append("\ue0b6", cap)
-    t.append(f"{session['tab']} ", f"{CRUST} on {cap}")
-    return t.append(f" {session['icon']} ", f"{TEXT} on {SURFACE0}").append("\ue0b4", SURFACE0)
+    return Text(" " * max(0, 3 - len(session["tab"]))).append_text(tmux_tab(session))
+
+
+def tmux_tab(session, label=""):
+    """A session's tmux tab as tmux draws it: peach while the session asks, yellow once it
+    finished and until it was looked at."""
+    cap = PEACH if session["asks"] else YELLOW if session["rang"] else OVERLAY2
+    t = Text().append("\ue0b6", cap).append(f"{session['tab']} ", f"{CRUST} on {cap}")
+    t.append(f" {session['icon']} " + (f"{label} " if label else ""), f"{TEXT} on {SURFACE0}")
+    return t.append("\ue0b4", SURFACE0)
 
 
 def beside(r, colour, rest):
@@ -180,10 +202,11 @@ class Source:
         self.trees = inbox_local.worktrees()
         folder = self.trees[0]["path"] if self.trees else self.path
         self.name = inbox_local.given_name() or os.path.basename(folder)
-        self.created = inbox_local.CreatedMrs(self.path)
+        self.transcripts, self.home = inbox_local.Transcripts(self.path), inbox_local.home()
         self.me, self.mrs, self.stale = None, None, []
         self.reading = threading.Lock()
         self.ended = {}                          # MR -> how it ended, of those gone since last asked
+        self.past = {}                           # the same of the sessions' MRs, kept
         self.done = {}                           # MR -> (commit approved here, when)
 
     def ask(self):
@@ -197,6 +220,17 @@ class Source:
         self.trees = inbox_local.worktrees()
         self.stale = inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug),
                                                  {int(m["iid"]) for m in self.mrs})
+        past = {s["iid"] for s in self.sessions()} - {None, *self.past, *(int(m["iid"]) for m in self.mrs)}
+        if past:
+            with contextlib.suppress(inbox_gitlab.Unavailable):
+                self.past.update(inbox_gitlab.ended(self.path, past))
+
+    def signs(self):
+        return inbox_local.signs()
+
+    def sessions(self):
+        with self.reading:           # one at a time: `transcripts` reads each one on
+            return inbox_local.sessions(self.trees, self.transcripts, home=self.home)
 
     def approve(self, row):
         why = inbox_gitlab.approve(self.path, row["iid"], row["head"])
@@ -211,15 +245,24 @@ class Source:
         # Only for as long as GitLab may not say so itself: after that, its word alone counts.
         fresh = {i: head for i, (head, at) in self.done.copy().items() if time.monotonic() - at < GITLAB_S}
         inbox_rows.approve_at_once(self.mrs, self.me, fresh)
-        with self.reading:           # one at a time: `created` reads each transcript on
-            return inbox_rows.rows(self.me, self.mrs, inbox_local.reviews(self.slug),
-                                   inbox_local.sessions(self.trees, self.created), self.stale)
+        return inbox_rows.rows(self.me, self.mrs, inbox_local.reviews(self.slug), self.sessions(), self.stale, self.past)
+
+
+class Head(Static):
+    """The title line; a click on a view's name goes there."""
+
+    def on_click(self, event):
+        view = event.style.meta.get("view")
+        if view is not None:
+            event.stop()
+            self.app.action_view(view)
 
 
 class Rows(OptionList):
     """The list. A click looks, it never acts: it selects a row or a section's header and opens
     or shuts it; beside them all it deselects. Textual's own click is Enter, which
     starts sessions."""
+    BINDINGS = [("tab,shift+tab", "app.other_view")]        # here, as the screen's own would come before the app's
 
     def on_click(self, event):
         event.prevent_default()
@@ -280,7 +323,7 @@ class Inbox(App):
     BINDINGS = [("q", "quit"), ("j", "down"), ("k", "up"), ("g", "top"), ("G,upper_g", "end"),
                 ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
                 ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
-                ("o", "browser"), ("r", "refresh"), ("escape", "deselect"),
+                ("1", "view(0)"), ("2", "view(1)"), ("o", "browser"), ("r", "refresh"), ("escape", "deselect"),
                 ("y", "yes"), ("n", "no"), ("question_mark", "help")]
     ENABLE_COMMAND_PALETTE = False
 
@@ -291,6 +334,7 @@ class Inbox(App):
         self.error, self.at = "", ""
         self.longest = 40                        # the longest title so far, and at least this
         self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
+        self.signs, self.glancing = None, False  # this machine's as of the last look
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
@@ -298,10 +342,11 @@ class Inbox(App):
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.approving, self.again = None, False     # the id of the row being approved
+        self.view, self.left = 0, {}             # the view shown, and what was selected in the others
         self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
 
     def compose(self):
-        yield Static(id="head")
+        yield Head(id="head")
         yield Rows(id="list")
         yield Static(id="foot")
 
@@ -314,6 +359,7 @@ class Inbox(App):
         self.set_interval(DEMO_S if self.demo else GITLAB_S, self.action_refresh)
         self.set_interval(MERGING_S, self.hurry)
         self.set_interval(LOCAL_S, self.look)
+        self.set_interval(SIGNS_S, self.glance)
         self.set_interval(0.1, self.spin)
 
     def on_resize(self):
@@ -365,10 +411,30 @@ class Inbox(App):
             self.action_refresh()
 
     def look(self):
-        """This machine only: a session started, asks, or is gone."""
-        if not (self.busy or self.looking or self.rows is None):
-            self.looking = True
-            self.aside(self.look_around)
+        """This machine only: a session started, asks, or is gone. Whether it could."""
+        if self.busy or self.looking or self.rows is None:
+            return False
+        self.looking = True
+        self.aside(self.look_around)
+        return True
+
+    def glance(self):
+        """Look at once where anything changed since the last time."""
+        if not self.glancing:
+            self.glancing = True
+            self.aside(self.read_signs)
+
+    def read_signs(self):
+        try:
+            self.back(self.compare, self.source.signs())
+        except Exception:  # noqa: BLE001, S110 — the next look comes anyway
+            pass
+        finally:
+            self.glancing = False
+
+    def compare(self, signs):
+        if signs != self.signs and self.look():      # else it is still new the next time
+            self.signs = signs
 
     def look_around(self):
         try:
@@ -402,6 +468,8 @@ class Inbox(App):
     def line(self, r, lit=False):
         """One row as text: the number and the title stand out, the number in the colour of whose
         MR it is, and the rest is gray. On the selected row (`lit`) each gray is a step brighter."""
+        if "prompt" in r:
+            return self.session_line(r, lit)
         dull = r["section"] in FOLDS
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY1, SUBTEXT1) if dull else (OVERLAY2, SUBTEXT)
         own = calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
@@ -433,6 +501,26 @@ class Inbox(App):
             faded(t, 1 - left ** 2)              # quick at first, then settling
         return t
 
+    def session_line(self, r, lit):
+        """A session's lines: its tmux tab and what it does; its MR, title and branch; and the last
+        thing the user said to it."""
+        soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
+        full, left = self.wide - 6, " " * LEFT
+        t = Text(no_wrap=True, overflow="crop").append_text(tmux_tab(r["session"], fit(r["label"], min(cell_len(r["label"]), 30))))
+        t.truncate(full - INFO - 6, overflow="ellipsis", pad=True)
+        t.append(" ").append_text(beside(r, TINT.get(r["verb"], calm), soft)).append(f" {ago(r['since']):>4}", soft)
+        about = Text(left)
+        if r["iid"]:
+            about.append(f"!{r['iid']} ", "bold " + OWNER.get(r["owner"], calm))
+        where = r["branch"].replace(os.path.expanduser("~"), "~") if r["section"] == ELSEWHERE else r["branch"]
+        said = [(r["mr"], soft), (r["title"] if r["title"] != r["label"] else "", TEXT), (where, soft)]
+        about.append_text(Text(" · ", soft).join(Text(x, colour) for x, colour in said if x))
+        lines = [about, Text(f"{left}❯ ", soft).append(r["prompt"], calm)] if r["prompt"] else [about]
+        for line in lines:
+            line.truncate(full, overflow="ellipsis")
+            t.append("\n").append_text(line)
+        return t
+
     def over_the_end(self, t, end):
         """The row `t` with `end` over the right end of its last line, so that it gets no taller.
         All that is beside the title goes for it: half a word would look broken."""
@@ -452,7 +540,7 @@ class Inbox(App):
             del self.leaving[name]
         for r in self.rows or []:
             how = self.source.ended.get(r["iid"])
-            if r["id"] not in now and r["section"] not in FOLDS and how:
+            if r["id"] not in now and r["id"].startswith("mr-") and r["section"] not in FOLDS and how:
                 self.leaving[r["id"]] = inbox_rows.ended(r, how), above, time.monotonic()
                 self.unfolded.discard(r["id"])   # its details are of before
                 self.fader = self.fader or self.set_interval(1 / 30, self.fade)
@@ -498,7 +586,7 @@ class Inbox(App):
         t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
         t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}" if shut else "", f"{TEXT} on {beside}")
         row, does = self.current(), Text()
-        if row and name == f"fold-{row['section']}":
+        if row and name == f"fold-{row['section']}" and "prompt" not in row:      # a session can only be gone to
             what = self.does()
             if what:
                 does.append(f"   {what} ", f"{SUBTEXT} on {beside}").append("⏎", f"bold {TEXT} on {beside}")
@@ -522,22 +610,31 @@ class Inbox(App):
                 if r["section"] == section:
                     self.shown[r["id"]] = r
                     options.append(Option(self.line(r), id=r["id"]))
+                    if "prompt" in r:               # of several lines each
+                        options.append(gap)
 
-        for section, label in [*SECTIONS, *FOLDABLE] if self.rows is not None else ():
+        for section, label in VIEWS[self.view][1] if self.rows is not None else ():
             here = [r for r in rows if r["section"] == section]
             n = sum(r["id"] not in self.leaving for r in here)
-            if here or section == NEEDS:
+            if not label:
+                add(section)
+            elif here or section == NEEDS:
                 shut = section in self.folded
                 colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else GREEN)
                 name = f"fold-{section}"
                 self.heads[name] = (label + "s" * (section in FOLDS and n > 1), colour, n, shut)
                 options.append(Option(self.header(name), id=name))
                 if not shut:
+                    if section == ELSEWHERE:
+                        options.append(gap)
                     add(section)
                     if not here:
                         clear = "nothing, all clear".center(self.wide - 3).rstrip()    # 3: the list's padding
                         options.append(Option(Text(clear, GREEN), disabled=True))
-                options.append(gap)
+                if options[-1] is not gap:
+                    options.append(gap)
+        if self.rows is not None and not options:
+            options.append(Option(Text("no session is open".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
         # The selection stays with its row wherever that moved to, and near its place where the
         # row is gone.
         was, row = self.list.highlighted, self.list.highlighted_option
@@ -570,10 +667,15 @@ class Inbox(App):
     def bars(self):
         icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
+        wanting = [r["verb"] for r in self.rows or [] if r["verb"] in ("asks", "done")]
+        for i, (name, sections) in enumerate(VIEWS):
+            head.append(" " if i else "   ").append_text(
+                pill(i + 1, name, i == self.view, len(wanting) if SESSIONS in dict(sections) else 0,
+                     PEACH if "asks" in wanting else YELLOW))
         if self.error:
-            head.append(f"  {fit(self.error, min(self.wide - 45, cell_len(self.error)))}", RED)
-            if self.rows is not None:
-                head.append(f"  as of {self.at}", OVERLAY1)
+            since = f"  as of {self.at}" if self.rows is not None else ""
+            room = self.wide - 4 - head.cell_len - 2 - len(since)        # 4: the line's padding
+            head.append(f"  {fit(self.error, max(8, min(room, cell_len(self.error))))}", RED).append(since, OVERLAY1)
         elif self.rows is None:
             head.append("  asking GitLab", OVERLAY1)
         self.head.update(head)
@@ -719,6 +821,21 @@ class Inbox(App):
         self.light()
         self.bars()
 
+    def action_view(self, view):
+        """Show another view, with what was selected there when it was left."""
+        if view == self.view:
+            return
+        self.left[self.view] = self.selected()
+        self.view, self.asked, self.said = view, None, ""
+        self.list.highlighted, self.deselected = None, True
+        self.draw()
+        back = self.left.get(view)
+        if back in self.shown or back in self.heads:
+            self.list.highlighted = self.list.get_option_index(back)
+
+    def action_other_view(self):
+        self.action_view(1 - self.view)
+
     def action_down(self):
         if self.list.highlighted is None and self.shown:     # the first row, not the header above it
             self.list.highlighted = self.list.get_option_index(next(iter(self.shown)))
@@ -742,7 +859,7 @@ class Inbox(App):
         """To the first row of the next or previous section, or its header where no row shows."""
         ids = [self.list.get_option_at_index(i).id for i in range(self.list.option_count)]
         starts = [i + (ids[i + 1:i + 2] != [] and ids[i + 1] in self.shown)
-                  for i, name in enumerate(ids) if name in self.heads]
+                  for i, name in enumerate(ids) if name in self.heads or i == 0 and name in self.shown]
         at = -1 if self.list.highlighted is None else self.list.highlighted
         ahead = [i for i in starts if i > at] if step > 0 else [i for i in reversed(starts) if i < at]
         if ahead:
@@ -766,7 +883,7 @@ class Inbox(App):
             self.unfolded.add(r["id"])
         elif r and not wide and r["id"] in self.unfolded:
             self.unfolded.discard(r["id"])
-        elif r and not wide:
+        elif r and not wide and f"fold-{r['section']}" in self.heads:
             self.list.highlighted = self.list.get_option_index(f"fold-{r['section']}")
             self.folded.add(r["section"])
         self.draw()
