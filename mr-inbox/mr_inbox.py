@@ -45,6 +45,7 @@ from lib.mr_common import instant  # noqa: E402
 GITLAB_S, LOCAL_S = 60, 5       # how often each side is asked
 SIGNS_S = 1                     # ...and how often this machine whether anything changed, to look at once
 RELEASES_S = 300                # ...and the project's own command for its releases
+RELEASING_S, GIVEN_UP_S = 60, 3600     # ...and so often after a release was started here, until its target runs another version, or for this long
 DEMO_S = 3                      # the demo's invented GitLab is always asked this often
 MERGING_S = 15                  # ...and GitLab while an MR is on its way in, a matter of minutes
 
@@ -461,6 +462,7 @@ class Inbox(App):
         self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
         self.signs, self.glancing = None, False  # this machine's as of the last look
         self.renewing, self.released_at, self.no_releases = False, "", ""      # when they were last read, and what is wrong with them
+        self.releasing = {}                      # target whose release was started here -> its version then, since when
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
@@ -490,6 +492,7 @@ class Inbox(App):
         self.look()
         self.action_reload()
         self.set_interval(RELEASES_S, self.renew)
+        self.set_interval(RELEASING_S, self.follow)
         self.set_interval(DEMO_S if self.demo else GITLAB_S, self.action_refresh)
         self.set_interval(MERGING_S, self.hurry)
         self.set_interval(LOCAL_S, self.look)
@@ -517,6 +520,13 @@ class Inbox(App):
             self.renewing = True
             self.aside(self.ask_releases)
 
+    def follow(self):
+        """Read them more often while a release started here is on its way. One that was called off never
+        arrives, so not forever."""
+        self.releasing = {name: (was, since) for name, (was, since) in self.releasing.items() if time.monotonic() - since < GIVEN_UP_S}
+        if self.releasing:
+            self.renew()
+
     def ask_releases(self):
         read = False
         try:
@@ -529,6 +539,8 @@ class Inbox(App):
         self.renewing, self.no_releases = False, why
         if read:
             self.released_at = time.strftime("%H:%M")
+            runs = {t["name"]: t["version"] for t in self.source.releases}
+            self.releasing = {name: x for name, x in self.releasing.items() if runs.get(name) == x[0]}
             if self.rows is not None:
                 self.rows = [r for r in self.rows if "kind" not in r] + inbox_rows.release_rows(self.source.releases)
         self.draw()
@@ -1129,7 +1141,7 @@ class Inbox(App):
             self.ask_to_clean()
         elif self.target(self.selected()) and self.does():
             target = self.target(self.selected())
-            self.outside(f"open a tab with {target['release']}", lambda: self.source.release(target))
+            self.outside(f"open a tab with {target['release']}", self.release, target)
         elif r and "kind" in r:
             self.action_browser() if r["url"] else self.action_toggle()
         elif self.fold_at():
@@ -1145,6 +1157,12 @@ class Inbox(App):
             self.begin(do[1], r["iid"], do[2])
         elif r and r["verb"] == "approve":
             self.approve_it(r)
+
+    def release(self, target):
+        why = self.source.release(target)
+        if not why:
+            self.releasing[target["name"]] = target["version"], time.monotonic()
+        return why
 
     def begin(self, skill, iid, folder, over=None):
         self.outside(f"start /{skill} !{iid}" + (f" in tab {over['tab']}" if over else ""),

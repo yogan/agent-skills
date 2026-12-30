@@ -1484,6 +1484,34 @@ class TestReleases(Window):
             self.assertIn("open a tab with npm run release", await self.after(app, pilot, "enter"))
         self.released(steps)
 
+    def test_a_release_started_here_is_followed_until_it_is_there(self):
+        async def steps(app, pilot):
+            stage, prod = app.source.targets()
+            app.demo, app.source.release = False, lambda target: None
+            with patch.object(app, "renew") as renew:
+                app.follow()
+                renew.assert_not_called()
+                await pilot.press("g", "g", "enter")
+                await pilot.pause()
+                app.follow()
+                self.assertEqual(renew.call_count, 1)
+                app.source.releases = [stage, {**prod, "version": "2.8.0"}]
+                app.renewed("", True)
+                app.follow()
+                self.assertEqual(renew.call_count, 2, "only the other target has a new version")
+                app.source.releases = [{**stage, "version": "2.9.0"}, prod]
+                app.renewed("", True)
+                app.follow()
+                self.assertEqual(renew.call_count, 2)
+                app.release({**stage, "version": "2.9.0"})
+                with patch.object(mr_inbox, "GIVEN_UP_S", 0):
+                    app.follow()
+                app.source.release = lambda target: "not in tmux"
+                app.release(prod)
+                app.follow()
+                self.assertEqual(renew.call_count, 2, "neither a release called off nor one that did not start")
+        self.released(steps)
+
     def test_the_rest_opens_into_rows(self):
         async def steps(app, pilot):
             await pilot.press("G")
