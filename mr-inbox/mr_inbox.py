@@ -16,6 +16,8 @@ README.md says what each row means; the rules are in inbox_rows.py and inbox_new
 """
 import contextlib
 import datetime
+import functools
+import io
 import os
 import re
 import sys
@@ -26,9 +28,12 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 from rich.cells import cell_len, set_cell_size  # noqa: E402
+from rich.console import Console  # noqa: E402
+from rich.markdown import Heading, Markdown  # noqa: E402
 from rich.segment import Segment, Segments  # noqa: E402
 from rich.style import Style  # noqa: E402
 from rich.text import Text  # noqa: E402
+from rich.theme import Theme  # noqa: E402
 from textual.app import App  # noqa: E402
 from textual.screen import ModalScreen  # noqa: E402
 from textual.scrollbar import ScrollBarRender  # noqa: E402
@@ -134,6 +139,8 @@ NARROW = 35                     # columns of a title below which a change's row 
 BAR = 8                         # columns of a progress bar, behind the info
 LEFT = 4                        # columns before the name, which stands under its section's label
 END = 9                         # columns at the end of a row: a tab of up to two digits, or an icon
+LABEL = 24                      # ...of the name of a session's tab, at most
+HEAD, TAIL = 3, 12              # lines shown of what an agent said, of its start and of its end, where a question stands
 NEWS_MIN = 14                   # columns below which an older one of the news is left out
 NEWS = (1, .7, .5)              # how bright the news in the bottom line is, the newest first: as many as it shows
 BESIDE = 25 + LEFT + INFO + END     # columns of a row beside its title
@@ -239,6 +246,58 @@ def beside(r, colour, rest):
         t.append(" ").append("━" * full, colour).append("━" * (BAR - full), rest)
     t.truncate(INFO, overflow="ellipsis", pad=True)
     return t
+
+
+class _Heading(Heading):
+    """At the left like all the rest, and without a frame."""
+    def __rich_console__(self, console, options):
+        self.text.justify = "left"
+        yield self.text
+
+
+class _Markdown(Markdown):
+    elements = {**Markdown.elements, "heading_open": _Heading}
+
+
+PLAIN = {f"markdown.h{n}": f"bold {TEXT}" for n in range(1, 7)}
+PAPER = Console(file=io.StringIO(), force_terminal=True, color_system="truecolor", legacy_windows=False, theme=Theme(
+    {**PLAIN, "markdown.code": BLUE, "markdown.code_block": BLUE, "markdown.item.bullet": OVERLAY2, "markdown.item.number": OVERLAY2, "markdown.block_quote": OVERLAY2,
+     "markdown.hr": SURFACE2, "markdown.table.border": SURFACE2, "markdown.table.header": "bold", "markdown.link": f"underline {BLUE}", "markdown.link_url": f"underline {BLUE}"}))
+
+
+@functools.lru_cache(maxsize=64)
+def spoken(text, width):
+    """What an agent wrote, as lines of `width` columns that look as in its session: its start, and more of its end."""
+    lines = []
+    for some in PAPER.render_lines(_Markdown(text, code_theme="ansi_dark"), PAPER.options.update(width=width), pad=False):
+        line = Text(no_wrap=True)
+        for part in some:
+            style, url = part.style or Style(), part.style and part.style.link
+            line.append(part.text, style.without_color + Style(color=style.color) + Style(meta={"url": url, "called": url}) if url else style)
+        line.rstrip()
+        if line or lines and lines[-1]:          # one free line is enough
+            lines.append(line)
+    while lines and not lines[-1]:
+        lines.pop()
+    left_out = len(lines) - HEAD - TAIL
+    if left_out > 3:                             # to hide less is not worth the line that says so
+        lines[HEAD:HEAD + left_out] = [Text(f"… {left_out} more lines", OVERLAY1)]
+    return lines
+
+
+def wrapped(text, width, most):
+    """`text` over at most `most` lines."""
+    lines = list(Text(text).wrap(PAPER, width))
+    if len(lines) > most:
+        lines = [*lines[:most - 1], Text(fit(lines[most - 1].plain.rstrip() + " …", width))]
+    for line in lines:
+        line.rstrip()
+    return lines
+
+
+def opens(r):
+    """Whether there is more to a row than its line."""
+    return bool(r["details"]) or "prompt" in r
 
 
 def title_of(r):
@@ -783,6 +842,8 @@ class Inbox(App):
         """The columns of a row and of its title. The scroll bar's are always left free, so that no row moves when it appears."""
         self.wide = self.size.width - 2
         self.title_w = max(10, self.wide - BESIDE - 1)
+        names = [cell_len(r["label"]) for r in self.rows or [] if "prompt" in r]
+        self.label_w = min(max(names, default=0), LABEL, max(10, self.wide // 5))
 
     def line(self, r, lit=False):
         """One row as text: the number and the title stand out, the number in the colour of whose
@@ -949,32 +1010,62 @@ class Inbox(App):
         self.scroll(0)
 
     def session_line(self, r, lit):
-        """A session's lines: its tmux tab and what it does; its MR, title and branch, and below what
-        it does where the MR stands; and the last thing the user said to it."""
+        """A session in one line: its tmux tab, its MR and title, what it does or else where the MR
+        stands. Opened, the end of its conversation is below."""
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
-        full, left = self.wide - 3, " " * LEFT
-        t = Text(no_wrap=True, overflow="crop").append_text(tmux_tab(r["session"], fit(r["label"], min(cell_len(r["label"]), 30))))
-        t.truncate(full - INFO - 6, overflow="ellipsis", pad=True)
-        t.append(" ").append_text(beside(r, TINT.get(r["verb"], calm), soft)).append(f" {ago(r['since']):>4}", soft)
-        fresh = self.has_news(r)
-        about = Text().append(f" {'●' if self.calls(r) else ' '}{'':{LEFT - 2}}", YELLOW)
-        if r["iid"]:
-            about.append(f"!{r['iid']} ", "bold " + OWNER.get(r["owner"], calm))
-        where = r["branch"]
-        if r["section"] == ELSEWHERE:            # a folder
-            where = where.replace(os.path.expanduser("~"), "~")
-        elif where:
-            where = f"{PLACE['worktree' if r['session']['worktree'] else 'branch']} {where}"
-        said = [(r["by"], soft), (r["title"] if r["title"] != r["label"] else "", TEXT), (where, soft)]
-        about.append_text(Text(" · ", soft).join(Text(x, colour) for x, colour in said if x))
-        if r["stands"]:
-            about.truncate(full - INFO - 7, overflow="ellipsis", pad=True)
-            about.append("  ").append(r["stands"], YELLOW if fresh else TINT.get(r["mood"], soft))
-        lines = [about, Text(f"{left}❯ ", soft).append(r["prompt"], calm)] if r["prompt"] else [about]
-        for line in lines:
-            line.truncate(full, overflow="ellipsis")
-            t.append("\n").append_text(line)
+        s, fresh = r["session"], self.has_news(r)
+        number, label = len(s["tab"]), fit(r["label"], min(cell_len(r["label"]), self.label_w))
+        t = Text(no_wrap=True, overflow="crop").append(f" {'●' if self.calls(r) else ' '} {'':{max(0, 2 - number)}}", YELLOW)
+        t.append_text(tmux_tab(s, label)).append(" " * (self.label_w - cell_len(label) + 2))
+        t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", "bold " + OWNER.get(r["owner"], calm))
+        about = Text().append(r["title"] if r["title"] != r["label"] else "", TEXT)
+        for x in (r["by"], r["branch"].replace(os.path.expanduser("~"), "~") if r["section"] == ELSEWHERE else ""):      # a folder
+            if x:
+                about.append(" · " if about else "", soft).append(x, soft)
+        room = max(8, self.wide - 3 - 5 - 3 - t.cell_len)        # for the title and what it does
+        info = min(INFO, room * 2 // 3)
+        about.truncate(room - info, overflow="ellipsis", pad=True)
+        said, colour = (r["info"], TINT.get(r["verb"], calm)) if r["info"] else (r["stands"], YELLOW if fresh else TINT.get(r["mood"], soft))
+        t.append_text(about).append("   ").append(fit(said, info), colour).append(f" {ago(r['since']):>4}", soft)
+        if r["id"] in self.unfolded:
+            for line in self.talk(r, soft, calm):
+                t.append("\n" + " " * LEFT).append_text(line)
         return t
+
+    def talk(self, r, soft, calm):
+        """The end of a session's conversation, as lines: where it runs, the user's last prompt, what the
+        agent said to that, and what it waits for or does now."""
+        s, width = r["session"], self.wide - 3 - LEFT - 2
+        place = f"{PLACE['worktree' if s['worktree'] else 'branch']} {r['branch']}" if r["branch"] and r["section"] != ELSEWHERE else ""
+        where = " · ".join(x for x in (place, r["stands"] if r["info"] else "") if x)
+        lines = [Text(fit(where, min(width, cell_len(where))), soft)] if where else []
+
+        def add(sign, tint, some, colour):
+            if sign and any(x.plain[:1] in "❯⏺" for x in lines if x):       # a free line between two who speak, as in the session
+                lines.append(Text())
+            for i, line in enumerate(some):
+                lines.append(Text(f"{'' if i else sign:<2}", tint).append_text(Text(style=colour).append_text(line)))
+        if r["prompt"]:
+            add("❯", soft, wrapped(r["prompt"], width, 3), calm)
+        if s["said"]:
+            add("⏺", TEXT, spoken(s["said"], width), TEXT)
+        if s["card"] and s["status"] != "busy":  # else the agent is past it
+            c = s["card"]
+            add("▌", MAUVE, [Text(f"{c['id']} · {c['state']}", soft)], soft)
+            rest = wrapped(c["says"], width, 2) + ([Text(), *spoken(c["text"], width)] if c["text"] else [])
+            lines += [Text("▌ ", MAUVE).append_text(Text(style=TEXT).append_text(line)) for line in rest]
+        asks = [q for c in s["calls"] for q in c["asks"]]
+        if asks:
+            for question, answers in asks:
+                add("?", f"bold {PEACH}", wrapped(question, width, 4), f"bold {TEXT}")
+                for i, answer in enumerate(answers, 1):
+                    add("", soft, [Text(f"{i}  ", soft).append(fit(answer, min(cell_len(answer), width - 3)), TEXT)], calm)
+        elif s["asks"] or r["info"]:             # else they are of a session that was cut off
+            for c in s["calls"][-3:]:
+                add("?" if s["asks"] else "⏺", f"bold {PEACH}" if s["asks"] else soft, wrapped(c["what"], width, 2), f"bold {TEXT}" if s["asks"] else calm)
+                if c["line"] and s["asks"]:
+                    add("", soft, wrapped(c["line"], width, 3), BLUE)
+        return lines or [Text("nothing said yet", soft)]
 
     def over_the_end(self, t, end):
         """The row `t` with `end` over the right end of its last line, so that it gets no taller.
@@ -1126,7 +1217,7 @@ class Inbox(App):
                 if r["section"] == section and not (r.get("quiet") and f"more-{section}" not in self.unfolded):
                     self.shown[r["id"]] = r
                     options.append(Option(self.line(r), id=r["id"]))
-                    if "prompt" in r:               # of several lines each
+                    if "prompt" in r and r["id"] in self.unfolded:       # where the talk ends and the next session starts
                         options.append(gap)
 
         sections = self.sections(self.view)
@@ -1143,8 +1234,6 @@ class Inbox(App):
                 self.heads[name] = (label, colour, n, shut)
                 options.append(Option(self.header(name), id=name))
                 if not shut:
-                    if section in (SESSIONS, ELSEWHERE, REVIEWS):      # rows of several lines, with one between them
-                        options.append(gap)
                     add(section)
                     if not here and self.view == RELEASES:
                         options.append(Option(Text("Nothing new, all of it is there".center(self.wide).rstrip(), GREEN), disabled=True))
@@ -1276,7 +1365,8 @@ class Inbox(App):
         if not at:
             return [("select", "j k")]
         does, shut = self.does(), self.fold_at() in self.folded if self.fold_at() else r and r["id"] not in self.unfolded
-        return [(does, "⏎")] * bool(does) + [("ticket", "t")] * bool(self.ticket()) or [("unfold" if shut else "fold", "space")]
+        found = [(does, "⏎")] * bool(does) + [("ticket", "t")] * bool(self.ticket())
+        return found + [("unfold" if shut else "fold", "space")] * (not found or bool(r) and "prompt" in r)
 
     def keys_always(self):
         only = [("project" if self.mine() else "mine", "f")] if self.view == ACTIVITY else [("filter", "f")] * (len(FILTERS[self.view]) > 1)
@@ -1693,7 +1783,7 @@ class Inbox(App):
         section, r = self.fold_at(), self.current()
         if section:
             self.folded ^= {section}
-        elif r and r["details"]:
+        elif r and opens(r):
             self.unfolded ^= {r["id"]}
         self.draw()
         self.show_opened()
@@ -1704,7 +1794,7 @@ class Inbox(App):
         section, r = self.fold_at(), self.current()
         if section:
             (self.folded.discard if wide else self.folded.add)(section)
-        elif r and wide and r["details"]:
+        elif r and wide and opens(r):
             self.unfolded.add(r["id"])
         elif r and not wide and r["id"] in self.unfolded:
             self.unfolded.discard(r["id"])

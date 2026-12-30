@@ -197,23 +197,36 @@ class DemoSource:
         docs, agent, when = "\U000f09ee", tab.AGENT_ICON, self.when     # md-file_document_outline
         step, into = self.step(), (self.clock() - self.start) % STEP_S
         return [session(3, 32, "review-mr", label="search suggestions", name="!32", icon=tab.REVIEW_ICON, branch="main", since=when(2),
-                        prompt="/review-mr !32", topics={"new": 2, "waiting": 1, "done": 4}),
+                        prompt="/review-mr !32", said="Here is the first of the two new ones.", card={"id": "T3", "state": "draft", "says": "The suggestions are asked for on every key press",
+                              "text": "Could we wait about 200 ms after the last key before asking for suggestions? `useSuggestions` sends one request per letter now."}, topics={"new": 2, "waiting": 1, "done": 4}),
                 session(4, 25, made=True, label="basket warning", name="Warn before a basket expires", icon=agent, branch="feat/25", worktree=True, since=when(4),
-                        prompt="Looks good, open the MR and ask Alice and Bob for a review"),
+                        prompt="Looks good, open the MR and ask Alice and Bob for a review",
+                        said="Opened !25 and asked Alice and Bob for a review.\n\n- the warning shows **10 minutes** before a basket expires\n- `basket.keep()` starts the time anew\n\nThe pipeline is green."),
                 session(5, 24, "rework-mr", asks=True, label="voucher texts", name="!24", icon=inbox_local.ASKING_ICON, branch="feat/24", worktree=True,
-                        since=when(0.4), topics={"answered": 1, "draft": 2, "done": 1}, prompt="Yes, but keep the old message for vouchers that have expired"),
+                        since=when(0.4), topics={"answered": 1, "draft": 2, "done": 1}, prompt="Yes, but keep the old message for vouchers that have expired",
+                        said="Done: an expired voucher keeps its old message, all others now say why they were refused.\n\nThe reply for Bob is drafted. The next topic is about the wording.",
+                        calls=[{"what": "", "line": "", "asks": [("How should a voucher that was used before be refused?",
+                                ["Say when it was used", "Only say that it was used", "Same message as an expired one"])]}]),
                 session(6, asks=step == 3, rang=step == 1, label="search engines", name="Compare two search engines", branch="feat/search", worktree=True,
                         icon=(agent, "\U000f06a9", agent, inbox_local.ASKING_ICON)[step],     # md-robot
                         status="idle" if step == 1 else "busy", since=when(into / 3600),
-                        prompt="Try both on last month's searches and show me where they differ, one table is enough"),
+                        prompt="Try both on last month's searches and show me where they differ, one table is enough",
+                        said="## Where they differ\n\n| searched for | today | the new one |\n|---|---|---|\n| umbrela | nothing | umbrella |\n| red shoes 42 | all shoes | red shoes in 42 |\n| gift | 3 products | 41 products |\n\n"
+                             "The new one finds something for 9 of 10 searches that find nothing today, and it is as fast.\n\n1. It needs its own index, about 2 GB.\n2. Typing errors are found without a list.\n\n"
+                             "I would take the new one. Shall I build it in behind a switch?" if step in (1, 3) else "Both are set up. I am running last month's searches through them now.",
+                        calls=[] if step in (1, 3) else [{"what": "Compare the two on last month's searches", "line": "python3 compare.py", "asks": []}]),
                 session(7, label="Tidy the docs", name="Tidy the docs", icon=docs, branch="main", since=when(26),
-                        prompt="What did we want to do about the outdated pictures?"),
+                        prompt="What did we want to do about the outdated pictures?",
+                        said="Take them out: they show the old checkout, and nobody has asked for them since."),
                 session(8, 19, made=True, label="gift wrapping", name="Offer gift wrapping at the checkout", icon=agent, branch="feat/19",
-                        since=when(70), prompt="Merge it once it is green"),
+                        since=when(70), prompt="Merge it once it is green", said="It is merged."),
                 session(10, asks=step % 2 == 1, status="busy", label="prod 2.8.0", name="Release 2.8.0 to Prod", icon=inbox_local.ASKING_ICON if step % 2 else tab.RELEASE_ICON, branch="main",
-                        since=when(0.1), prompt="/release-prod"),
+                        since=when(0.1), prompt="/release-prod",
+                        said="All checks passed for 2.8.0, with 8 changes since 2.6.1.",
+                        calls=[{"what": "Release 2.8.0 to Prod", "line": "make release TARGET=prod VERSION=2.8.0", "asks": []}]),
                 session(9, label="dotfiles", name="Clean up the shell configuration", icon=tab.SKILLS_ICON,
-                        folder=os.path.expanduser("~/dotfiles"), since=when(3), prompt="Which of these aliases do I still use?")]
+                        folder=os.path.expanduser("~/dotfiles"), since=when(3), prompt="Which of these aliases do I still use?",
+                        said="Four of the eleven, by your shell's history: `gs`, `gd`, `ll` and `serve`.")]
 
     @staticmethod
     def when(hours):

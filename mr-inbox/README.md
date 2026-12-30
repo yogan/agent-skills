@@ -73,12 +73,18 @@ Of each session:
 - its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `working`,
   or `shell running` for a command it left running. An idle one says nothing. The time is how long it has done so, but of
   an idle one how long ago you last said something to it.
-- the MR it reviews, reworks or made, and whose it is; the MR's title or the session's; and its branch, with 󱏒 where that is in a worktree and 󰘬 in the main checkout. Beside it, where
-  the MR stands: for a review or a rework how many of its topics are answered, new, draft or waiting, as its cards say, else
+- the MR it reviews, reworks or made, and whose it is; the MR's title or the session's. Opened also its branch, with 󱏒 where that is in a worktree and 󰘬 in the main checkout.
+- of an idle one, where the MR stands (of the others once opened): for a review or a rework how many of its topics are answered, new, draft or waiting, as its cards say, else
   what the MR's own row says, or how it ended.
-- the last thing you said to it.
 
-The topics are read from the skill's own script, without GitLab, a second or two after they change.
+Each is one line. `l` or `Space` opens it to the end of its conversation, much as the session itself shows it, and it follows while it is open:
+
+- your last prompt and what the agent answered, of a long answer the first lines and more of the last ones
+- what it waits for: its question with the answers to pick from, or the command it wants to run
+- of a review or a rework the topic on its card, with what is drafted or proposed for it
+- while it works, what it is doing
+
+All of it is read from the session's transcript on this machine. The topics are read from the skill's own script, without GitLab, a second or two after they change.
 
 `Enter` goes to its tab, `o` opens its MR.
 

@@ -182,6 +182,19 @@ class TestTopics(Files):
             self.assertEqual(topics.of(note), {"new": 2, "done": 1}, "what it said last, until it is back")
             self.settle(topics, 2)
 
+    def test_the_card_of_the_topic_it_is_at(self):
+        one = {"id": "T2", "state": "draft", "summary": "Too slow"}
+        card = {"id": "T2", "state": "draft", "says": "Too slow", "text": ""}
+        for told, want in (({"current": "T2", "draft_text": "Wait a bit?"}, {**card, "text": "Wait a bit?"}),
+                           ({"current": "T2", "topics": [{**one, "proposal": {"says": "Wait 200 ms"}}]}, {**card, "text": "Wait 200 ms"}),
+                           ({"current": "T2"}, card), ({"current": None}, None), ({"current": "T9"}, None)):
+            with self.subTest(told), patch.object(local, "state_root", return_value=self.dir):
+                topics = local.Topics("shop-web", lambda argv, cwd=None, told=told: (0, json.dumps({"topics": [{"id": "T1", "state": "new"}, one], **told})))
+                note = {"skill": "review-mr", "iid": 7}
+                self.assertIsNone(topics.card(note))
+                topics._read(("review-mr", 7), {**note, "script": "/s.py"})
+                self.assertEqual(topics.card(note), want)
+
     def settle(self, topics, reads):
         for _ in range(200):
             if topics.reads == reads:
@@ -192,19 +205,20 @@ class TestTopics(Files):
     def test_a_script_that_fails_leaves_what_was_known(self):
         for answer in ((1, '{"topics": []}'), (0, "no state"), (0, "[]")):
             topics = local.Topics("shop-web", lambda argv, cwd=None, answer=answer: answer)
-            topics.known["review-mr", 7] = {"new": 1}
+            topics.known["review-mr", 7] = {"new": 1}, None
             topics._read(("review-mr", 7), {"script": "x"})
-            self.assertEqual((topics.known["review-mr", 7], topics.reads), ({"new": 1}, 0), answer)
+            self.assertEqual((topics.known["review-mr", 7], topics.reads), (({"new": 1}, None), 0), answer)
 
     def test_only_a_review_with_a_note_is_asked_about(self):
         class Fake:
             of = staticmethod(lambda note: {"new": note["iid"]})
+            card = staticmethod(lambda note: {"id": "T1"})
         self.write("notes/s1", json.dumps({"review": {"skill": "review-mr", "iid": 12}}))
         with patch.object(local, "NOTES", os.path.join(self.dir, "notes")):
             got = local.sessions(TREES, local.Transcripts("shop/web", self.dir), Tmux(("@1", "1", "", "", "a"), ("@2", "2", "", "review-mr 5 990", "b")),
                                  [{"sessionId": s, "pid": 1, "tmux": f"Web:{w}.%1", "cwd": "/src/web"} for s, w in (("s1", "@1"), ("s2", "@2"))],
                                  alive=lambda pid: True, now=1000, topics=Fake)
-        self.assertEqual([s["topics"] for s in got], [{"new": 12}, None])
+        self.assertEqual([(s["topics"], s["card"]) for s in got], [({"new": 12}, {"id": "T1"}), (None, None)])
 
 
 class TestTranscripts(Files):
@@ -240,6 +254,31 @@ class TestTranscripts(Files):
             self.assertEqual(told.of("s"), (None, want))
         self.write("p/s.jsonl", json.dumps({"type": "last-prompt", "lastPrompt": "x" * 9000}) + "\n")
         self.assertLess(len(told.of("s")[1]), 1000, "a pasted log is not kept")
+
+    def test_the_end_of_the_talk(self):
+        told = local.Transcripts("shop/web", self.dir)
+
+        def line(kind, *blocks, **over):
+            return json.dumps({"type": kind, "message": {"content": list(blocks)}, **over}, separators=(",", ":")) + "\n"
+
+        def text(said):
+            return {"type": "text", "text": said}
+        run, ask = self.call("a", command="make", description="Build it"), self.call("b", "AskUserQuestion", questions=[
+            {"question": "Which?", "options": [{"label": "This"}, {"label": "That"}]}])
+        built, which = {"what": "Build it", "line": "make", "asks": []}, {"what": "AskUserQuestion", "line": "", "asks": [("Which?", ["This", "That"])]}
+        for wrote, want in ((line("user", text("Fix it")) + line("assistant", text("On it.")), ("On it.", [])),
+                            (line("assistant", {"type": "thinking", "thinking": "Hm"}) + line("assistant", run), ("On it.", [built])),
+                            (line("assistant", text("Of a subagent"), isSidechain=True), ("On it.", [built])),
+                            (line("assistant", text("·")), ("On it.", [built])),
+                            (line("user", self.answer("a", "ok")) + line("assistant", text("Built.")) + line("assistant", ask), ("Built.", [which])),
+                            (line("user", text("A note"), isMeta=True), ("Built.", [which])),
+                            (line("user", text("[Request interrupted by user]")), ("Built.", [])),
+                            (line("user", text("Now the docs")), ("", []))):
+            with self.subTest(want):
+                self.write("p/s.jsonl", wrote)
+                told.of("s")
+                self.assertEqual(told.last("s"), want)
+        self.assertEqual(told.last("none"), ("", []))
 
     def test_the_gitlab_connector_and_another_project(self):
         created = local.Transcripts("shop/web", self.dir)

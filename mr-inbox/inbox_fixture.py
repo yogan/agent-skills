@@ -45,7 +45,7 @@ def mr(iid, by, *discussions, title="Add a Fixture", reviewers=(), approved=(), 
 
 def session(tab, iid=None, skill=None, made=False, asks=False, rang=False, name="A Session", **over):
     return {"window": f"@{tab}", "tab": str(tab), "tmux": "$1", "label": "tab", "folder": None, "icon": "R", "asks": asks, "rang": rang, "name": name,
-            "status": "idle", "since": None, "prompted": None, "branch": None, "worktree": False, "prompt": None, "skill": skill, "iid": iid, "made": made, "topics": None,
+            "status": "idle", "since": None, "prompted": None, "branch": None, "worktree": False, "prompt": None, "said": "", "calls": [], "skill": skill, "iid": iid, "made": made, "topics": None, "card": None,
             "swap": {"pane": f"%{tab}", "pid": 1000 + tab} if made else None, **over}
 
 

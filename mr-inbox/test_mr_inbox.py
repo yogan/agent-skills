@@ -681,9 +681,9 @@ class TestViews(Window):
         async def steps(app, pilot):
             text = await self.after(app, pilot, "1")
             self.assertEqual(list(app.heads), ["fold-sessions", "fold-elsewhere", "fold-reviews", "fold-stale"])
-            self.assertRegex(text, r"My Work.*\n *\n.*\ue0b64  \S tab \ue0b4 *\n(?s:.*)Reviews.*\n *\n.*\ue0b66  \S tab \ue0b4 +waits for you.*\n +● +!2 Bob · Has a Reply +1 reply\n")
-            self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · \U000f062c main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
-                                   r"\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
+            self.assertRegex(text, r"My Work.*\n +\ue0b64  \S tab .*\n +\ue0b68  \S tab +\ue0b4 +Elsewhere *\n(?s:.*)Reviews.*\n ● +\ue0b66  \S tab +\ue0b4 +!2 +Has a Reply · Bob +waits for you *\n")
+            self.assertRegex(text, r"Other Projects.*\n +\ue0b612  \S the site \ue0b4 +~/site\n", "a name is not said twice")
+            self.assertNotIn("Go on", text)
             self.assertNotIn("Needs a Review", text)
             text = await self.after(app, pilot, "2")
             self.assertIn("Needs a Review", text)
@@ -717,17 +717,54 @@ class TestViews(Window):
         await pilot.pause()
         return self.text(app)
 
-    def test_a_session_too_wide_is_cut(self):
+    def test_a_session_opens_to_the_end_of_its_talk(self):
         source = Source()
-        source.sessions = [session(12, 2, "review-mr", name="x" * 300, label="l" * 300, branch="b" * 300, prompt="p" * 300)]
+        run = {"what": "Run the tests", "line": "make test", "asks": []}
+        source.stale = []
+        source.sessions = [session(4, prompt="Fix it", said="Fixed **both**.\n\n- one\n- two\n\n## Shall I go on?", calls=[run])]
 
         async def steps(app, pilot):
-            await self.after(app, pilot, "1", "j")
+            def talk():
+                return "\n".join(x.strip() for x in self.screen(app)[4:-2]).strip()
+            said = "❯ Fix it\n\n⏺ Fixed both.\n\n• one\n• two\n\nShall I go on?"
+            self.assertNotIn("Fix it", self.text(app))
+            self.assertRegex(self.screen(app)[-1], "^ go to tab 4 ⏎  unfold space ")
+            for key in ("l", "space"):
+                await self.after(app, pilot, key)
+                self.assertEqual(talk(), said, "a call of a session that does nothing was cut off")
+                await self.after(app, pilot, "h")
+                self.assertEqual(talk(), "")
+            await self.after(app, pilot, "l")
+            for over, want in (({"status": "busy"}, "\n\n⏺ Run the tests"), ({"asks": True}, "\n\n? Run the tests\nmake test"),
+                               ({"calls": [{"what": "", "line": "", "asks": [("Which one?", ["This", "That"])]}]}, "\n\n? Which one?\n1  This\n2  That")):
+                source.sessions[0].update(over)
+                await self.after(app, pilot, "r")
+                self.assertEqual(talk(), said + want)
+            source.sessions[0].update(asks=False, calls=[], card={"id": "T2", "state": "draft", "says": "Too slow", "text": "Wait a **bit**?"})
+            for status, want in (("idle", "\n\n▌ T2 · draft\n▌ Too slow\n▌\n▌ Wait a bit?"), ("busy", "")):
+                source.sessions[0]["status"] = status
+                await self.after(app, pilot, "r")
+                self.assertEqual(talk(), said + want)
+        self.drive(steps, source, view=0)
+
+    def test_a_long_answer_shows_its_start_and_more_of_its_end(self):
+        lines = [x.plain for x in mr_inbox.spoken("\n".join(f"- {n}" for n in range(40)), 60)]
+        self.assertEqual((lines[0].strip(), lines[mr_inbox.HEAD], lines[-1].strip(), len(lines)), ("• 0", "… 25 more lines", "• 39", 16))
+        self.assertEqual(len(mr_inbox.spoken("\n".join(f"- {n}" for n in range(18)), 60)), 18, "to hide three is not worth it")
+
+    def test_a_session_too_wide_is_cut(self):
+        source = Source()
+        source.sessions = [session(12, 2, "review-mr", name="x" * 300, label="l" * 300, branch="b" * 300, prompt="p" * 300,
+                                   said="s" * 300 + "\n\n| a | b |\n|---|---|\n| " + "t" * 300 + " | u |\n\n```\n" + "c" * 300 + "\n```",
+                                   calls=[{"what": "w" * 300, "line": "l" * 300, "asks": [("q" * 300, ["o" * 300])]}])]
+
+        async def steps(app, pilot):
+            await self.after(app, pilot, "1", "j", "l")
             for width in (60, 90, 150):
                 await pilot.resize_terminal(width, 30)
                 await pilot.pause()
                 lines = app.line(app.shown["session-12"], lit=True).plain.split("\n")
-                self.assertEqual(len(lines), 3)
+                self.assertGreater(len(lines), 8)
                 self.assertLessEqual(max(map(mr_inbox.cell_len, lines)), app.wide - 1)
                 self.assertRegex(lines[0], "…")
         self.drive(steps, source)
@@ -997,7 +1034,7 @@ class TestViews(Window):
             self.assertNotEqual(app.signs, app.source.sign)
             app.glance()
             await pilot.pause(0.2)
-            self.assertRegex(self.text(app), r"\ue0b68  \S tab \ue0b4 +done")
+            self.assertRegex(self.text(app), r"\ue0b68  \S tab \ue0b4 .* done")
             with patch.object(app, "look") as look:
                 app.glance()
                 await pilot.pause(0.2)
@@ -1210,7 +1247,7 @@ class TestActing(Window):
             app.source.told = [(3, "Alice approved !3")]
             with patch.object(app, "bell"):
                 await self.after(app, pilot, "r")
-            self.assertRegex(self.text(app), r"Sessions ● (?s:.*)\n +● +!3 A Session +→ Alice\n(?s:.*)\ue0b0 !3 Alice approved")
+            self.assertRegex(self.text(app), r"Sessions ● (?s:.*)\n ● +\ue0b64  \S tab \ue0b4 +!3 +A Session +→ Alice(?s:.*)\ue0b0 !3 Alice approved")
             await self.after(app, pilot, "n")
             self.assertEqual(app.selected(), "session-4")
             text = await self.after(app, pilot, "2")
@@ -1342,7 +1379,8 @@ class TestActing(Window):
         source.sessions[1].update(branch="main")
 
         async def steps(app, pilot):
-            self.assertRegex(self.text(app), "\U000f13d2 feat/4(.|\n)*\U000f062c main")
+            text = await self.after(app, pilot, "j", "l", "G", "k", "l")
+            self.assertRegex(text, "\U000f13d2 feat/4(.|\n)*\U000f062c main")
         self.drive(steps, source, first=None, view=0)
 
     def test_what_is_left_over_goes_after_a_question(self):

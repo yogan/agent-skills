@@ -284,8 +284,23 @@ def remove(main, left):
 # ---------------------------------------------------------------- sessions
 
 
+SAID = 20000         # characters kept of what an agent said: more than any window shows of it
+
+
+def _call(block):
+    """What an agent asks a tool for: {"what", "line", "asks"}: in words, the command or file itself, and of a
+    question to the user [(question, [answers to pick from])]."""
+    given = block.get("input") if isinstance(block.get("input"), dict) else {}
+    line = str(next((given[k] for k in ("command", "file_path", "notebook_path", "url", "pattern", "skill", "query") if given.get(k)), ""))
+    asks = [(str(q.get("question") or ""), [str(o.get("label") or "") for o in q.get("options") or [] if isinstance(o, dict)])
+            for q in given.get("questions") or [] if isinstance(q, dict)] if block.get("name") == "AskUserQuestion" else []
+    name = str(block.get("name") or "").rsplit("__", 1)[-1]
+    return {"what": str(given.get("description") or name)[:300], "line": line[:300], "asks": asks}
+
+
 class Transcripts:
-    """What each session's transcript tells: the MR it created, and the user's last prompt. A transcript grows to tens of megabytes and only ever at its
+    """What each session's transcript tells: the MR it created, the user's last prompt, and what the agent
+    said to it. A transcript grows to tens of megabytes and only ever at its
     end, so each look reads on from where the last one stopped."""
 
     def __init__(self, project, root=None):
@@ -299,7 +314,7 @@ class Transcripts:
             paths = glob.glob(os.path.join(glob.escape(self.root), "*", f"{glob.escape(session)}.jsonl"))
             if not paths:
                 return None, None
-            s = self.seen[session] = {"path": paths[0], "at": 0, "maker": conversation.Maker(self.project), "iid": None, "all": set(), "prompt": None}
+            s = self.seen[session] = {"path": paths[0], "at": 0, "maker": conversation.Maker(self.project), "iid": None, "all": set(), "prompt": None, "said": "", "calls": {}}
         try:
             with open(s["path"], "rb") as fh:
                 fh.seek(s["at"])
@@ -316,7 +331,33 @@ class Transcripts:
         """Whether one MR is all the session has made, as far as `of` has read."""
         return len(self.seen.get(session, {}).get("all", ())) == 1
 
+    def last(self, session):
+        """(what the agent said last, the calls that have no result yet), as far as `of` has read. What the
+        agent said before the user's last prompt is no answer to it, and is not told."""
+        s = self.seen.get(session) or {"said": "", "calls": {}}
+        return s["said"], list(s["calls"].values())
+
+    def _heard(self, s, raw):
+        """Follow the talk: a line of the user's starts it anew, and a call is over with its result."""
+        if b'"tool_use_id"' in raw:
+            for cid in [c for c in s["calls"] if c.encode() in raw]:
+                del s["calls"][cid]
+        elif b'"type":"assistant"' in raw or b'"type":"user"' in raw:
+            d = conversation._json(raw)
+            if d.get("isSidechain"):
+                return
+            text = conversation._text((d.get("message") or {}).get("content"))
+            if d.get("type") == "user":
+                if conversation._human(d) and conversation._typed(text):
+                    s["calls"] = {}
+                    if not text.startswith("[Request interrupted"):      # Claude Code's own words: what was said still stands
+                        s["said"] = ""
+            elif d.get("type") == "assistant":
+                s["said"] = text[-SAID:] if text.strip("· ") else s["said"]      # a lone dot: the review skills' answer is on the card
+                s["calls"].update((b["id"], _call(b)) for b in conversation._blocks(d) if b.get("type") == "tool_use" and b.get("id"))
+
     def _line(self, s, raw):
+        self._heard(s, raw)
         if b'"last-prompt"' in raw[:100]:            # written after every turn, so the last one counts
             with contextlib.suppress(ValueError, AttributeError):
                 s["prompt"] = str(json.loads(raw).get("lastPrompt") or "")[:500] or s["prompt"]
@@ -346,13 +387,22 @@ class Topics:
         if changed and note.get("script") and self.at.get(key) != max(changed):
             self.at[key] = max(changed)
             threading.Thread(target=self._read, args=(key, note), daemon=True).start()
-        return self.known.get(key)
+        return self.known.get(key, (None, None))[0]
+
+    def card(self, note):
+        """The topic the review is at, as `of` found it: {"id", "state", "says", "text"}, `text` what is drafted or
+        proposed for it, or None. The skills show it on a card, which is no part of what the agent said."""
+        return self.known.get((note["skill"], note["iid"]), (None, None))[1]
 
     def _read(self, key, note):
         rc, out = self.run(["python3", str(note["script"]), "state", "--iid", str(key[1])], note.get("cwd"))
         with contextlib.suppress(ValueError, TypeError, KeyError):
             if rc == 0:
-                self.known[key] = dict(collections.Counter(t["state"] for t in json.loads(out)["topics"]))
+                told = json.loads(out)
+                now = next((t for t in told["topics"] if told.get("current") and t.get("id") == told["current"]), None)
+                self.known[key] = dict(collections.Counter(t["state"] for t in told["topics"])), now and {
+                    "id": now["id"], "state": now["state"], "says": str(now.get("summary") or ""),
+                    "text": str(told.get("draft_text") or (now.get("proposal") or {}).get("says") or "")[:SAID]}
                 self.reads += 1
 
 
@@ -424,8 +474,8 @@ def home(env=None, run=_run):
 def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None, home=None, topics=None):
     """The project's Claude Code sessions that sit in a tmux window, and those of other projects
     in the tmux session `home`: {"window", "tab", "tmux", "label", "folder", "icon", "asks",
-    "rang", "name", "status", "since", "prompted", "branch", "worktree", "prompt", "skill", "iid", "made",
-    "topics", "swap"}. `worktree`: it runs in one, not in the main checkout. `topics`: what `Topics` says of its review. `swap`: its pane and process, where
+    "rang", "name", "status", "since", "prompted", "branch", "worktree", "prompt", "said", "calls", "skill", "iid", "made",
+    "topics", "card", "swap"}. `card`: see `Topics.card`. `said`, `calls`: see `Transcripts.last`. `worktree`: it runs in one, not in the main checkout. `topics`: what `Topics` says of its review. `swap`: its pane and process, where
     another session may take its place once it is idle: it made one MR and no other. `rang`: it finished
     and nobody has looked at it since. `since`:
     when it got that status. `prompted`: when the user last said something to it. `label`: the tab's name. `folder`: where one of another
@@ -455,6 +505,7 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
         if not iid and mark:
             skill, iid = mark[:2]
         made, prompt = transcripts.of(sid) if sid else (None, None)
+        said, calls = transcripts.last(sid)
         made = made if ours and not iid else None
         branch, beside = _tree(here, trees)
         taken.add(window["id"])
@@ -463,16 +514,17 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
                       "icon": _icon(window), "asks": bool(window["ask"]), "rang": window["bell"] == "1",
                       "name": shown.get("name") or window["name"], "status": shown.get("status") or "",
                       "since": _iso(shown.get("statusUpdatedAt")),
-                      "prompted": _iso(shown.get("promptedAt")), "branch": branch, "worktree": beside, "prompt": prompt,
+                      "prompted": _iso(shown.get("promptedAt")), "branch": branch, "worktree": beside, "prompt": prompt, "said": said, "calls": calls,
                       "skill": skill, "iid": iid or made, "made": bool(made),
                       "topics": topics.of(note) if topics and skill and note else None,
+                      "card": topics.card(note) if topics and skill and note else None,
                       "swap": {"pane": m[2], "pid": r["pid"]} if made and shown is r and transcripts.alone(sid) else None})
     for window in windows.values():
         mark = _marked(window)
         if mark and window["id"] not in taken and now - mark[2] < STARTING_S:
             found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
                           "label": _label(window), "folder": None, "icon": _icon(window), "asks": False, "rang": False, "name": window["name"],
-                          "status": "starting", "since": None, "prompted": None, "branch": None, "worktree": False, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False, "topics": None, "swap": None})
+                          "status": "starting", "since": None, "prompted": None, "branch": None, "worktree": False, "prompt": None, "said": "", "calls": [], "skill": mark[0], "iid": mark[1], "made": False, "topics": None, "card": None, "swap": None})
     return found
 
 
