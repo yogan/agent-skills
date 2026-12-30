@@ -393,6 +393,7 @@ class Inbox(App):
         self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
         self.told = []                           # (row, line) of each news the user was told of, the newest first
         self.slid, self.rest, self.sliding = 0, 0.0, []      # how far the lines at the bottom are, until when, and which
+        self.counted = None                      # what the window's tmux tab was last told
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.cleaning = False                    # while worktrees are being removed
         self.approving, self.again = None, False     # the id of the row being approved
@@ -544,6 +545,13 @@ class Inbox(App):
             self.bars()
 
     # ------------------------------------------------------------ drawing
+
+    def count(self):
+        """How many MRs need the user, on the window's own tab. The demo sets it too: the tab is its own."""
+        n = sum(r["section"] == NEEDS for r in self.rows or [])
+        if n != self.counted:                    # at the start always: a crash leaves the old one there
+            self.counted = n
+            inbox_local.count(n)
 
     def measure(self):
         """The columns of a title, and with them where the view ends. They never get fewer while
@@ -708,6 +716,7 @@ class Inbox(App):
             did = "nothing started" if inbox_rows.leftover(self.asked) else "nothing approved"
             said, self.asked = f"!{self.asked['iid']} changed meanwhile, {did}", None
             self.say(said)
+        self.count()
         self.measure()
         rows, options, self.shown, self.heads = self.present(), [], {}, {}
         gap = Option("", disabled=True)
@@ -943,7 +952,7 @@ class Inbox(App):
 
     def outside(self, what, act, *args):
         """Everything the window does outside itself, but for an approval, which its source
-        makes, and a notification: the demo only says it. `act` returns what went wrong, if anything."""
+        makes, a notification, and the count on its own tab: the demo only says it. `act` returns what went wrong, if anything."""
         self.say(f"demo: this would {what}" if self.demo else act(*args) or "")
 
     def notify(self, body, about):
@@ -1217,7 +1226,10 @@ def main(argv):
             print(f"error: no such folder: {folder}", file=sys.stderr)
             return 1
         app = Inbox(Source(folder))
-    app.run()
+    try:
+        app.run()
+    finally:
+        inbox_local.count(0)
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(app.return_code or 0)      # Python would wait for the threads of a read under way

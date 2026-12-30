@@ -31,6 +31,7 @@ from lib.mr_common import state_root
 HOME = os.path.expanduser("~")
 NOTES = os.path.join(HOME, ".claude", "review-ui", "sessions")
 MARK_OPT = "@mr_inbox"          # on a window opened here: "<skill> <iid> <when>"
+COUNT_OPT = "@mr_inbox_count"   # on the inbox's own window: how many MRs need the user, unset with none
 REMOVE_S = 600                  # a worktree with its installed packages is many thousand files
 STARTING_S = 60                 # how long such a window counts before a session shows up in it
 ASKING_ICON = "\U000f169f"      # md-robot_confused, as the tmux tab shows a waiting prompt
@@ -425,6 +426,15 @@ def start(skill, iid, cwd, over=None, env=None, run=_run, now=None, end=_quit):
     mark = f"{skill} {iid} {int(time.time() if now is None else now)}"
     run(["tmux", "set-option", "-w", "-t", window.strip(), MARK_OPT, mark])
     return jump(over, env, run) if over else None
+
+
+def count(n, env=None, run=_run):
+    """Leave on the inbox's own window how many MRs need the user, for a tmux config to show on
+    its tab. With none there is nothing left on it."""
+    pane = (os.environ if env is None else env).get("TMUX_PANE")
+    if pane:
+        run(["tmux", "set-option", "-w", "-t", pane, COUNT_OPT, str(n)] if n else
+            ["tmux", "set-option", "-wu", "-t", pane, COUNT_OPT])
 
 
 def notify(title, body, name, env=None, run=subprocess.run):

@@ -4,6 +4,7 @@
 It needs Textual, which plain `python3` does not have: run without it, this file runs itself
 again through `uv`, with the version `mr_inbox.py` asks for."""
 import asyncio
+import contextlib
 import datetime
 import os
 import re
@@ -28,6 +29,7 @@ except ModuleNotFoundError as e:
     mr_inbox = None
 
 os.environ.pop("MR_INBOX_NOTIFY", None)      # the user's own command: news a test invents is not for their screen
+os.environ.pop("TMUX_PANE", None)            # nor is a count for the tab the tests run in
 
 
 def textual():
@@ -981,6 +983,29 @@ class TestActing(Window):
             app.answered([], "")
             app.bars()
         self.drive(steps)
+
+    def test_the_tab_is_told_how_many_mrs_need_the_user(self):
+        async def steps(app, pilot):
+            self.assertEqual([c.args for c in count.call_args_list], [(0,), (2,)], "0 first: a crash may have left a number")
+            await self.after(app, pilot, "r", "1")
+            self.assertEqual(count.call_count, 2, "only where it changed")
+            app.source.mrs = app.source.mrs[1:]
+            app.source.ended = {1: "merged"}
+            await self.after(app, pilot, "r")
+            self.assertIn("mr-1", app.leaving)
+            self.assertEqual(count.call_args.args, (1,), "one that only says it was merged needs nothing")
+        with patch.object(mr_inbox.inbox_local, "count") as count:
+            self.drive(steps)
+
+    def test_the_count_goes_when_the_window_does(self):
+        for ends in (None, RuntimeError("broken")):
+            with self.subTest(ends), patch.object(mr_inbox.inbox_local, "count") as count, \
+                    patch.object(mr_inbox.Inbox, "run", side_effect=ends), \
+                    patch.object(mr_inbox.os, "_exit", side_effect=lambda code: count.assert_called_once_with(0)) as end:
+                with self.assertRaises(RuntimeError) if ends else contextlib.nullcontext():
+                    mr_inbox.main(["--demo"])
+                count.assert_called_once_with(0)
+                self.assertEqual(end.called, not ends)
 
     def test_reviews_are_handed_to_the_users_command_in_one_or_ring_the_bell(self):
         async def steps(app, pilot):

@@ -294,6 +294,14 @@ class TestReviews(Files):
         self.assertEqual(local.shell("/src/a b", {"TMUX_PANE": "%1"}, Tmux(refuses=("new-window",))), "can't find window")
         self.assertIn("cd '/src/a b' && git status", local.shell("/src/a b", {}, tmux))
 
+    def test_the_count_on_the_inbox_own_tab(self):
+        tmux = Tmux()
+        for n in (3, 0):
+            local.count(n, {"TMUX_PANE": "%1"}, tmux)
+        local.count(3, {}, tmux)
+        self.assertEqual(tmux.calls, [["tmux", "set-option", "-w", "-t", "%1", "@mr_inbox_count", "3"],
+                                      ["tmux", "set-option", "-wu", "-t", "%1", "@mr_inbox_count"]], "none outside tmux")
+
     def test_what_is_not_stale(self):
         trees = self.repository("five", "shared")
         known = {5: ("five", {}), 6: ("shared", {}), 7: ("shared", {}), 8: ("gone", {}), 9: (None, {}), 10: ("main", {})}

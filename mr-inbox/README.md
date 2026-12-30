@@ -89,6 +89,19 @@ the sessions' name in the title line too, in both views.
 
 The icons are those of your tmux bar where its config sets `@agent_tab`, and *done* is tmux's bell flag.
 
+## How many need you, on its tab
+
+The inbox keeps the number of MRs under "Needs you" in `@mr_inbox_count`, a tmux option on its own window, for your tmux config
+to show on its tab. With none the option is not there, nor once the inbox has quit; after a crash the last number stays until
+the next start. The tab's name is left alone. Without a theme, for example:
+
+```tmux
+set -g window-status-format         "#I #W#{?@mr_inbox_count, #{@mr_inbox_count},}"
+set -g window-status-current-format "#I #W#{?@mr_inbox_count, #{@mr_inbox_count},}"
+```
+
+It is as old as GitLab's last answer. Sessions that wait for you are not in it: their own tabs show that.
+
 ## When it notifies you
 
 When one of your own MRs was reviewed, once per review round: `Alice approved !25`, `Bob left 3 comments on !25`.
