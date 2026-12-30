@@ -135,7 +135,7 @@ class TestDrawing(Window):
         async def steps(app, pilot):
             lines = [x.strip() for x in self.screen(app) if x.strip()]
             self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\ue0b2 1 Sessions ● \ue0b2 2 MRs \ue0b2 3 Activity$")
-            self.assertEqual([re.sub(" {3,}.*⏎$", "", x) for x in lines[1:] if "\ue0b0" in x],
+            self.assertEqual([x for x in lines[1:-1] if "\ue0b0" in x],
                              [f"{mr_inbox.OPEN}  Needs You \ue0b0", f"{mr_inbox.OPEN}  Waiting \ue0b0",
                               f"{mr_inbox.SHUT}  Other MRs \ue0b0 2"])
             self.assertRegex(self.text(app), r"Bob +!2 +Has a Reply +1 reply +\d+[mhd] +\ue0b66  \S \ue0b4")
@@ -170,18 +170,36 @@ class TestDrawing(Window):
                     self.assertNotIn(other, seen)
         self.drive(steps, source)
 
-    def test_the_titles_column_is_as_wide_as_the_longest_title_up_to_a_limit(self):
-        source = Source()
-
+    def test_it_fills_the_window(self):
         async def steps(app, pilot):
-            wide = {}
-            for n in (45, 50, 200):
-                source.mrs[4]["title"] = "x" * n         # in a folded section: opening it moves nothing
-                app.looked(source.rows())
-                wide[n] = app.wide
-            self.assertEqual(wide[50] - wide[45], 5)
-            self.assertEqual(wide[200] - wide[50], mr_inbox.TITLE - 50)
-        self.drive(steps, source)
+            screen, wide = self.screen(app), app.size.width
+            self.assertRegex(screen[0], r"^ \S  MR Inbox .*3 Activity$")
+            self.assertEqual((screen[1], len(screen)), ("", app.size.height))
+            self.assertRegex(screen[-1], r"^ start review ⏎ \ue0b0 .*\ue0b2 .*keys \?")
+            strips = app.screen._compositor.render_strips()
+            self.assertEqual({s.cell_length for s in strips}, {wide})
+            for line in (0, -1):
+                self.assertTrue(all(s.style and s.style.bgcolor and not s.style.bgcolor.is_default for s in strips[line]), "a ground from edge to edge")
+        for size in ((74, 30), (150, 40), (220, 50)):
+            with self.subTest(size):
+                self.drive(steps, size=size)
+
+    def test_the_bottom_line_makes_room_for_what_was_said(self):
+        async def steps(app, pilot):
+            self.assertIn("refresh r", self.screen(app)[-1])
+            app.say("x" * 45)
+            await pilot.pause()
+            self.assertRegex(self.screen(app)[-1], r"start review ⏎ \ue0b0 x{45}")
+            self.assertNotIn("refresh r", self.screen(app)[-1])
+            app.say("y" * 74)
+            await pilot.pause()
+            self.assertRegex(self.screen(app)[-1], "^ y{70,}")
+            app.say("")
+            await pilot.resize_terminal(12, 30)
+            await pilot.pause()
+            app.rest = 0
+            app.slide()                          # no room, and no news to move along either
+        self.drive(steps, size=(76, 30))
 
     def test_only_a_review_and_a_rework_have_an_icon(self):
         source = Source()
@@ -218,8 +236,8 @@ class TestDrawing(Window):
                         return at
                     at += seg.cell_length
             self.assertEqual(app.selected(), "mr-1")
-            self.assertEqual(starts("Needs a Review", mr_inbox.SURFACE1), 2)
-            self.assertEqual(starts("Needs You \ue0b0", mr_inbox.SURFACE1), 2)
+            self.assertEqual(starts("Needs a Review", mr_inbox.SURFACE1), 0)
+            self.assertEqual(starts("Needs You \ue0b0", mr_inbox.SURFACE1), 0)
         self.drive(steps)
 
     def test_a_header_fills_the_line_and_every_section_folds(self):
@@ -234,7 +252,7 @@ class TestDrawing(Window):
             for text, ground in (("Needs You \ue0b0", mr_inbox.SURFACE1), ("Waiting", mr_inbox.SURFACE0)):
                 cells = [s.style.bgcolor.name if s.style and s.style.bgcolor else ""
                          for s in next(s for s in strips if text in s.text) for _ in range(s.cell_length)]
-                self.assertEqual(set(cells[30:app.wide - 1]), {ground}, "up to where the view ends")
+                self.assertEqual((set(cells[30:]), len(cells)), ({ground}, app.size.width), "to the end of the window")
             await pilot.press("enter")
             await pilot.pause()
             self.assertIn("Needs a Review", self.text(app))
@@ -243,14 +261,17 @@ class TestDrawing(Window):
     def test_the_scroll_bar_stands_apart_from_the_headers_and_moves_nothing(self):
         async def steps(app, pilot):
             def right(text):
-                """The last columns of the line with `text`: whether each has a colour behind it."""
+                """The last three columns of the line with `text`: whether each has a colour behind it."""
                 strip = next(s for s in app.screen._compositor.render_strips() if text in s.text)
                 return [bool(s.style and (s.style.reverse or s.style.bgcolor and not s.style.bgcolor.is_default))
-                        for s in strip for _ in range(s.cell_length)][app.wide - 2:app.wide + 1]
-            self.assertEqual(right("Needs You"), [True, False, False])
+                        for s in strip for _ in range(s.cell_length)][-3:]
+            row = next(x for x in self.screen(app) if "Needs a Review" in x)
+            self.assertEqual(right("Needs You"), [True, True, True])
             app.source.mrs += [mr(n, "alice", title=f"More {n}", reviewers=[ME]) for n in range(20, 60)]
             await self.after(app, pilot, "r")
             self.assertEqual(right("Needs You"), [True, False, True])
+            self.assertEqual((self.screen(app)[1], self.screen(app)[-2]), ("", ""), "a free line above the list and one below")
+            self.assertEqual(next(x for x in self.screen(app) if "Needs a Review" in x)[:app.wide].rstrip(), row)
         for size in ((150, 30), (80, 30)):
             with self.subTest(size):
                 self.drive(steps, size=size)
@@ -615,7 +636,7 @@ class TestSelecting(Window):
         async def steps(app, pilot):
             lines = self.screen(app)
             heading = next(i for i, x in enumerate(lines) if "Needs You \ue0b0" in x)
-            places = {"below the rows": (30, len(lines) - 4), "right of them": (app.wide + 5, heading + 1),
+            places = {"below the rows": (30, len(lines) - 4), "on the empty line above": (30, heading - 1),
                       "between two sections": (30, heading + 3)}
             for where, offset in [*places.items(), ("escape", None)]:
                 with self.subTest(where):
@@ -625,7 +646,7 @@ class TestSelecting(Window):
                     await (pilot.click(offset=offset) if offset else pilot.press("escape"))
                     await pilot.pause()
                     self.assertIsNone(app.selected())
-                    self.assertNotIn("⏎", self.text(app), "nothing for Enter to do")
+                    self.assertRegex(self.screen(app)[-1], "^ select j k ", "nothing for Enter to do")
                     app.draw()
                     await pilot.pause()
                     self.assertIsNone(app.selected(), "after a refresh too")
@@ -663,7 +684,7 @@ class TestViews(Window):
             self.assertEqual(list(app.heads), ["fold-sessions", "fold-elsewhere", "fold-reviews", "fold-stale"])
             self.assertRegex(text, r"My Work.*\n *\n.*\ue0b64  \S tab \ue0b4 *\n(?s:.*)Reviews.*\n *\n.*\ue0b66  \S tab \ue0b4 +waits for you.*\n +● +!2 Bob · Has a Reply +1 reply\n")
             self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · \U000f062c main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
-                                   r" +\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
+                                   r"\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
             self.assertNotIn("Needs a Review", text)
             text = await self.after(app, pilot, "2")
             self.assertIn("Needs a Review", text)
@@ -708,7 +729,7 @@ class TestViews(Window):
                 await pilot.pause()
                 lines = app.line(app.shown["session-12"], lit=True).plain.split("\n")
                 self.assertEqual(len(lines), 3)
-                self.assertLessEqual(max(map(mr_inbox.cell_len, lines)), app.wide - 4)
+                self.assertLessEqual(max(map(mr_inbox.cell_len, lines)), app.wide - 1)
                 self.assertRegex(lines[0], "…")
         self.drive(steps, source)
 
@@ -770,7 +791,7 @@ class TestViews(Window):
         async def steps(app, pilot):
             with patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump:
                 text = await self.after(app, pilot, "1", "j", "enter")
-                self.assertEqual((text.count("⏎"), jump.call_args.args[0]["tab"]), (0, "12"))
+                self.assertEqual(("go to tab 12 ⏎" in text, jump.call_args.args[0]["tab"]), (True, "12"))
             await self.after(app, pilot, "h")
             self.assertEqual(app.selected(), "fold-elsewhere")
         self.drive(steps, source)
@@ -790,7 +811,7 @@ class TestViews(Window):
         async def steps(app, pilot):
             with (patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
                   patch.object(app, "open_url", return_value=None) as browser):
-                self.assertNotIn("⏎", await self.after(app, pilot, "1", "j", "j", "j", "j"), "all there is to do here")
+                self.assertIn("go to tab 6 ⏎", await self.after(app, pilot, "1", "j", "j", "j", "j"))
                 await self.after(app, pilot, "enter", "o")
                 self.assertEqual(jump.call_args.args[0]["tab"], "6")
                 browser.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/2")
@@ -844,7 +865,7 @@ class TestViews(Window):
                                         (["mr-6"], "bot MRs  2 more need you", None), (everything, "", None)):
                 text = await self.after(app, pilot, "f")
                 self.assertEqual((sorted(app.shown), app.selected()), (sorted(shown), picked))
-                self.assertIn(said, text.split("\n")[1])
+                self.assertIn(said, text.split("\n")[0])
                 self.assertEqual("Nothing here" in text, shown == ["mr-3"], "not all clear, as others need the user")
                 self.assertNotIn("all clear", text)
             self.assertEqual((app.title_w, app.counted), (title, 3), "nothing jumps, and the tab counts them all")
@@ -853,8 +874,8 @@ class TestViews(Window):
             self.assertEqual(app.selected(), "mr-3", "still there, still selected")
             self.assertNotIn("my MRs", await self.after(app, pilot, "1"))
             self.assertIn("my MRs", await self.after(app, pilot, "2"), "each view keeps what it had")
-            x = self.screen(app)[1].index("my MRs")
-            await pilot.click(offset=(x, 1))
+            x = self.screen(app)[0].index("my MRs")
+            await pilot.click(offset=(x, 0))
             await pilot.pause()
             self.assertIn("others' MRs", self.text(app))
         self.drive(steps, source)
@@ -879,9 +900,9 @@ class TestViews(Window):
             for shown, said in (("47", "my work  2 more with news"), ("8", "other projects  1 more with news"), ("6", "reviews  1 more with news")):
                 text = await self.after(app, pilot, "f")
                 self.assertEqual((list(app.shown), app.selected()), ([f"session-{n}" for n in shown], None))
-                self.assertIn(said, text.split("\n")[1])
+                self.assertIn(said, text.split("\n")[0])
                 self.assertEqual(app.heads, {}, "the title line says it already, and no Cleanup")
-            self.assertNotIn("reviews", (await self.after(app, pilot, "2")).split("\n")[1], "the MRs have their own")
+            self.assertNotIn("reviews", (await self.after(app, pilot, "2")).split("\n")[0], "the MRs have their own")
             self.assertIn("Cleanup", await self.after(app, pilot, "1", "f"))
             source.sessions = source.sessions[:1]
             app.looked(source.rows())
@@ -904,7 +925,7 @@ class TestViews(Window):
 
     def test_a_narrow_window_says_what_the_filter_hides_too(self):
         async def steps(app, pilot):
-            self.assertIn("my MRs  2 more need", (await self.after(app, pilot, "f")).split("\n")[1])
+            self.assertIn("my MRs  2 more need", (await self.after(app, pilot, "f")).split("\n")[0])
         source = Source()
         source.name = "a-project-with-a-long-name"
         self.drive(steps, source, size=(80, 30))
@@ -939,17 +960,17 @@ class TestViews(Window):
                 self.assertEqual(app.list.scroll_offset.y, 0, "scrolled away from the selected row")
             app.source.mrs += [mr(n, "bob", title=f"Other {n}") for n in range(30, 60)]
             await self.after(app, pilot, "r", "h", "h", "l")
-            top = next(x for x in self.screen(app)[3:] if x.strip())
+            top = next(x for x in self.screen(app)[1:] if x.strip())
             self.assertIn("Other MRs", top, "from its start where it does not fit")
             app.source.sessions += [session(n) for n in range(20, 26)]
             await self.after(app, pilot, "r", "1")
             self.assertEqual(app.list.scroll_offset.y, 0, "another view starts at its top")
             await self.after(app, pilot, "G")
-            await pilot.resize_terminal(110, 14)
+            await pilot.resize_terminal(110, 12)
             await pilot.pause()
             await pilot.pause()
             self.assertTrue(app.in_view(app.list.highlighted), "in a smaller window too")
-        self.drive(steps, size=(110, 18))
+        self.drive(steps, size=(110, 16))
 
     def test_the_title_has_a_dot_while_a_session_needs_the_user(self):
         async def steps(app, pilot):
@@ -958,7 +979,7 @@ class TestViews(Window):
                     s.update(asks=i < asking, rang=i < rang)
                 app.looked([dict(r) for r in app.source.rows()])
                 await pilot.pause()
-                self.assertIn(said, self.text(app).split("\n")[1])
+                self.assertIn(said, self.text(app).split("\n")[0])
                 app.action_view(0)
                 await pilot.pause()
                 self.assertEqual(len(re.findall("\n +● ", self.text(app))), max(asking, rang), "in the list as in the title")
@@ -1052,23 +1073,24 @@ class TestActing(Window):
                 browser.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/2")
         self.drive(steps)
 
-    def test_the_section_of_the_selected_row_says_what_can_be_done_on_it(self):
+    def test_the_bottom_line_says_what_can_be_done(self):
         source = self.updates()
         source.mrs += [mr(9, ME, title="My Own Change", reviewers=["alice"]), mr(8, "bob", title="Look at It", reviewers=[ME])]
 
         async def steps(app, pilot):
-            does = {"fold-needs": "", "mr-8": "start review ⏎", "mr-1": "approve ⏎",
-                    "mr-3": "", "mr-9": ""}
+            does = {"fold-needs": "fold space", "mr-8": "start review ⏎", "mr-1": "approve ⏎", "mr-3": "unfold space", "mr-9": "unfold space"}
             for name, want in does.items():
                 with self.subTest(name):
                     app.list.highlighted = app.list.get_option_index(name)
                     await pilot.pause()
-                    bars = {x.split("\ue0b0")[0].split()[-1]: x for x in self.screen(app) if "\ue0b0" in x}
-                    own = "Waiting" if name == "mr-9" else "You"
-                    self.assertRegex(bars.pop(own), rf"\ue0b0 *{want}$")
-                    self.assertNotRegex("".join(bars.values()), "⏎", "no other section says anything")
+                    *others, last = self.screen(app)
+                    self.assertTrue(last.startswith(f" {want} \ue0b0"), last)
+                    self.assertNotIn("⏎", "".join(others), "and nothing else does")
+            await self.after(app, pilot, "space")
+            self.assertRegex(self.screen(app)[-1], "^ fold space ")
             app.list.highlighted = app.list.get_option_index("mr-1")
-            self.assertNotIn("approve ⏎", await self.after(app, pilot, "enter"), "the buttons name their keys")
+            self.assertNotIn("approve ⏎", await self.after(app, pilot, "enter"), "that is asked now")
+            self.assertRegex(self.screen(app)[-1], "^ answer y n  cancel esc ")
             app.asked, app.approving = None, "mr-1"
             app.draw()
             await pilot.pause()
@@ -1200,7 +1222,7 @@ class TestActing(Window):
     def test_more_news_than_fits_goes_round_a_section_at_a_time(self):
         async def steps(app, pilot):
             def shown():
-                return self.screen(app)[-2].split("Your MRs \ue0b0 ")[1]
+                return self.screen(app)[-1].split("Your MRs \ue0b0 ")[1].split("\ue0b2")[0].rstrip()
 
             async def slid():
                 app.rest = 0
@@ -1226,15 +1248,15 @@ class TestActing(Window):
                 self.assertRegex(await slid(), "^Alice approved !3 \ue0b1 Bob requested")
                 self.assertEqual(await slid(), first)
                 self.assertRegex(await slid(), "^Carol left 12", "and round again")
-                self.assertEqual({len(x) for x in self.screen(app)[-2:]}, {app.wide - 1, 0}, "a free line below, as above the title")
+                self.assertRegex(self.screen(app)[-1], r"^ start review ⏎ \ue0b0 .*\ue0b2 keys \?", "what the keys do stays")
                 app.seen("mr-3")
                 self.assertNotIn("Your MRs", self.text(app))
-        self.drive(steps, size=(70, 40))
+        self.drive(steps, size=(88, 40))
 
     def test_a_click_on_a_section_goes_to_its_mr_here_if_it_is_here(self):
         async def steps(app, pilot):
             async def click(line):
-                last = len(self.screen(app)) - 2
+                last = len(self.screen(app)) - 1
                 await pilot.click(offset=(self.screen(app)[last].index(line) + 2, last))
                 await pilot.pause()
             app.source.mrs.append(mr(6, ME, title="Without a Session", reviewers=["alice"]))
@@ -1293,10 +1315,10 @@ class TestActing(Window):
             app.draw()
             local = mr_inbox.inbox_local
             with patch.object(local, "shell", return_value=None) as shell, patch.object(local, "jump", return_value=None) as jump:
-                self.assertRegex(await self.after(app, pilot, "G"), "Cleanup .* go to tab 9 ⏎")
+                self.assertRegex(await self.after(app, pilot, "G"), r"\n go to tab 9 ⏎ \ue0b0")
                 await self.after(app, pilot, "enter")
                 jump.assert_called_once_with(source.stale[1]["at"])
-                self.assertRegex(await self.after(app, pilot, "k"), "Cleanup .* open a shell in a new tab ⏎")
+                self.assertRegex(await self.after(app, pilot, "k"), r"\n open a shell in a new tab ⏎ \ue0b0")
                 asked = source.asked
                 await self.after(app, pilot, "enter")
                 shell.assert_called_once_with("/src/web.wt/old")
@@ -1351,7 +1373,7 @@ class TestActing(Window):
 
         async def steps(app, pilot):
             text = await self.after(app, pilot, "G")
-            self.assertRegex(text, r"Cleanup \ue0b0 3 +remove ⏎")
+            self.assertRegex(text, r"Cleanup \ue0b0 3\n(?s:.*)\n remove ⏎ \ue0b0")
             self.assertNotIn("/src/web.wt/90", text)
             text = await self.after(app, pilot, "enter")
             self.assertRegex(text, r"Cleanup \ue0b0 +\ue0b6 \S Remove 1 worktree, 1 branch  y .*Cancel  n ")
@@ -1496,7 +1518,7 @@ class TestReleases(Window):
 
     def test_enter_releases_on_a_header_and_opens_the_mr_on_a_change(self):
         async def steps(app, pilot):
-            self.assertIn("open !29 ⏎   ticket t", await self.after(app, pilot, "j"))
+            self.assertIn("open !29 ⏎  ticket t", await self.after(app, pilot, "j"))
             self.assertIn("open !29 in the browser", await self.after(app, pilot, "enter"))
             self.assertIn("open SHOP-131 in the browser", await self.after(app, pilot, "t"))
             self.assertIn("release to Stage ⏎", await self.after(app, pilot, "k"))
@@ -1563,7 +1585,7 @@ class TestReleases(Window):
             with patch.object(app.source, "ask_releases", side_effect=ValueError("no tag 2.6.1")):
                 await pilot.press("r")
                 await self.renewed(app, pilot)
-            self.assertRegex(self.text(app).split("\n")[1], r"releases: no tag 2\.6\.1  as of \d\d:\d\d")
+            self.assertRegex(self.text(app).split("\n")[0], r"releases: no tag 2\.6\.1  as of \d\d:\d\d")
             self.assertIn("offer gift wrapping", self.text(app))
             self.assertNotIn("no tag", await self.after(app, pilot, "2"), "said where it matters")
         self.released(steps)
@@ -1615,7 +1637,7 @@ class TestReleases(Window):
             text = self.text(app)
             self.assertIn("show which vouchers fit the b", text)
             self.assertNotIn("SHOP-119", text)
-            self.assertRegex(await self.after(app, pilot, "j"), "→ new release · 4 changes .*open !29 ⏎   ticket t")
+            self.assertRegex(await self.after(app, pilot, "j"), "→ new release · 4 changes(?s:.*)\n open !29 ⏎  ticket t")
             self.assertNotIn("ticket t", await self.after(app, pilot, *"jjjjjjjj"), "a fix without one")
             await self.after(app, pilot, "t", "f")
             self.assertEqual(app.said, "", "a key that does nothing says nothing")
@@ -1698,7 +1720,7 @@ class TestActivity(Window):
     def test_a_filter_of_the_mrs_says_nothing_about_the_activity(self):
         async def steps(app, pilot):
             await self.after(app, pilot, "2", "f", "4")
-            self.assertNotIn("more need", self.screen(app)[1])
+            self.assertNotIn("more need", self.screen(app)[0])
         self.lately(steps)
 
     def test_every_width_shows_whole_weeks_up_to_this_one(self):

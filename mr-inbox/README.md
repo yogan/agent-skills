@@ -27,8 +27,8 @@ would open a session or the browser it only says so.
 
 Colour says whose MR it is: yours, a colleague's, or a bot's. Yours have 󰀉 in place of a name, a bot's 󰯉. A row ends with an
 icon where a session can be started for it, 󱉻 for a review and 󱢛 for a rework, or with the tmux tab of the session it has:
-number and icon, peach while it waits for an answer from you, yellow once it is done and until you looked. The bar of its section says what `Enter` does on the selected
-row.
+number and icon, peach while it waits for an answer from you, yellow once it is done and until you looked. The line at the
+bottom of the window says what the keys do for the selected row: `Enter` first, `t` where there is a ticket, or `Space` where there is only something to fold.
 
 | section | | when |
 |---|---|---|
@@ -163,7 +163,7 @@ In the [activity](#the-activity) it goes between its two sides instead.
 
 The title line says which filter is on, and what it hides that wants you: MRs that need you, or sessions with a yellow dot. The
 number on the tmux tab and the dots behind the views' names are about everything, whatever the filter. `n` and `p` stay within it; a click on
-news at the bottom of the window turns it off where it hides that row. Each view has its own, and the window opens without one.
+news in the bottom line turns it off where it hides that row. Each view has its own, and the window opens without one.
 
 ## When it notifies you
 
@@ -176,7 +176,7 @@ there when the window opened. While a `/rework-mr` or `/review-mr` session on th
 that session, whose mod ([`mods/review-ui`](../mods/review-ui/README.md)) says itself what arrives. While the window is
 closed nobody is watching. Rounds that show at the same time come in one notification.
 
-What was said stays at the bottom of the window behind "Your MRs", the newest first; more than
+What was said stays in the bottom line behind "Your MRs", the newest first; more than
 fits there goes round, one after the other. A click on one goes to its session or its MR, whichever the view shows, and to
 the MR where it has no session. The MR has a yellow dot, in its row and its session's, until you select either or it needs
 nothing any more. The MRs' name in the title line has one while any of them does. A colleague's MR gets one too,

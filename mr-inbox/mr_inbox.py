@@ -56,7 +56,7 @@ MERGING_S = 15                  # ...and GitLab while an MR is on its way in, a 
 # Catppuccin Mocha. The grays go no darker than overlay1: rows are read over whatever a
 # terminal draws behind them.
 TEXT, SUBTEXT1, SUBTEXT, OVERLAY2, OVERLAY1 = "#cdd6f4", "#bac2de", "#a6adc8", "#9399b2", "#7f849c"
-SURFACE2, SURFACE1, SURFACE0, CRUST = "#585b70", "#45475a", "#313244", "#11111b"
+SURFACE2, SURFACE1, SURFACE0, MANTLE, CRUST = "#585b70", "#45475a", "#313244", "#181825", "#11111b"
 BLUE, TEAL, GREEN, MAUVE = "#89b4fa", "#94e2d5", "#a6e3a1", "#cba6f7"
 RED, PEACH, YELLOW = "#f38ba8", "#fab387", "#f9e2af"
 # A button's ground, text and key. GOOD is the review cards' (CHIP_FILL in mods/review-ui); their
@@ -86,7 +86,7 @@ PLACE = {"worktree": "\U000f13d2",   # md-file_tree_outline
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks": PEACH, "done": YELLOW}
 KIND = {"feature": GREEN, "fix": PEACH}     # of a change not released yet
 STARTS = {"re-review": "resume review", "rework": "start rework"}
-# Not Enter: what it does depends on the row, and its section's header says it.
+# Not Enter: what it does depends on the row, and the bottom line says it.
 KEYS = [("1 2 …", "Sessions, MRs, Releases, Activity"), ("tab", "switch between them"), None,
         ("o", "open in the browser"), ("t", "open a change's ticket"), None,
         ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
@@ -130,13 +130,13 @@ RELEASED = "\U000f0463"         # md-rocket, the filled twin of a release sessio
 # drawn smaller than the other, as two bare chevrons are in a terminal's narrow cells.
 SHUT, OPEN = "\U000f0b2b", "\U000f0b27"
 
-# A title takes the columns the longest one needs, up to TITLE, so that the eye has no wide gap
-# to cross to what is beside it. That is always INFO wide: it changes too often to follow.
-TITLE, INFO = 60, 21
+# A title takes what a row leaves it. What is beside it is always INFO wide: it changes too often to follow.
+INFO = 21
 NARROW = 35                     # columns of a title below which a change's row leaves out what it can
 BAR = 8                         # columns of a progress bar, behind the info
 LEFT = 4                        # columns before the name, which stands under its section's label
 END = 9                         # columns at the end of a row: a tab of up to two digits, or an icon
+NEWS = 16                       # columns of the bottom line that the news takes beside its text
 BESIDE = 25 + LEFT + INFO + END     # columns of a row beside its title
 FADE_S = 1.2                    # how long a row takes to appear where it was moved to, or to go
 STAY_S = 4                      # how long a merged one says so before it goes
@@ -511,12 +511,12 @@ class Help(ModalScreen):
 class Inbox(App):
     CSS = f"""
     Screen {{ background: ansi_default; }}
-    #head, #foot, #year {{ background: ansi_default; }}
-    #year {{ height: auto; padding: 0 1 0 2; margin: 0 0 1 0; display: none; }}
-    #head, #foot {{ height: 1; padding: 0 1 0 2; }}
-    #head, #foot {{ margin: 1 0; }}
-    OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 0 0 2; background: ansi_default;
-      scrollbar-gutter: stable; scrollbar-size-vertical: 2; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
+    #head, #foot {{ height: 1; background: {MANTLE}; }}
+    #head {{ margin: 0 0 1 0; }}
+    #foot {{ margin: 1 0 0 0; }}
+    #year {{ background: ansi_default; height: auto; margin: 0 0 1 0; display: none; }}
+    OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0; background: ansi_default;
+      scrollbar-size-vertical: 2; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
       scrollbar-color-active: {SURFACE2}; scrollbar-background: ansi_default;
       scrollbar-background-hover: ansi_default; scrollbar-background-active: ansi_default; }}
     OptionList > .option-list--option {{ padding: 0; }}
@@ -539,7 +539,7 @@ class Inbox(App):
         self.pictures, self.weekends = pictures, False      # `weekends`: whether the year shows them
         self.source, self.rows, self.shown = source, None, {}
         self.error, self.at = "", ""
-        self.longest = 40                        # the longest title so far, and at least this
+        self.news_room = 0                       # columns the news has in the line at the bottom
         self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
         self.signs, self.glancing = None, False  # this machine's as of the last look
         self.renewing, self.released_at, self.no_releases = False, "", ""      # when they were last read, and what is wrong with them
@@ -785,14 +785,9 @@ class Inbox(App):
             inbox_local.count(n)
 
     def measure(self):
-        """The columns of a title, and with them where the view ends. They never get fewer while
-        the window is open: a merged MR would make every row jump."""
-        rows = self.rows or []
-        self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith(("mr-", "change-", "act-")))])
-        self.title_w = max(10, min(TITLE, self.longest, self.size.width - 5 - BESIDE))
-        self.wide = min(self.size.width - 1, self.title_w + BESIDE + 4)
-        self.head.styles.max_width = self.year.styles.max_width = self.wide
-        self.list.styles.max_width = self.wide + 1               # its scroll bar is beside what the others are as wide as
+        """The columns of a row and of its title. The scroll bar's are always left free, so that no row moves when it appears."""
+        self.wide = self.size.width - 2
+        self.title_w = max(10, self.wide - BESIDE - 1)
 
     def line(self, r, lit=False):
         """One row as text: the number and the title stand out, the number in the colour of whose
@@ -867,12 +862,13 @@ class Inbox(App):
         """Something that happened, in the columns of an MR: who merged work, or what the user did with an MR.
         A release is a line across, green on the last target, which is the one users get."""
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
+        title = self.title_w + INFO + END - 4                # no tab at the end: the time is where the sessions have it
         t = Text(" " * LEFT, no_wrap=True, overflow="crop")
         face = "" if r["act"] == "more" else FACE.get(r["owner"], r["who"]) if r["act"] in ("merged", "release") and r["owner"] else r["act"]
         t.append(fit(face, 9) + " ", OWNER["me"] if r["owner"] == "me" else soft if r["owner"] or r["quiet"] else DID.get(r["act"], soft))
         time_of = f" {instant(r['at']).astimezone():%H:%M}" if r["at"] else ""
         if r["act"] == "release":
-            room, colour = 7 + self.title_w + 3 + INFO, GREEN if r["last"] else PEACH
+            room, colour = 7 + title + 3, GREEN if r["last"] else PEACH
             open_it = Style(meta={"url": r["url"], "called": r["opens"]})
             said = (Text().append("\ue0b6", Style.parse(colour) + open_it)
                     .append(f" {RELEASED}  {r['called']} ", Style.parse(f"bold {CRUST} on {colour}") + open_it).append("\ue0b4", Style.parse(colour) + open_it))
@@ -883,7 +879,7 @@ class Inbox(App):
         if r["act"] == "more":
             return t.append(f"{OPEN if r['id'] in self.unfolded else SHUT}  ", soft).append(r["title"], calm)
         whose = fit(r["whose"], NAME) if r.get("whose") else ""
-        t.append(fit(r["title"], self.title_w + INFO - cell_len(whose)) + "   ", calm if r["quiet"] else TEXT)
+        t.append(fit(r["title"], title - cell_len(whose)) + "   ", calm if r["quiet"] else TEXT)
         return t.append(whose, soft).append(time_of, soft)
 
     def send_tiles(self):
@@ -935,7 +931,7 @@ class Inbox(App):
         return Text("\n", no_wrap=True, overflow="crop").join(lines)
 
     def weeks(self):
-        return max(1, min(inbox_activity.WEEKS, (self.wide - 3 - LEFT - 2) // 2))       # 3: the padding
+        return max(1, min(inbox_activity.WEEKS, (self.wide - LEFT - 2) // 2))
 
     def happened(self):
         """The sections of the activity: what the user did on the day picked or their last ones, or what the project shipped."""
@@ -961,7 +957,7 @@ class Inbox(App):
         """A session's lines: its tmux tab and what it does; its MR, title and branch, and below what
         it does where the MR stands; and the last thing the user said to it."""
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
-        full, left = self.wide - 6, " " * LEFT
+        full, left = self.wide - 3, " " * LEFT
         t = Text(no_wrap=True, overflow="crop").append_text(tmux_tab(r["session"], fit(r["label"], min(cell_len(r["label"]), 30))))
         t.truncate(full - INFO - 6, overflow="ellipsis", pad=True)
         t.append(" ").append_text(beside(r, TINT.get(r["verb"], calm), soft)).append(f" {ago(r['since']):>4}", soft)
@@ -989,7 +985,7 @@ class Inbox(App):
         """The row `t` with `end` over the right end of its last line, so that it gets no taller.
         All that is beside the title goes for it: half a word would look broken."""
         lines = t.split("\n")
-        last, room = lines[-1], max(0, self.wide - 3 - 1 - end.cell_len - 1)     # 3: the list's padding
+        last, room = lines[-1], max(0, self.wide - 1 - end.cell_len - 1)
         if len(lines) == 1:
             last.truncate(LEFT + 17 + self.title_w, overflow="crop")
         last.rstrip()
@@ -1071,34 +1067,25 @@ class Inbox(App):
             self.fader = None
 
     def header(self, name, lit=False):
-        """A section's header, a status line over the whole width; a step brighter where selected.
-        It counts the rows only while they are hidden.
-        At its end, what Enter does on the row selected in it."""
+        """A section's header, a line over the whole width; a step brighter where selected.
+        It counts the rows only while they are hidden."""
         label, colour, n, shut = self.heads[name]
         ground, beside = (SURFACE2, SURFACE1) if lit else (SURFACE1, SURFACE0)
         t = Text(no_wrap=True, overflow="crop")
         t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
         t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}" if shut else "", f"{TEXT} on {beside}")
-        row, does, target = self.current(), Text(), self.target(name)
+        does, target = Text(), self.target(name)
         if name == CLEAN and self.cleaning:
             does.append("   removing … ", f"{TEXT} on {beside}")
         elif name == CLEAN and self.asked and self.asked["id"] == CLEAN:
             does.append("  ").append_text(button("\U000f09e7", f"Remove {inbox_rows.amount(self.asked['ids'])}", "y", GOOD, "yes")).append(" ")     # md-delete_outline
             does.append_text(button("\U000f0156", "Cancel", "n", MUTED, "no"))      # md-close
-        elif row and name == f"fold-{row['section']}" and "prompt" not in row or name == self.selected() and (name == CLEAN or target):      # a session can only be gone to
-            what = self.does()
-            if what:
-                does.append(f"   {what} ", f"{SUBTEXT} on {beside}").append("⏎", f"bold {TEXT} on {beside}")
-            if self.ticket():
-                does.append("   ticket ", f"{SUBTEXT} on {beside}").append("t", f"bold {TEXT} on {beside}")
-        room = self.wide - 3 - 1 - t.cell_len        # 3: the list's padding
         note = next((x[2] for x in self.acts if name == f"fold-{x[0]}"), "")
-        if note and cell_len(note) + 1 <= room - does.cell_len:
+        if note and cell_len(note) + 1 <= self.wide - t.cell_len:
             t.append(f" {note}", f"{SUBTEXT} on {beside}")
-            room = self.wide - 3 - 1 - t.cell_len
         if target:
-            t.append_text(self.waiting(target, room - does.cell_len, beside))
-            room = self.wide - 3 - 1 - t.cell_len
+            t.append_text(self.waiting(target, self.wide - t.cell_len, beside))
+        room = self.wide - t.cell_len
         if does.cell_len <= room:
             t.append(" " * (room - does.cell_len), f"on {beside}").append_text(does)
         return t.append(" " * max(0, self.size.width - t.cell_len), f"on {beside}")
@@ -1165,16 +1152,16 @@ class Inbox(App):
                         options.append(gap)
                     add(section)
                     if not here and self.view == RELEASES:
-                        options.append(Option(Text("Nothing new, all of it is there".center(self.wide - 3).rstrip(), GREEN), disabled=True))
+                        options.append(Option(Text("Nothing new, all of it is there".center(self.wide).rstrip(), GREEN), disabled=True))
                     elif not here and self.view == ACTIVITY:
-                        options.append(Option(Text("No MR on that day".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+                        options.append(Option(Text("No MR on that day".center(self.wide).rstrip(), SUBTEXT), disabled=True))
                     elif not here:
                         clear, tint = ("Nothing here", SUBTEXT) if self.hidden() else ("Nothing, all clear", GREEN)
-                        options.append(Option(Text(clear.center(self.wide - 3).rstrip(), tint), disabled=True))    # 3: the list's padding
+                        options.append(Option(Text(clear.center(self.wide).rstrip(), tint), disabled=True))
                 if options[-1] is not gap:
                     options.append(gap)
         if ready and not options:
-            options.append(Option(Text(("Nothing from you in this project yet" if self.mine() else "Nothing was merged yet" if self.view == ACTIVITY else "Nothing here" if self.filter[self.view] else "No release targets" if self.view == RELEASES else "No session is open").center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+            options.append(Option(Text(("Nothing from you in this project yet" if self.mine() else "Nothing was merged yet" if self.view == ACTIVITY else "Nothing here" if self.filter[self.view] else "No release targets" if self.view == RELEASES else "No session is open").center(self.wide).rstrip(), SUBTEXT), disabled=True))
         while options and options[-1] is gap:       # the bottom line keeps its own distance
             options.pop()
         # The selection stays with its row wherever that moved to, and near its place where the
@@ -1228,8 +1215,8 @@ class Inbox(App):
         self.scroll(min(start[0], max(self.list.scroll_offset.y, stop[1] - room)))
 
     def light(self):
-        """The selected line drawn brighter, the one before it as it was, and the headers, which
-        say what can be done on it."""
+        """The selected line drawn brighter, the one before it as it was, and the headers, one of which
+        may ask something. The bottom line says what can be done on it."""
         now = self.selected()
         for at in {self.lit, now, *self.heads} - {None}:
             if at in self.heads:
@@ -1237,13 +1224,14 @@ class Inbox(App):
             elif at in self.shown:
                 self.list.replace_option_prompt(at, self.line(self.shown[at], lit=at == now))
         self.lit = now
+        self.status()
 
     def bars(self):
         icon = SPINNER[self.frame % len(SPINNER)] if self.busy or self.recalling else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
         wanting = any("prompt" in r and self.calls(r) for r in self.rows or [])
         views = tabs(self.view, {view: (wanting, bool(self.fresh), False, False)[view] for view in self.views()})
-        room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
+        room = self.size.width - views.cell_len - 1
         only = self.filtered()
         if only and head.cell_len + only.cell_len > room:       # what is hidden matters more than the project's name
             head = block(f"{icon}  MR Inbox", CRUST, MAUVE, "")
@@ -1259,7 +1247,46 @@ class Inbox(App):
         head.truncate(max(0, room), overflow="ellipsis", pad=True)
         head.append(" ").append_text(views)
         self.head.update(head)
-        self.foot.update(Text(self.said, YELLOW) if self.said else self.notice())
+        self.status()
+
+    def status(self):
+        """The line at the bottom: at its left what the keys do here, at its right those for everywhere, and between them
+        what was said last, or the news. That goes first where there is no room for all."""
+        def side(keys):
+            t = Text()
+            for what, key in keys:
+                t.append(f"  {what} " if t else f" {what} ", f"{SUBTEXT} on {SURFACE1}").append(key, f"bold {TEXT} on {SURFACE1}")
+            return t.append(" ", f"on {SURFACE1}") if t else t
+        lines, wide = [x for x in self.told if x[0] in self.fresh], self.size.width
+        need = cell_len(self.said) + 2 if self.said else NEWS + max(cell_len(line) + 3 for _, line in lines) if lines else 1
+        here, always = self.keys(), self.keys_always()
+        for left, right in ((here, always), (here, always[-1:]), (here, []), ([], [])):
+            left, right = side(left), side(right)
+            if left:
+                left.append("\ue0b0", SURFACE1)
+            if right:
+                right = Text("\ue0b2", SURFACE1).append_text(right)
+            room = wide - left.cell_len - right.cell_len
+            if room >= need:
+                break
+        self.news_room = room - NEWS
+        middle = Text(" " + self.said, YELLOW) if self.said else Text(" ").append_text(self.notice())
+        middle.truncate(max(0, room), overflow="ellipsis", pad=True)
+        self.foot.update(left.append_text(middle).append_text(right))
+
+    def keys(self):
+        """What can be done with what is selected: [(what, key)]."""
+        if self.asked:
+            return [("answer", "y n"), ("cancel", "esc")]
+        at, r = self.selected(), self.current()
+        if not at:
+            return [("select", "j k")]
+        does, shut = self.does(), self.fold_at() in self.folded if self.fold_at() else r and r["id"] not in self.unfolded
+        return [(does, "⏎")] * bool(does) + [("ticket", "t")] * bool(self.ticket()) or [("unfold" if shut else "fold", "space")]
+
+    def keys_always(self):
+        only = [("project" if self.mine() else "mine", "f")] if self.view == ACTIVITY else [("filter", "f")] * (len(FILTERS[self.view]) > 1)
+        return [*only, ("refresh", "r"), ("keys", "?")]
 
     def filtered(self):
         """The filter for the title line, and how many it hides that want the user."""
@@ -1290,7 +1317,7 @@ class Inbox(App):
 
     def news_lines(self):
         """The lines at the bottom, each with its MR's row, and the columns there are for them."""
-        return [x for x in self.told if x[0] in self.fresh], self.wide - 3 - 14     # the padding, the label
+        return [x for x in self.told if x[0] in self.fresh], self.news_room
 
     def slide(self):
         """More news than fits goes round: each section stands at the left for a while, then the next."""
@@ -1299,12 +1326,12 @@ class Inbox(App):
         if lines != self.sliding:
             self.sliding, self.slid, self.rest = lines, 0, now + REST_S
             self.bars()
-        elif not self.said and now >= self.rest and sum(cell_len(line) + 3 for _, line in lines) > room:
+        elif lines and not self.said and now >= self.rest and sum(cell_len(line) + 3 for _, line in lines) > room:
             end = next(e for e in ends if e > self.slid)
             self.slid = min(end, self.slid + SLIDE)
             if self.slid == end:
                 self.slid, self.rest = end % ends[-1], now + REST_S
-            self.foot.update(self.notice())
+            self.status()
 
     def say(self, text):
         self.said, self.said_on = text, self.selected()
