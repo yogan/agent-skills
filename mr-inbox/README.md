@@ -43,6 +43,10 @@ row.
 
 Every section folds, and then says how many rows it has. Below, shut at first: the other MRs.
 
+`f` shows only some of them: my MRs, others' MRs, bot MRs, then all again. The title line says which, and how many it hides that
+need you. The number on the tmux tab and the dot behind the MRs' name are about all of them, whatever the filter. `n` and `p` stay within it; a click on news
+at the bottom of the window turns it off where it hides that MR. The window opens without one.
+
 **A row changes only when the situation does.** Looking at it, or opening its session, changes
 nothing: a reply is news until you answer or ack it, a push until you have reviewed it. What you
 acked and reviewed comes from `/review-mr`'s own state, so after a review done by hand, pushes
@@ -136,6 +140,7 @@ that shows one, see [Settings](#settings).
 | `1`, `2`, `Tab` | the sessions, the MRs, switch between them; a click on the name does the same. Each view keeps its selection |
 | `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n`. On the header of "Cleanup": ask whether to remove what is there; on a worktree in it: `git status` there, in a new tab |
 | `o` | open the MR in the browser |
+| `f` | in the MRs view: only my MRs, only others', only the bots', all of them; a click on the filter in the title line does the same |
 | `n` `p` | next or previous in this view with news: a session that waits for you or is done, an MR with a yellow dot. After the last comes the first |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |
 | `l` `h`, `Space` | open or shut a row's details, or a section |

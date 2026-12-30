@@ -808,6 +808,64 @@ class TestViews(Window):
         merged.assert_called_with("shop/web", {"feat/8"})
         self.assertEqual(pushed.call_count, 2, "again only where GitLab did not say")
 
+    def test_the_filter_shows_whose_mrs_and_says_what_it_hides(self):
+        source = Source()
+        source.mrs.append(mr(6, "renobot", title="chore(deps): update dependency pad to v2", labels={"nodes": [{"title": "minor"}]}))
+
+        async def steps(app, pilot):
+            app.folded.clear()
+            app.draw()
+            everything, title = list(app.shown), app.title_w
+            await self.after(app, pilot, "g", "g", "j")
+            self.assertEqual(app.selected(), "mr-1")
+            for shown, said, picked in ((["mr-3"], "my MRs  3 more need you", None), (["mr-1", "mr-2", "mr-4", "mr-5"], "others' MRs  1 more needs you", None),
+                                        (["mr-6"], "bot MRs  2 more need you", None), (everything, "", None)):
+                text = await self.after(app, pilot, "f")
+                self.assertEqual((sorted(app.shown), app.selected()), (sorted(shown), picked))
+                self.assertIn(said, text.split("\n")[1])
+                self.assertEqual("Nothing here" in text, shown == ["mr-3"], "not all clear, as others need the user")
+                self.assertNotIn("all clear", text)
+            self.assertEqual((app.title_w, app.counted), (title, 3), "nothing jumps, and the tab counts them all")
+            app.list.highlighted = app.list.get_option_index("mr-3")
+            await self.after(app, pilot, "f")
+            self.assertEqual(app.selected(), "mr-3", "still there, still selected")
+            self.assertNotIn("my MRs", await self.after(app, pilot, "1"))
+            self.assertIn("only the MRs have a filter", await self.after(app, pilot, "f"))
+            self.assertIn("my MRs", await self.after(app, pilot, "2"), "each view keeps what it had")
+            x = self.screen(app)[1].index("my MRs")
+            await pilot.click(offset=(x, 1))
+            await pilot.pause()
+            self.assertIn("others' MRs", self.text(app))
+        self.drive(steps, source)
+
+    def test_all_clear_only_where_the_filter_hides_nothing_that_needs_the_user(self):
+        source = Source()
+        source.mrs = source.mrs[2:]
+
+        async def steps(app, pilot):
+            self.assertIn("Nothing, all clear", await self.after(app, pilot, "f"))
+            self.assertNotIn("more need", self.text(app))
+        self.drive(steps, source)
+
+    def test_news_behind_the_filter(self):
+        async def steps(app, pilot):
+            app.source.told = [(3, "Alice approved !3")]
+            with patch.object(app, "notify"):
+                await self.after(app, pilot, "r", "f", "f")
+            self.assertIn("others' MRs", self.text(app))
+            self.assertIn("nothing new here", await self.after(app, pilot, "n"))
+            app.action_entry("mr-3")
+            await pilot.pause()
+            self.assertEqual((app.filter, app.selected()), (0, "mr-3"), "a click on it at the bottom shows it")
+        self.drive(steps)
+
+    def test_a_narrow_window_says_what_the_filter_hides_too(self):
+        async def steps(app, pilot):
+            self.assertIn("my MRs  2 more need you", (await self.after(app, pilot, "f")).split("\n")[1])
+        source = Source()
+        source.name = "a-project-with-a-long-name"
+        self.drive(steps, source, size=(80, 30))
+
     def test_a_click_on_a_name_goes_there(self):
         async def steps(app, pilot):
             for name, view in (("Sessions", 0), ("MRs", 1)):

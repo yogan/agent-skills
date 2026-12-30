@@ -58,6 +58,7 @@ RED, PEACH, YELLOW = "#f38ba8", "#fab387", "#f9e2af"
 GOOD, MUTED = ("#3b6b45", "#c3e88d", "#8fbf7f"), (SURFACE0, "#c0caf5", OVERLAY2)
 
 BELL = "\U000f009a"             # md-bell
+FILTER = "\U000f0233"           # md-filter_outline
 INBOX = "\U000f1274"            # md-inbox_outline, also a fitting name for the tmux window
 
 # Colour says whose MR it is. Only what a session can be started for has an icon, that of the
@@ -83,12 +84,15 @@ KEYS = [("1 2", "Sessions, MRs"), ("tab", "switch between them"), None,
         ("o", "open in the browser"), None,
         ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut a row or a section"), ("space", "open or shut it"), ("esc", "select nothing"), None,
+        ("f", "only my, others', bot, all MRs"),
         ("r", "refresh"), ("q", "quit")]
 
 # What the window switches between: its name, and the sections in it. One without a name has no header.
 # The sessions come first, and are what the window opens on: they are there before GitLab has answered.
 VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Cleanup")]),
          ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")])]
+# Whose MRs show, in the order f goes through them: a row's owner, and what the title line says.
+FILTERS = [(None, ""), ("me", "my MRs"), ("human", "others' MRs"), ("bot", "bot MRs")]
 CLEAN = f"fold-{STALE}"          # that header, which asks whether to remove them
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
 
@@ -307,13 +311,16 @@ class Source:
 
 
 class Head(Static):
-    """The title line; a click on a view's name goes there."""
+    """The title line; a click on a view's name goes there, one on the filter goes to the next."""
 
     def on_click(self, event):
         view = event.style.meta.get("view")
         if view is not None:
             event.stop()
             self.app.action_view(view)
+        elif event.style.meta.get("filter"):
+            event.stop()
+            self.app.action_filter()
 
 
 class Foot(Static):
@@ -394,7 +401,7 @@ class Inbox(App):
     BINDINGS = [("q", "quit"), ("j", "down"), ("k", "up"), ("g", "top"), ("G,upper_g", "end"),
                 ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
                 ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
-                ("1", "view(0)"), ("2", "view(1)"), ("o", "browser"), ("r", "refresh"), ("escape", "deselect"),
+                ("1", "view(0)"), ("2", "view(1)"), ("o", "browser"), ("f", "filter"), ("r", "refresh"), ("escape", "deselect"),
                 ("y", "yes"), ("n", "no_or_next"), ("p", "urgent(-1)"), ("question_mark", "help")]
     ENABLE_COMMAND_PALETTE = False
 
@@ -419,6 +426,7 @@ class Inbox(App):
         self.cleaning = False                    # while what is left over is being removed
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
+        self.filter = 0                          # which of FILTERS is on
         self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
 
     def compose(self):
@@ -685,6 +693,15 @@ class Inbox(App):
             rows.insert(at + 1, row)
         return rows
 
+    def passes(self, r):
+        """Whether the filter lets a row through. It is about the MRs: the other view has them all."""
+        whose = FILTERS[self.filter][0]
+        return not whose or r["section"] not in dict(VIEWS[1][1]) or r["owner"] == whose
+
+    def hidden(self):
+        """How many MRs that need the user the filter hides."""
+        return sum(r["section"] == NEEDS and not self.passes(r) for r in self.rows or [])
+
     def arrive(self, name):
         """The row fades in where it is drawn next, so that the eye finds it."""
         self.arrived[name] = time.monotonic()
@@ -744,7 +761,7 @@ class Inbox(App):
             self.say(said)
         self.count()
         self.measure()
-        rows, options, self.shown, self.heads = self.present(), [], {}, {}
+        rows, options, self.shown, self.heads = [r for r in self.present() if self.passes(r)], [], {}, {}
         gap = Option("", disabled=True)
 
         def add(section):
@@ -764,7 +781,7 @@ class Inbox(App):
                 add(section)
             elif here or section == NEEDS:
                 shut = section in self.folded
-                colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else GREEN)
+                colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else SUBTEXT if self.hidden() else GREEN)
                 name = f"fold-{section}"
                 self.heads[name] = (label, colour, n, shut)
                 options.append(Option(self.header(name), id=name))
@@ -773,8 +790,8 @@ class Inbox(App):
                         options.append(gap)
                     add(section)
                     if not here:
-                        clear = "Nothing, all clear".center(self.wide - 3).rstrip()    # 3: the list's padding
-                        options.append(Option(Text(clear, GREEN), disabled=True))
+                        clear, tint = ("Nothing here", SUBTEXT) if self.hidden() else ("Nothing, all clear", GREEN)
+                        options.append(Option(Text(clear.center(self.wide - 3).rstrip(), tint), disabled=True))    # 3: the list's padding
                 if options[-1] is not gap:
                     options.append(gap)
         if ready and not options:
@@ -846,6 +863,10 @@ class Inbox(App):
         wanting = any("prompt" in r and self.calls(r) for r in self.rows or [])
         views = tabs(self.view, [wanting if SESSIONS in dict(sections) else bool(self.fresh) for _, sections in VIEWS])
         room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
+        only = self.filtered()
+        if only and head.cell_len + only.cell_len > room:       # what is hidden matters more than the project's name
+            head = block(f"{icon}  MR Inbox", CRUST, MAUVE, "")
+        head.append_text(only)
         if self.error:
             since = f"  as of {self.at}" if self.at else ""
             left = room - head.cell_len - 2 - len(since)
@@ -856,6 +877,14 @@ class Inbox(App):
         head.append(" ").append_text(views)
         self.head.update(head)
         self.foot.update(Text(self.said, YELLOW) if self.said else self.notice())
+
+    def filtered(self):
+        """The filter for the title line, and how many it hides that need the user."""
+        if not self.filter or self.view != 1:
+            return Text()
+        style, n = Style(meta={"filter": True}), self.hidden()
+        t = Text("  ").append(f"{FILTER} {FILTERS[self.filter][1]}", Style.parse(f"bold {TEXT}") + style)
+        return t.append(f"  {n} more need{'s' * (n == 1)} you", Style.parse(MAUVE) + style) if n else t
 
     def notice(self):
         """What the user was notified of and has not looked at, at the bottom, as the banner is long
@@ -1140,6 +1169,19 @@ class Inbox(App):
     def action_other_view(self):
         self.action_view(1 - self.view)
 
+    def action_filter(self):
+        """Show only the next kind of MRs. What was selected stays so where it still shows."""
+        if self.view != 1:
+            self.say("only the MRs have a filter: 2 shows them")
+            return
+        self.filter, self.asked, self.said = (self.filter + 1) % len(FILTERS), None, ""
+        r = self.current()
+        if r and not self.passes(r):
+            self.list.highlighted, self.deselected = None, True
+        self.draw()
+        if self.list.highlighted is None:
+            self.scroll(0)
+
     def action_down(self):
         if self.list.highlighted is None and self.shown:     # the first row, not the header above it
             self.list.highlighted = self.list.get_option_index(next(iter(self.shown)))
@@ -1182,7 +1224,7 @@ class Inbox(App):
         for i, (section, _) in enumerate(VIEWS[self.view][1]):
             if section == self.fold_at():
                 at = i, -1
-            for j, r in enumerate(r for r in self.rows or [] if r["section"] == section):
+            for j, r in enumerate(r for r in self.rows or [] if r["section"] == section and self.passes(r)):
                 if r["id"] == self.selected():
                     at = i, j
                 if self.calls(r):
@@ -1195,7 +1237,7 @@ class Inbox(App):
 
     def reveal(self, section, name):
         """Select a row of this view, whether or not its section is open."""
-        if section in self.folded:
+        if section in self.folded or name not in self.shown:
             self.folded.discard(section)
             self.draw()
         self.list.highlighted = self.list.get_option_index(name)
@@ -1207,6 +1249,8 @@ class Inbox(App):
             sections = dict(VIEWS[view][1])
             for r in self.rows or []:
                 if r["section"] in sections and (r["id"] == name or "prompt" in r and f"mr-{r['iid']}" == name):
+                    if not self.passes(r):
+                        self.filter = 0
                     self.action_view(view)
                     self.reveal(r["section"], r["id"])
                     self.seen(r["id"])           # it may have been the selected one all along
