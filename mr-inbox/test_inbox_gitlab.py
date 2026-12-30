@@ -78,6 +78,32 @@ class TestEnded(unittest.TestCase):
         self.assertIn('iids:["3","4","5"]', asked[0])
 
 
+class TestMerged(unittest.TestCase):
+    def test_the_merged_mrs_of_branches_that_are_over(self):
+        def node(iid, branch, state="merged", protected=False):
+            return {"iid": str(iid), "state": state, "webUrl": f"u{iid}", "sourceBranch": branch, "sourceBranchProtected": protected, "diffHeadSha": f"c{iid}"}
+        nodes = [node(9, 'feat/"new"'), node(3, 'feat/"new"'), node(8, "again", "opened"), node(4, "again"), node(5, "dropped", "closed"),
+                 node(6, "develop", protected=True), node(7, "main"), node(2, "going", "locked"), node(1, "going")]
+        asked = []
+
+        def run(cmd):
+            asked.append(cmd[4])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"project": {
+                "repository": {"rootRef": "main"}, "mergeRequests": {"nodes": nodes}}}}), "")
+        with patch.object(inbox_gitlab.gitlab, "run", run):
+            self.assertEqual(inbox_gitlab.merged("shop/web", {'feat/"new"', "again"}), {'feat/"new"': {"iid": 9, "url": "u9", "head": "c9"}})
+            self.assertEqual(inbox_gitlab.merged("shop/web", set()), {})
+        self.assertEqual(len(asked), 1, "nothing to ask without a branch")
+        self.assertIn(r'sourceBranches:["again","feat/\"new\""]', asked[0])
+
+    def test_what_was_pushed_to_an_mr(self):
+        answers = [(0, '[{"head_commit_sha": "b"}, {"head_commit_sha": "a"}]', ""), (1, '{"message": "404"}', "glab: 404 Not found")]
+        with patch.object(inbox_gitlab.gitlab, "run", lambda cmd: subprocess.CompletedProcess(cmd, *answers.pop(0))):
+            self.assertEqual(inbox_gitlab.pushed("shop/web", 7), ["b", "a"])
+            with self.assertRaisesRegex(inbox_gitlab.Unavailable, "404 Not found"):
+                inbox_gitlab.pushed("shop/web", 7)
+
+
 class TestApprove(unittest.TestCase):
     def test_only_the_commit_that_was_shown(self):
         calls = []

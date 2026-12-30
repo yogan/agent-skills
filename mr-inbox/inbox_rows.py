@@ -9,7 +9,7 @@ import re
 from lib.mr_common import first_name, instant
 
 NEEDS, PROGRESS, WAITING, OTHERS = "needs", "progress", "waiting", "others"
-SESSIONS, ELSEWHERE, STALE = "sessions", "elsewhere", "stale"      # of other projects; the worktrees left behind
+SESSIONS, ELSEWHERE, STALE = "sessions", "elsewhere", "stale"      # of other projects; the worktrees and branches left behind
 # What there is to do, in the order the rows come in: people who wait on the user first, the
 # user's own MRs next, dependency updates last.
 ORDER = ("review", "re-review", "rework", "fix", "merge", "conflict", "approve")
@@ -312,21 +312,33 @@ def rows(me, mrs, reviews, sessions, stale, past=None):
                    key=lambda r: (ORDER.index(r["verb"]) if r["verb"] in ORDER else len(ORDER), r["owner"] == "bot"))
     known = {r["iid"]: r for r in found}
     found += [session_row(s, known, None if mrs is None else past or {}) for s in sorted(sessions, key=lambda s: (s["tmux"], int(s["tab"])))]
-    found += [{**_BLANK, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
-               "info": kept(t, sessions), "at": t.get("at")} for t in stale]
+    found += [{**_BLANK, "id": left_id(t), "iid": t["iid"], "section": STALE, "title": one_line(t.get("branch") or t["path"]),
+               "url": t.get("url"), "path": t.get("path"), "info": kept(t, sessions), "at": t.get("at")} for t in stale]
     return found
 
 
-def kept(tree, sessions):
-    """Why a stale worktree must stay, or "": its own reason, or a session still on its review,
-    whose sidebar reads the code from it."""
-    on = next((s for s in sessions if s["iid"] == tree["iid"] and s["skill"] == "review-mr"), None)
-    return tree["keep"] or (f"review in tab {on['tab']}" if on else "")
+def left_id(t):
+    """The row of a stale worktree, or of a branch whose MR is merged. An MR can have both."""
+    return f"branch-{t['branch']}" if "branch" in t else f"tree-{t['iid']}"
+
+
+def amount(ids):
+    """How many worktrees and branches the rows `ids` are, in words."""
+    n = [sum(i.startswith(kind) for i in ids) for kind in ("tree-", "branch-")]
+    said = [f"{n[0]} worktree{'s' * (n[0] != 1)}"] * (n[0] > 0) + [f"{n[1]} branch{'es' * (n[1] != 1)}"] * (n[1] > 0)
+    return ", ".join(said) or "nothing"
+
+
+def kept(t, sessions):
+    """Why a stale worktree or a merged branch must stay, or "": its own reason, or a session still
+    on the worktree's review, whose sidebar reads the code from it."""
+    on = "path" in t and next((s for s in sessions if s["iid"] == t["iid"] and s["skill"] == "review-mr"), None)
+    return t["keep"] or (f"review in tab {on['tab']}" if on else "")
 
 
 def removable(rows):
-    """The MRs whose stale worktrees can go."""
-    return [r["iid"] for r in rows if r["section"] == STALE and not r["info"]]
+    """The rows whose stale worktree or merged branch can go."""
+    return [r["id"] for r in rows if r["section"] == STALE and not r["info"]]
 
 
 def leftover(row):
@@ -338,12 +350,11 @@ def leftover(row):
 
 def action(row, trees):
     """What Enter does on a row: ("jump", session), ("start", skill, folder), ("shell", folder) for a
-    stale worktree nobody is in, or
-    None where no session is of use. A review starts in the main checkout, since /review-mr makes a
+    stale worktree nobody is in, or None where no session is of use, as for a branch. A review starts in the main checkout, since /review-mr makes a
     worktree of its own; a rework in the worktree that has the MR's branch checked out."""
     session = row["session"]
     if row["section"] == STALE:
-        return ("jump", row["at"]) if row["at"] else ("shell", row["title"])
+        return ("jump", row["at"]) if row["at"] else ("shell", row["path"]) if row["path"] else None
     main = trees[0]["path"] if trees else "."
     if session and (session["skill"] or row["verb"] != "rework"):
         return "jump", session

@@ -72,6 +72,7 @@ class TestSessions(Files):
                                  self.record("s2", "@2"))
         self.assertEqual((two["branch"], two["since"], two["prompted"]),
                          ("feat/2", "2030-01-01T00:00:00Z", "2029-12-31T23:00:00Z"))
+        self.assertEqual((two["worktree"], one["worktree"]), (True, False), "the main checkout is none")
         self.assertEqual((one["branch"], one["since"], one["prompt"]), ("main", None, None), "an older Claude Code does not say")
 
     def test_other_projects_dead_sessions_and_closed_windows_are_left_out(self):
@@ -286,6 +287,36 @@ class TestReviews(Files):
         self.assertEqual(self.stale(trees, known, panes=f"@7\t4\t$1\t{self.dir}/in-use/sub\n@8\t5\t$1\t{self.dir}/clean-not\n"), {
             "clean": "", "changed": "uncommitted changes", "ahead": "unpushed commits", "on-a-branch": "", "in-use": "open in tab 4",
             "pushed-away": ""})
+
+    def test_a_branch_goes_once_gitlab_has_seen_every_commit_of_a_merged_mr(self):
+        self.repository("tree")
+        heads, main = {}, os.path.join(self.dir, "main")
+        for name in ("same", "rebased", "behind", "more", "open", "elsewhere", "here"):
+            self.git("switch", "-q", "-c", name, "main")
+            self.git("commit", "-q", "--allow-empty", "-m", name)
+            heads[name] = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "elsewhere", at="tree")
+        for name in ("more", "behind"):
+            self.git("switch", "-q", name)
+            self.git("commit", "-q", "--allow-empty", "-m", "another")
+        whole = self.git("rev-parse", "HEAD")
+        self.git("reset", "-q", "--hard", "HEAD~")
+        self.git("switch", "-q", "here")
+        gone = "0123456789" * 4                                 # what GitLab made of it, not in this repository
+        merged = {name: {"iid": n, "url": f"u{n}", "head": heads[name] if name == "same" else gone}
+                  for n, name in enumerate(("same", "rebased", "behind", "more", "elsewhere", "here"), 1)}
+        pushed = {2: [gone, heads["rebased"]], 3: [gone, whole], 4: [gone, heads["more"]]}
+
+        def run(argv, cwd=None):
+            return local._run(argv, cwd or main)
+        found = local.branches(run)
+        self.assertEqual(found["same"], (heads["same"], ""))
+        got = local.merged_branches(found, merged, pushed.__getitem__, run)
+        self.assertEqual({b["branch"]: b["keep"] for b in got}, {
+            "same": "", "rebased": "", "behind": "", "more": "unpushed commits", "elsewhere": "checked out in tree", "here": "checked out in main"})
+        self.assertIsNone(local.remove_branch(main, "rebased"))
+        self.assertRegex(local.remove_branch(main, "elsewhere"), "elsewhere")
+        self.assertEqual(set(local.branches(run)), {"main", *heads} - {"rebased"})
 
     def test_a_shell_in_a_worktree(self):
         tmux = Tmux()

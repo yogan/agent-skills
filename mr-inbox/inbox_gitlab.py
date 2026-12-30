@@ -85,6 +85,33 @@ def ended(path, iids):
     return {int(m["iid"]): m["state"] for m in nodes if m["state"] in ("merged", "closed")}
 
 
+def merged(path, branches):
+    """The MRs merged from those of the user's local `branches` that no open MR is from:
+    {branch: {"iid", "url", "head"}}, the newest of each. Not from a branch that lives on after a
+    merge, the project's default one or a protected one."""
+    if not branches:
+        return {}
+    project = _query("query($path:ID!){project(fullPath:$path){repository{rootRef} mergeRequests(sourceBranches:[%s],"
+                     "first:100,sort:UPDATED_DESC){nodes{iid state webUrl sourceBranch sourceBranchProtected diffHeadSha}}}}"
+                     % ",".join(json.dumps(b) for b in sorted(branches)), path=path)["project"]
+    found, lives = {}, {(project["repository"] or {}).get("rootRef")}
+    for m in project["mergeRequests"]["nodes"]:
+        if m["state"] == "merged":
+            found.setdefault(m["sourceBranch"], {"iid": int(m["iid"]), "url": m["webUrl"], "head": m["diffHeadSha"]})
+        if m["state"] in ("opened", "locked") or m["sourceBranchProtected"]:      # locked: just being merged
+            lives.add(m["sourceBranch"])
+    return {b: m for b, m in found.items() if b not in lives}
+
+
+def pushed(path, iid):
+    """The last commit of every push to MR `iid`, also of those a rebase replaced since."""
+    r = gitlab.run(["glab", "api", f"projects/{quote(path, safe='')}/merge_requests/{int(iid)}/versions?per_page=100"])
+    try:
+        return [v["head_commit_sha"] for v in json.loads(r.stdout)]
+    except (ValueError, TypeError, KeyError):
+        raise Unavailable((r.stderr.strip() or "GitLab did not say what was pushed").splitlines()[0]) from None
+
+
 def approve(path, iid, head):
     """Approve MR `iid` as the user, as it was at commit `head`; why not, in one line, or None."""
     return gitlab.approve({"enc": quote(path, safe="")}, iid, head)

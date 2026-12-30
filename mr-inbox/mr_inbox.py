@@ -72,6 +72,9 @@ DETAIL = {"branch": "\U000f062c",       # md-source_branch
           "reviewers": "\U000f000f",    # md-account_multiple_outline
           "threads": "\U000f0861",      # md-comment_text_multiple_outline
           "activity": "\U000f0150"}     # md-clock_outline
+# Where work is: left of an MR in the same place, and before a session's branch.
+PLACE = {"worktree": "\U000f13d2",   # md-file_tree_outline
+            "branch": DETAIL["branch"]}
 # What takes a colour of its own: a conflict is work to do, nothing that broke.
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks": PEACH, "done": YELLOW}
 STARTS = {"re-review": "resume review", "rework": "start rework"}
@@ -84,7 +87,7 @@ KEYS = [("1 2", "Sessions, MRs"), ("tab", "switch between them"), None,
 
 # What the window switches between: its name, and the sections in it. One without a name has no header.
 # The sessions come first, and are what the window opens on: they are there before GitLab has answered.
-VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Stale Worktrees")]),
+VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Cleanup")]),
          ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")])]
 CLEAN = f"fold-{STALE}"          # that header, which asks whether to remove them
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
@@ -217,6 +220,7 @@ class Source:
         self.transcripts, self.home = inbox_local.Transcripts(self.path), inbox_local.home()
         self.topics = inbox_local.Topics(self.slug)
         self.me, self.mrs, self.stale = None, None, []
+        self.merged, self.pushed = {}, {}        # the merged MRs of local branches, and what was pushed to those asked about
         self.reading = threading.Lock()
         self.ended = {}                          # MR -> how it ended, of those gone since last asked
         self.past = {}                           # the same of the sessions' MRs, kept
@@ -232,12 +236,28 @@ class Source:
             with contextlib.suppress(inbox_gitlab.Unavailable):     # then they go without a word
                 self.ended = inbox_gitlab.ended(self.path, gone)
         self.trees = inbox_local.worktrees()
-        self.stale = inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug),
-                                                 {int(m["iid"]) for m in self.mrs})
+        found = inbox_local.branches()
+        with contextlib.suppress(inbox_gitlab.Unavailable):         # then it is what GitLab said last
+            self.merged = inbox_gitlab.merged(self.path, set(found) - {m["sourceBranch"] for m in self.mrs})
+        self.stale = self.left(found)
         past = {s["iid"] for s in self.sessions()} - {None, *self.past, *(int(m["iid"]) for m in self.mrs)}
         if past:
             with contextlib.suppress(inbox_gitlab.Unavailable):
                 self.past.update(inbox_gitlab.ended(self.path, past))
+
+    def left(self, found):
+        """What is left on this machine of MRs that are over: worktrees of reviews, and of the local
+        branches `found` those that are merged."""
+        def pushed(iid):
+            if iid not in self.pushed:
+                try:
+                    self.pushed[iid] = inbox_gitlab.pushed(self.path, iid)
+                except inbox_gitlab.Unavailable:                    # not known to be safe
+                    return []
+            return self.pushed[iid]
+
+        return (inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug), {int(m["iid"]) for m in self.mrs})
+                + inbox_local.merged_branches(found, self.merged, pushed))
 
     def news(self, rows):
         """The reviews of the user's MRs that ended since the last answer, see `inbox_news`."""
@@ -256,21 +276,22 @@ class Source:
             self.done[row["iid"]] = row["head"], time.monotonic()
         return why
 
-    def clean(self, iids):
-        """Remove the stale worktrees of the MRs `iids`, each looked at anew: what was asked about
-        may be a while ago. Returns how many went, and what kept the others."""
-        went, kept = 0, []
-        how = inbox_gitlab.ended(self.path, iids)
+    def clean(self, ids):
+        """Remove the stale worktrees and merged branches of the rows `ids`, each looked at anew: what
+        was asked about may be a while ago. Returns the rows that went, and what kept the others."""
+        went, kept, found = [], [], inbox_local.branches()
+        iids = {t["iid"] for t in self.stale if inbox_rows.left_id(t) in ids}
+        how = inbox_gitlab.ended(self.path, iids) if iids else {}
+        self.merged = inbox_gitlab.merged(self.path, set(found))
         self.trees = inbox_local.worktrees()
-        stale = inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug), {int(m["iid"]) for m in self.mrs})
-        sessions = self.sessions()
-        for t in [t for t in stale if t["iid"] in iids]:
-            why = (inbox_rows.kept(t, sessions) or ("" if t["iid"] in how else "its MR is open")
-                   or inbox_local.remove_worktree(self.trees[0]["path"], t["path"]))
+        stale, sessions, main = self.left(found), self.sessions(), self.trees[0]["path"]
+        for t in [t for t in stale if inbox_rows.left_id(t) in ids]:
+            why = inbox_rows.kept(t, sessions) or ("" if t["iid"] in how else "its MR is open") or (
+                inbox_local.remove_branch(main, t["branch"]) if "branch" in t else inbox_local.remove_worktree(main, t["path"]))
             if why:
-                kept.append(f"!{t['iid']} not removed: {why}")
+                kept.append(f"{t.get('branch') or '!' + str(t['iid'])} not removed: {why}")
             else:
-                went += 1
+                went.append(inbox_rows.left_id(t))
                 stale.remove(t)
         self.trees, self.stale = inbox_local.worktrees(), stale
         return went, kept
@@ -388,14 +409,14 @@ class Inbox(App):
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
-        self.asked = None                        # the row with a question: whether to approve it, or where to rework it; or CLEAN with the MRs whose worktrees may go
+        self.asked = None                        # the row with a question: whether to approve it, or where to rework it; or CLEAN with the rows of what may go
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
         self.told = []                           # (row, line) of each news the user was told of, the newest first
         self.slid, self.rest, self.sliding = 0, 0.0, []      # how far the lines at the bottom are, until when, and which
         self.counted = None                      # what the window's tmux tab was last told
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
-        self.cleaning = False                    # while worktrees are being removed
+        self.cleaning = False                    # while what is left over is being removed
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
         self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
@@ -569,15 +590,17 @@ class Inbox(App):
             return self.session_line(r, lit)
         dull = r["section"] in FOLDS
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY1, SUBTEXT1) if dull else (OVERLAY2, SUBTEXT)
-        own = calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
+        goes = r["section"] == STALE and not r["info"]       # green as the button that removes it; what stays is dimmer
+        own = GOOD[2] if goes else soft if r["section"] == STALE else calm if dull or r["owner"] == "bot" else OWNER[r["owner"]]
         if self.approving == r["id"]:
             r = {**r, "verb": "approved", "info": "approving …", "progress": None}
         fresh = self.has_news(r)
         s, t = r["session"], Text(no_wrap=True, overflow="crop").append(f" {'●' if fresh else ' '}{'':{LEFT - 2}}", YELLOW)
-        t.append(fit(FACE.get(r["owner"], r["who"]), 9) + " ", own if r["owner"] == "me" else soft)
+        face = PLACE["worktree" if r["path"] else "branch"] if r["section"] == STALE else FACE.get(r["owner"], r["who"])
+        t.append(fit(face, 9) + " ", own if goes or r["owner"] == "me" else soft)
         t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", ("" if dull else "bold ") + own)
         t.append(fit(title_of(r), self.title_w) + "   ",
-                 ("bold " if r["owner"] == "me" else "") + (calm if dull else TEXT))
+                 ("bold " if r["owner"] == "me" else "") + (soft if r["section"] == STALE and not goes else calm if dull else TEXT))
         t.append_text(beside(r, TINT.get(r["verb"], YELLOW if fresh else calm if r["section"] == NEEDS else soft), OVERLAY1 if lit else SURFACE2)).append(" ")
         t.append(f"{ago(r['since']):>4}", soft)
         t.append_text(end(s, ICON.get(r["verb"], " "), TINT.get(r["verb"], own)))
@@ -613,7 +636,11 @@ class Inbox(App):
         about = Text().append(f" {'●' if self.calls(r) else ' '}{'':{LEFT - 2}}", YELLOW)
         if r["iid"]:
             about.append(f"!{r['iid']} ", "bold " + OWNER.get(r["owner"], calm))
-        where = r["branch"].replace(os.path.expanduser("~"), "~") if r["section"] == ELSEWHERE else r["branch"]
+        where = r["branch"]
+        if r["section"] == ELSEWHERE:            # a folder
+            where = where.replace(os.path.expanduser("~"), "~")
+        elif where:
+            where = f"{PLACE['worktree' if r['session']['worktree'] else 'branch']} {where}"
         said = [(r["by"], soft), (r["title"] if r["title"] != r["label"] else "", TEXT), (where, soft)]
         about.append_text(Text(" · ", soft).join(Text(x, colour) for x, colour in said if x))
         if r["stands"]:
@@ -693,8 +720,7 @@ class Inbox(App):
         if name == CLEAN and self.cleaning:
             does.append("   removing … ", f"{TEXT} on {beside}")
         elif name == CLEAN and self.asked and self.asked["id"] == CLEAN:
-            n = len(self.asked["iids"])
-            does.append("  ").append_text(button("\U000f09e7", f"Remove {n} worktree{'s' * (n != 1)}", "y", GOOD, "yes")).append(" ")     # md-delete_outline
+            does.append("  ").append_text(button("\U000f09e7", f"Remove {inbox_rows.amount(self.asked['ids'])}", "y", GOOD, "yes")).append(" ")     # md-delete_outline
             does.append_text(button("\U000f0156", "Cancel", "n", MUTED, "no"))      # md-close
         elif row and name == f"fold-{row['section']}" and "prompt" not in row or name == CLEAN == self.selected():      # a session can only be gone to
             what = self.does()
@@ -711,7 +737,7 @@ class Inbox(App):
         if self.asked and self.asked["id"] == CLEAN:
             if not self.still(self.asked):
                 self.asked = None
-                self.say("the worktrees changed meanwhile, nothing removed")
+                self.say("what there is to remove changed meanwhile, nothing removed")
         elif self.asked and not self.still(self.asked):
             did = "nothing started" if inbox_rows.leftover(self.asked) else "nothing approved"
             said, self.asked = f"!{self.asked['iid']} changed meanwhile, {did}", None
@@ -971,9 +997,9 @@ class Inbox(App):
 
     def still(self, row, rows=None):
         """Whether the row is there as it was asked about: the same commit, still to approve, or the
-        same session, still idle. Of the worktrees: the same ones can go."""
+        same session, still idle. Of what to clean up: the same can go."""
         if row["id"] == CLEAN:
-            return inbox_rows.removable(rows or self.rows or []) == row["iids"]
+            return inbox_rows.removable(rows or self.rows or []) == row["ids"]
         now, s = next((r for r in rows or self.rows or [] if r["id"] == row["id"]), None), inbox_rows.leftover(row)
         if s:
             there = now and inbox_rows.leftover(now)
@@ -995,17 +1021,17 @@ class Inbox(App):
         self.draw()
 
     def ask_to_clean(self):
-        """Ask on their header whether to remove the stale worktrees, with all of them in view."""
+        """Ask on their header whether to remove what is left over, with all of it in view."""
         if self.cleaning:
             return
         self.folded.discard(STALE)
-        self.ask_about({"id": CLEAN, "iids": inbox_rows.removable(self.rows)})
+        self.ask_about({"id": CLEAN, "ids": inbox_rows.removable(self.rows)})
         self.show_opened()
 
-    def clean(self, iids):
-        went, kept, rows = 0, [], None
+    def clean(self, ids):
+        went, kept, rows = [], [], None
         try:
-            went, kept = self.source.clean(iids)
+            went, kept = self.source.clean(ids)
             rows = self.source.rows()
         except Exception as e:  # noqa: BLE001 — shown, like git's own refusals
             kept = [f"nothing removed: {str(e) or type(e).__name__}"]
@@ -1015,7 +1041,7 @@ class Inbox(App):
         self.cleaning = False
         if rows:
             self.rows = rows
-        said = [f"removed {went} worktree{'s' * (went != 1)}"] if went or not kept else []
+        said = [f"removed {inbox_rows.amount(went)}"] if went or not kept else []
         self.say(" · ".join(said + kept))
         self.again = self.busy
         self.draw()
@@ -1031,7 +1057,7 @@ class Inbox(App):
         if row and row["id"] == CLEAN:
             if self.selected() == CLEAN and self.still(row):
                 self.cleaning = True
-                self.aside(self.clean, row["iids"])
+                self.aside(self.clean, row["ids"])
             self.draw()
             return
         if row and inbox_rows.leftover(row):

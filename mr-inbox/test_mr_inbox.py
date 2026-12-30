@@ -641,7 +641,7 @@ class TestViews(Window):
             text = await self.after(app, pilot, "1")
             self.assertEqual(list(app.heads), ["fold-elsewhere", "fold-stale"], "the project's sessions need no header")
             self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 *\n(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +● +!2 Bob · Has a Reply +1 reply\n")
-            self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
+            self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · \U000f062c main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
                                    r" +\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
             self.assertNotIn("Needs a Review", text)
             text = await self.after(app, pilot, "2")
@@ -778,7 +778,7 @@ class TestViews(Window):
         with (patch.object(mr_inbox.gitlab, "remote_url", return_value="git@gitlab.example:shop/web.git"),
               patch.object(mr_inbox.inbox_local, "worktrees", return_value=[]),
               patch.object(mr_inbox.inbox_local, "given_name", return_value="web"),
-              patch.object(mr_inbox.inbox_local, "reviews", return_value={}),
+              patch.object(mr_inbox.inbox_local, "reviews", return_value={}), patch.object(mr_inbox.inbox_local, "branches", return_value={}),
               patch.object(mr_inbox.inbox_local, "sessions", return_value=[session(4, 9), session(5, 1), session(6)]),
               patch.object(mr_inbox.inbox_gitlab, "open_mrs", return_value=(ME, [mr(1, ME)])),
               patch.object(mr_inbox.inbox_gitlab, "ended", return_value={9: "merged"}) as ended):
@@ -787,6 +787,26 @@ class TestViews(Window):
             source.ask()
             ended.assert_called_once_with("shop/web", {9})
             self.assertEqual(next(r["stands"] for r in source.rows() if r["id"] == "session-4"), "merged")
+
+    def test_the_branches_of_merged_mrs_are_known_until_gitlab_says_otherwise(self):
+        gitlab, local = mr_inbox.inbox_gitlab, mr_inbox.inbox_local
+        found = {"feat/1": ("abc", ""), "feat/8": ("abc", "")}
+        known = {"feat/8": {"iid": 8, "url": "u8", "head": None}}
+        with (patch.object(mr_inbox.gitlab, "remote_url", return_value="git@gitlab.example:shop/web.git"),
+              patch.object(local, "worktrees", return_value=[]), patch.object(local, "given_name", return_value="web"),
+              patch.object(local, "reviews", return_value={}), patch.object(local, "sessions", return_value=[]),
+              patch.object(local, "branches", return_value=found), patch.object(gitlab, "open_mrs", return_value=(ME, [mr(1, ME)])),
+              patch.object(local, "merged_branches"),
+              patch.object(gitlab, "merged", side_effect=[known, gitlab.Unavailable("busy"), known]) as merged,
+              patch.object(gitlab, "pushed", side_effect=[gitlab.Unavailable("busy"), ["c"]]) as pushed):
+            source = mr_inbox.Source(os.getcwd())
+            local.merged_branches.side_effect = lambda found, merged, pushed: [
+                {"iid": m["iid"], "branch": b, "url": m["url"], "keep": "" if pushed(m["iid"]) else "unpushed commits"} for b, m in merged.items()]
+            for keep in ("unpushed commits", "", ""):
+                source.ask()
+                self.assertEqual([(t["branch"], t["keep"]) for t in source.stale], [("feat/8", keep)])
+        merged.assert_called_with("shop/web", {"feat/8"})
+        self.assertEqual(pushed.call_count, 2, "again only where GitLab did not say")
 
     def test_a_click_on_a_name_goes_there(self):
         async def steps(app, pilot):
@@ -1171,37 +1191,62 @@ class TestActing(Window):
             app.draw()
             local = mr_inbox.inbox_local
             with patch.object(local, "shell", return_value=None) as shell, patch.object(local, "jump", return_value=None) as jump:
-                self.assertRegex(await self.after(app, pilot, "G"), "Stale Worktrees .* go to tab 9 ⏎")
+                self.assertRegex(await self.after(app, pilot, "G"), "Cleanup .* go to tab 9 ⏎")
                 await self.after(app, pilot, "enter")
                 jump.assert_called_once_with(source.stale[1]["at"])
-                self.assertRegex(await self.after(app, pilot, "k"), "Stale Worktrees .* open a shell in a new tab ⏎")
+                self.assertRegex(await self.after(app, pilot, "k"), "Cleanup .* open a shell in a new tab ⏎")
                 asked = source.asked
                 await self.after(app, pilot, "enter")
                 shell.assert_called_once_with("/src/web.wt/old")
                 self.assertEqual(source.asked, asked + 1, "so that the row says it is open")
         self.drive(steps, source, first=None, view=0)
 
-    def test_stale_worktrees_go_after_a_question(self):
+    def test_what_can_go_is_green_and_what_stays_is_dim(self):
         source = Source()
-        source.stale = [{"iid": n, "path": f"/src/web.wt/{n}", "keep": keep} for n, keep in ((90, ""), (91, "uncommitted changes"), (92, ""))]
+        source.stale = [{"iid": 90, "path": "/src/web.wt/90", "keep": ""}, {"iid": 91, "branch": "feat/91", "url": "u", "keep": "unpushed commits"}]
+
+        async def steps(app, pilot):
+            app.folded.clear()
+            app.draw()
+            styles = {}
+            for name in "tree-90", "branch-feat/91":
+                t = app.line(app.shown[name])
+                styles[name] = [next(str(s.style) for s in t.spans if t.plain[s.start:s.end].strip() == part)
+                                for part in (t.plain.split()[:3])]
+            self.assertEqual(styles, {"tree-90": [mr_inbox.GOOD[2]] * 2 + [mr_inbox.SUBTEXT1], "branch-feat/91": [mr_inbox.OVERLAY1] * 3})
+        self.drive(steps, source, first=None, view=0)
+
+    def test_a_session_shows_whether_it_is_in_a_worktree(self):
+        source = Source()
+        source.sessions[0].update(branch="feat/4", worktree=True)
+        source.sessions[1].update(branch="main")
+
+        async def steps(app, pilot):
+            self.assertRegex(self.text(app), "\U000f13d2 feat/4(.|\n)*\U000f062c main")
+        self.drive(steps, source, first=None, view=0)
+
+    def test_what_is_left_over_goes_after_a_question(self):
+        source = Source()
+        source.stale = [{"iid": n, "path": f"/src/web.wt/{n}", "keep": keep} for n, keep in ((90, ""), (91, "uncommitted changes"))]
+        source.stale.append({"iid": 92, "branch": "feat/92", "url": "u92", "keep": ""})
         asked = []
 
-        def clean(iids):
-            asked.append(iids)
+        def clean(ids):
+            asked.append(ids)
             source.stale = [t for t in source.stale if t["iid"] != 90]
-            return 1, ["!92 not removed: git said no"]
+            return ["tree-90"], ["feat/92 not removed: git said no"]
         source.clean = clean
 
         async def steps(app, pilot):
             text = await self.after(app, pilot, "G")
-            self.assertRegex(text, r"Stale Worktrees \ue0b0 3 +remove ⏎")
+            self.assertRegex(text, r"Cleanup \ue0b0 3 +remove ⏎")
             self.assertNotIn("/src/web.wt/90", text)
             text = await self.after(app, pilot, "enter")
-            self.assertRegex(text, r"Stale Worktrees \ue0b0 +\ue0b6 \S Remove 2 worktrees  y .*Cancel  n ")
-            for shown in ("/src/web.wt/90", r"/src/web.wt/91 +uncommitted changes", "/src/web.wt/92"):
+            self.assertRegex(text, r"Cleanup \ue0b0 +\ue0b6 \S Remove 1 worktree, 1 branch  y .*Cancel  n ")
+            for shown in ("/src/web.wt/90", r"/src/web.wt/91 +uncommitted changes", "\U000f13d2 +!90 ", "\U000f062c +!92 +feat/92"):
                 self.assertRegex(text, shown, "what it is about is in view")
             for key in ("n", "enter", "escape", "enter"):
-                self.assertIn("Remove 2" if key == "enter" else "remove ⏎", await self.after(app, pilot, key))
+                self.assertIn("Remove 1" if key == "enter" else "remove ⏎", await self.after(app, pilot, key))
             source.stale[2]["keep"] = "uncommitted changes"
             app.looked(source.rows())
             self.assertIn("changed meanwhile, nothing removed", self.text(app))
@@ -1214,9 +1259,12 @@ class TestActing(Window):
                     break
                 await pilot.pause(0.02)
             await self.settled(app, pilot)
-            self.assertEqual(asked, [[90, 92]])
-            self.assertIn("removed 1 worktree · !92 not removed: git said no", self.text(app))
+            self.assertEqual(asked, [["tree-90", "branch-feat/92"]])
+            self.assertIn("removed 1 worktree · feat/92 not removed: git said no", self.text(app))
             self.assertNotIn("/src/web.wt/90", self.text(app))
+            with patch.object(app, "open_url", return_value=None) as browser:
+                await self.after(app, pilot, "G", "o")
+                browser.assert_called_once_with("u92")
             for t in source.stale:
                 t["keep"] = "uncommitted changes"
             app.looked(source.rows())
@@ -1261,16 +1309,22 @@ class TestText(unittest.TestCase):
         source = object.__new__(mr_inbox.Source)
         source.path, source.slug, source.mrs, source.trees = "shop/web", "shop-web", [], []
         source.sessions = lambda: [session(4, 3, "review-mr")]
+        source.merged, source.pushed = {}, {}
+        left = [{"iid": 1, "branch": b, "url": "u", "keep": keep} for b, keep in (("a", ""), ("b", "unpushed commits"), ("c", ""))]
         stale = [{"iid": n, "path": f"/wt/{n}", "keep": "uncommitted changes" if n == 2 else ""} for n in (1, 2, 3, 4, 5, 6)]
         local, removed = mr_inbox.inbox_local, []
-        with (patch.object(mr_inbox.inbox_gitlab, "ended", return_value=dict.fromkeys((1, 2, 3, 5, 6), "merged")),
+        source.stale = stale + left
+        with (patch.object(mr_inbox.inbox_gitlab, "merged", return_value={}), patch.object(local, "branches", return_value={}),
+              patch.object(local, "merged_branches", return_value=left),
+              patch.object(local, "remove_branch", side_effect=lambda main, name: removed.append((main, name))),
+              patch.object(mr_inbox.inbox_gitlab, "ended", return_value=dict.fromkeys((1, 2, 3, 5, 6), "merged")),
               patch.object(local, "worktrees", return_value=[{"path": "/src/web", "branch": "main"}]),
               patch.object(local, "reviews", return_value={}), patch.object(local, "stale_worktrees", return_value=stale),
               patch.object(local, "remove_worktree", side_effect=lambda main, path: removed.append((main, path)) or ("locked" if path == "/wt/5" else None))):
-            went, kept = source.clean([1, 2, 3, 4, 5])
-        self.assertEqual(removed, [("/src/web", "/wt/1"), ("/src/web", "/wt/5")])
-        self.assertEqual((went, kept), (1, [f"!{n} not removed: {why}" for n, why in ((2, "uncommitted changes"), (3, "review in tab 4"), (4, "its MR is open"), (5, "locked"))]))
-        self.assertEqual([t["iid"] for t in source.stale], [2, 3, 4, 5, 6])
+            went, kept = source.clean([f"tree-{n}" for n in (1, 2, 3, 4, 5)] + ["branch-a", "branch-b"])
+        self.assertEqual(removed, [("/src/web", "/wt/1"), ("/src/web", "/wt/5"), ("/src/web", "a")])
+        self.assertEqual((went, kept), (["tree-1", "branch-a"], [f"!{n} not removed: {why}" for n, why in ((2, "uncommitted changes"), (3, "review in tab 4"), (4, "its MR is open"), (5, "locked"))] + ["b not removed: unpushed commits"]))
+        self.assertEqual([mr_inbox.inbox_rows.left_id(t) for t in source.stale], [f"tree-{n}" for n in (2, 3, 4, 5, 6)] + ["branch-b", "branch-c"])
 
     def test_a_title_is_cut_by_columns_not_characters(self):
         self.assertEqual(mr_inbox.fit("abc", 5), "abc  ")

@@ -73,7 +73,9 @@ class DemoSource:
         self.reviews = {31: review(), 32: review(), 33: review()}
         self.stale = [{"iid": 12, "path": "/src/shop.wt/review-12", "keep": "uncommitted changes"},
                       {"iid": 15, "path": "/src/shop.wt/review-15", "keep": ""},
-                      {"iid": 17, "path": "/src/shop.wt/review-17", "keep": ""}]
+                      {"iid": 17, "path": "/src/shop.wt/review-17", "keep": ""},
+                      *({"iid": n, "branch": b, "url": f"https://gitlab.example/shop/-/merge_requests/{n}", "keep": keep} for n, b, keep in (
+                          (18, "feat/size-guide", ""), (16, "fix/basket-total", ""), (13, "feat/store-finder", "unpushed commits")))]
 
     def ask(self):
         self.sleep(ASK_S)
@@ -95,10 +97,10 @@ class DemoSource:
             next(u for u in self.updates if u.iid == row["iid"]).approved = self.clock()
             inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
 
-    def clean(self, iids):
+    def clean(self, ids):
         self.sleep(APPROVE_S)
-        self.stale = [t for t in self.stale if t["iid"] not in iids]
-        return len(iids), []
+        self.stale = [t for t in self.stale if inbox_rows.left_id(t) not in ids]
+        return ids, []
 
     def rows(self):
         return inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale if self.mrs else [], {19: "merged"})
@@ -116,11 +118,11 @@ class DemoSource:
         step, into = self.step(), (self.clock() - self.start) % STEP_S
         return [session(3, 32, "review-mr", label="search suggestions", name="!32", icon=tab.REVIEW_ICON, branch="main", since=when(2),
                         prompt="/review-mr !32", topics={"new": 2, "waiting": 1, "done": 4}),
-                session(4, 25, made=True, label="basket warning", name="Warn before a basket expires", icon=agent, branch="feat/25", since=when(4),
+                session(4, 25, made=True, label="basket warning", name="Warn before a basket expires", icon=agent, branch="feat/25", worktree=True, since=when(4),
                         prompt="Looks good, open the MR and ask Alice and Bob for a review"),
-                session(5, 24, "rework-mr", asks=True, label="voucher texts", name="!24", icon=inbox_local.ASKING_ICON, branch="feat/24",
+                session(5, 24, "rework-mr", asks=True, label="voucher texts", name="!24", icon=inbox_local.ASKING_ICON, branch="feat/24", worktree=True,
                         since=when(0.4), topics={"answered": 1, "draft": 2, "done": 1}, prompt="Yes, but keep the old message for vouchers that have expired"),
-                session(6, asks=step == 3, rang=step == 1, label="search engines", name="Compare two search engines", branch="feat/search",
+                session(6, asks=step == 3, rang=step == 1, label="search engines", name="Compare two search engines", branch="feat/search", worktree=True,
                         icon=(agent, "\U000f06a9", agent, inbox_local.ASKING_ICON)[step],     # md-robot
                         status="idle" if step == 1 else "busy", since=when(into / 3600),
                         prompt="Try both on last month's searches and show me where they differ, one table is enough"),

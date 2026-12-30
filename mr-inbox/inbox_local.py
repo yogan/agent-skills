@@ -146,6 +146,43 @@ def remove_worktree(main, path, run=_run):
     return None if rc == 0 else (out.strip().splitlines() or ["git did not say why"])[-1]
 
 
+# ---------------------------------------------------------------- branches
+
+
+def branches(run=_run):
+    """The local branches: {name: (its commit, the worktree it is checked out in, or "")}."""
+    rc, out = run(["git", "for-each-ref", "--format=%(refname)%09%(objectname)%09%(worktreepath)", "refs/heads"])
+    lines = [line.split("\t", 2) for line in out.splitlines()] if rc == 0 else []
+    return {x[0].removeprefix("refs/heads/"): (x[1], x[2]) for x in lines if len(x) == 3}
+
+
+def merged_branches(found, merged, pushed, run=_run):
+    """The local branches `found` whose MR is merged, each with why it must stay (`keep`), or "".
+    `merged`: branch -> its MR. Git cannot tell where GitLab rebased or squashed the commits, so
+    what counts is that GitLab has seen them all: `pushed(iid)` is what was ever pushed to an MR."""
+    def lost(commit, heads):
+        rc, out = run(["git", "rev-list", "--count", "--ignore-missing", commit, "--not", "--remotes", *heads])
+        return rc != 0 or out.strip() != "0"
+
+    stale = []
+    for name, (commit, tree) in found.items():
+        mr = merged.get(name)
+        if not mr:
+            continue
+        keep = f"checked out in {os.path.basename(tree)}" if tree else ""
+        if not keep and lost(commit, [mr["head"]] if mr["head"] else []) and lost(commit, pushed(mr["iid"])):
+            keep = "unpushed commits"
+        stale.append({"iid": mr["iid"], "branch": name, "url": mr["url"], "keep": keep})
+    return stale
+
+
+def remove_branch(main, name, run=_run):
+    """Delete a local branch of the repository at `main`. By force, as git takes one that GitLab
+    rebased for unmerged; one checked out anywhere it refuses still. Returns why it did not work, else None."""
+    rc, out = run(["git", "branch", "-D", "--", name], main)
+    return None if rc == 0 else (out.strip().splitlines() or ["git did not say why"])[-1]
+
+
 # ---------------------------------------------------------------- sessions
 
 
@@ -281,11 +318,12 @@ def _iso(ms):
     return datetime.datetime.fromtimestamp(ms / 1000, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _branch(here, trees):
-    """The branch checked out in the worktree around the folder `here`."""
-    around = [(len(root), t.get("branch")) for t in trees
+def _tree(here, trees):
+    """The branch checked out around the folder `here`, and whether that is in a worktree beside
+    the main checkout, which comes first in `trees`."""
+    around = [(len(root), t.get("branch"), t is not trees[0]) for t in trees
               if here.startswith(root := os.path.realpath(t["path"]) + os.sep)]
-    return max(around, key=lambda x: x[0])[1] if around else None
+    return max(around, key=lambda x: x[0])[1:] if around else (None, False)
 
 
 def home(env=None, run=_run):
@@ -298,8 +336,8 @@ def home(env=None, run=_run):
 def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None, home=None, topics=None):
     """The project's Claude Code sessions that sit in a tmux window, and those of other projects
     in the tmux session `home`: {"window", "tab", "tmux", "label", "folder", "icon", "asks",
-    "rang", "name", "status", "since", "prompted", "branch", "prompt", "skill", "iid", "made",
-    "topics", "swap"}. `topics`: what `Topics` says of its review. `swap`: its pane and process, where
+    "rang", "name", "status", "since", "prompted", "branch", "worktree", "prompt", "skill", "iid", "made",
+    "topics", "swap"}. `worktree`: it runs in one, not in the main checkout. `topics`: what `Topics` says of its review. `swap`: its pane and process, where
     another session may take its place once it is idle: it made one MR and no other. `rang`: it finished
     and nobody has looked at it since. `since`:
     when it got that status. `prompted`: when the user last said something to it. `label`: the tab's name. `folder`: where one of another
@@ -330,13 +368,14 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
             skill, iid = mark[:2]
         made, prompt = transcripts.of(sid) if sid else (None, None)
         made = made if ours and not iid else None
+        branch, beside = _tree(here, trees)
         taken.add(window["id"])
         found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
                       "label": _label(window), "folder": None if ours else here.rstrip(os.sep) or os.sep,
                       "icon": _icon(window), "asks": bool(window["ask"]), "rang": window["bell"] == "1",
                       "name": shown.get("name") or window["name"], "status": shown.get("status") or "",
                       "since": _iso(shown.get("statusUpdatedAt")),
-                      "prompted": _iso(shown.get("promptedAt")), "branch": _branch(here, trees), "prompt": prompt,
+                      "prompted": _iso(shown.get("promptedAt")), "branch": branch, "worktree": beside, "prompt": prompt,
                       "skill": skill, "iid": iid or made, "made": bool(made),
                       "topics": topics.of(note) if topics and skill and note else None,
                       "swap": {"pane": m[2], "pid": r["pid"]} if made and shown is r and transcripts.alone(sid) else None})
@@ -345,7 +384,7 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
         if mark and window["id"] not in taken and now - mark[2] < STARTING_S:
             found.append({"window": window["id"], "tab": window["index"], "tmux": window["session"],
                           "label": _label(window), "folder": None, "icon": _icon(window), "asks": False, "rang": False, "name": window["name"],
-                          "status": "starting", "since": None, "prompted": None, "branch": None, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False, "topics": None, "swap": None})
+                          "status": "starting", "since": None, "prompted": None, "branch": None, "worktree": False, "prompt": None, "skill": mark[0], "iid": mark[1], "made": False, "topics": None, "swap": None})
     return found
 
 

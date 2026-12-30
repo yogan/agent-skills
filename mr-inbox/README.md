@@ -66,7 +66,7 @@ the project's checkout or one of its worktrees, in the order of their tmux tabs,
 - its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `working`,
   or `shell running` for a command it left running. An idle one says nothing. The time is how long it has done so, but of
   an idle one how long ago you last said something to it.
-- the MR it reviews, reworks or made, and whose it is; the MR's title or the session's; and its branch. Beside it, where
+- the MR it reviews, reworks or made, and whose it is; the MR's title or the session's; and its branch, with 󱏒 where that is in a worktree and 󰘬 in the main checkout. Beside it, where
   the MR stands: for a review or a rework how many of its topics are answered, new, draft or waiting, as its cards say, else
   what the MR's own row says, or how it ended.
 - the last thing you said to it.
@@ -74,15 +74,22 @@ the project's checkout or one of its worktrees, in the order of their tmux tabs,
 The topics are read from the skill's own script, without GitLab, a second or two after they change.
 
 `Enter` goes to its tab, `o` opens its MR. **Other projects** are the remaining Claude Code sessions in the tmux session
-the inbox runs in, with their folder in place of an MR and a branch. Last, shut at first: review worktrees whose
-MR is no longer open.
+the inbox runs in, with their folder in place of an MR and a branch.
 
-`Enter` on that header opens the section and asks whether to remove them; `y` removes each that says no reason to stay. One stays where it
-has uncommitted changes or unpushed commits (on no branch and not on GitLab), where a tmux pane is in it, or where a session is
-still on its review. Each is looked at again before it goes, and git is not told to force it. What git ignores, such as
+**Cleanup**, last and shut at first, is what is left of MRs that are over: review worktrees whose MR is no longer open, and
+local branches whose MR is merged, whoever made it. What can go is green, the rest says why it stays.
+
+`Enter` on that header opens the section and asks whether to remove what is there; `y` removes all that says no reason to stay. All are looked at again before
+they go. `o` on a branch opens its MR.
+
+A branch goes although git calls it unmerged, as it does after GitLab rebased or squashed it. It stays where it has a commit that was never pushed, and
+where it is checked out. The project's default branch and protected ones are never listed, nor is one whose MR was closed without a merge.
+
+A worktree stays where it has uncommitted changes or unpushed commits (on no branch and not on GitLab), where a tmux pane is in it, or where a session is
+still on its review. Git is not told to force it. What git ignores, such as
 installed packages, goes with it; what `/review-mr` remembers of the review stays. `/review-mr` removes them too, a day after
 the review last changed, whenever another review starts, without looking for changes in them.
-`Enter` on one of them opens a tab with your shell in it and runs `git status`, or goes to the tab that is in it already.
+`Enter` on a worktree opens a tab with your shell in it and runs `git status`, or goes to the tab that is in it already.
 
 A session that waits for you, is done or has news on its MR has a yellow dot. While any has one, there is a dot behind
 the sessions' name in the title line too, in both views.
@@ -127,7 +134,7 @@ that shows one, see [Settings](#settings).
 | key | |
 |---|---|
 | `1`, `2`, `Tab` | the sessions, the MRs, switch between them; a click on the name does the same. Each view keeps its selection |
-| `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n`. On the stale worktrees' header: ask whether to remove them; on one of them: `git status` there, in a new tab |
+| `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n`. On the header of "Cleanup": ask whether to remove what is there; on a worktree in it: `git status` there, in a new tab |
 | `o` | open the MR in the browser |
 | `n` `p` | next or previous in this view with news: a session that waits for you or is done, an MR with a yellow dot. After the last comes the first |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |
@@ -177,7 +184,7 @@ export MR_INBOX_CLAUDE="claude --model opus"
 | `inbox_rows.py` | the rules; no call to anything |
 | `inbox_news.py` | which reviews of your MRs are news |
 | `inbox_gitlab.py` | what is read from GitLab, and the approval |
-| `inbox_local.py` | sessions, worktrees and reviews on this machine, opening a window, and your notification command |
+| `inbox_local.py` | sessions, worktrees, branches and reviews on this machine, opening a window, and your notification command |
 | `inbox_demo.py` | the invented project of `--demo` |
 | `inbox_fixture.py` | invented merge requests for the tests and the demo |
 

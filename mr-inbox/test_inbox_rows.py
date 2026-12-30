@@ -224,7 +224,21 @@ class TestRows(unittest.TestCase):
         stale = [{"iid": n, "path": f"/src/web.wt/{n}", "keep": keep} for n, keep in ((1, ""), (2, "uncommitted changes"), (3, ""), (4, ""))]
         got = inbox_rows.rows(ME, [], {}, [session(7, 3, "review-mr"), session(8, 4, made=True)], stale)
         self.assertEqual([r["info"] for r in got if r["section"] == STALE], ["", "uncommitted changes", "review in tab 7", ""])
-        self.assertEqual(inbox_rows.removable(got), [1, 4])
+        self.assertEqual(inbox_rows.removable(got), ["tree-1", "tree-4"])
+
+    def test_a_merged_branch_is_left_over_as_well(self):
+        stale = [{"iid": 7, "path": "/src/web.wt/7", "keep": ""}, {"iid": 7, "branch": "feat/7", "url": "u7", "keep": ""},
+                 {"iid": 8, "branch": "feat/8", "url": "u8", "keep": "unpushed commits"}]
+        got = [r for r in inbox_rows.rows(ME, [], {}, [session(3, 7, "review-mr")], stale) if r["section"] == STALE]
+        self.assertEqual([(r["id"], r["title"], r["info"], r["url"], inbox_rows.action(r, [])) for r in got], [
+            ("tree-7", "/src/web.wt/7", "review in tab 3", None, ("shell", "/src/web.wt/7")),
+            ("branch-feat/7", "feat/7", "", "u7", None), ("branch-feat/8", "feat/8", "unpushed commits", "u8", None)])
+        self.assertEqual(inbox_rows.removable(got), ["branch-feat/7"])
+
+    def test_how_much_there_is_to_remove(self):
+        for ids, said in ((["tree-1"], "1 worktree"), (["branch-a", "branch-tree-b"], "2 branches"), ([], "nothing"),
+                          (["tree-1", "tree-2", "branch-a"], "2 worktrees, 1 branch")):
+            self.assertEqual(inbox_rows.amount(ids), said)
 
     def session(self, s, *mrs, past=None):
         return next(r for r in inbox_rows.rows(ME, mrs, {}, [s], [], past) if r["section"] == SESSIONS)
