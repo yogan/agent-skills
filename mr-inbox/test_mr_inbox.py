@@ -391,8 +391,9 @@ class TestApproving(Window):
 
     def test_a_major_update_is_for_the_browser(self):
         async def steps(app, pilot):
-            text = await self.after(app, pilot, "j", "j", "enter", "y")
-            self.assertIn("only minor and patch updates", text)
+            await self.after(app, pilot, "j", "j", "enter")
+            self.assertEqual((app.asked, app.said), (None, ""), "a key that does nothing says nothing")
+            await self.after(app, pilot, "y")
             self.assertEqual(app.source.approvals, [])
         self.drive(steps, self.updates())
 
@@ -722,13 +723,13 @@ class TestViews(Window):
             await go("escape")
             self.assertEqual(await go("p"), two, "with nothing selected")
             await go("2", "n")
-            self.assertEqual((app.view, app.selected(), app.said), (1, None, "nothing new here"),
+            self.assertEqual((app.view, app.selected(), app.said), (1, None, ""),
                              "though MRs need the user, and there is news in the other view")
             app.folded.add(mr_inbox.NEEDS)
             app.fresh = {"mr-2", "mr-3"}
             app.draw()
             self.assertEqual([await go("n") for _ in range(3)], ["mr-2", "mr-3", "mr-3"], "in a shut section too, and each once")
-            self.assertEqual((app.fresh, app.said), (set(), "nothing new here"))
+            self.assertEqual((app.fresh, app.said), (set(), ""))
         self.drive(steps, source, first=None, view=0)
 
     def test_n_answers_a_question_before_it_moves(self):
@@ -873,7 +874,9 @@ class TestViews(Window):
             with patch.object(app, "notify"):
                 await self.after(app, pilot, "r", "f", "f")
             self.assertIn("others' MRs", self.text(app))
-            self.assertIn("nothing new here", await self.after(app, pilot, "n"))
+            at = app.selected()
+            await self.after(app, pilot, "n")
+            self.assertEqual((app.selected(), app.said), (at, ""), "nothing to go to")
             app.action_entry("mr-3")
             await pilot.pause()
             self.assertEqual((app.filter, app.selected()), ([0, 0], "mr-3"), "a click on it at the bottom shows it")
@@ -1069,7 +1072,8 @@ class TestActing(Window):
 
         async def steps(app, pilot):
             with patch.object(app, "open_url", return_value=None) as browser:
-                self.assertIn("o opens it in the browser", await self.after(app, pilot, "enter"))
+                await self.after(app, pilot, "enter")
+                self.assertEqual(app.said, "", "a key that does nothing says nothing")
                 browser.assert_not_called()
         self.drive(steps, source)
 

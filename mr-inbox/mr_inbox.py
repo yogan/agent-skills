@@ -999,8 +999,6 @@ class Inbox(App):
             self.begin(do[1], r["iid"], do[2])
         elif r and r["verb"] == "approve":
             self.approve_it(r)
-        elif r and r["url"]:
-            self.say("no Claude session to start here: o opens it in the browser")
 
     def begin(self, skill, iid, folder, over=None):
         self.outside(f"start /{skill} !{iid}" + (f" in tab {over['tab']}" if over else ""),
@@ -1048,13 +1046,10 @@ class Inbox(App):
         return bool(now) and now["head"] == row["head"] and inbox_rows.approvable(now)
 
     def approve_it(self, r):
-        """Ask whether to approve the MR of row `r`. Only y says yes: Enter once too often must not."""
-        if self.approving:
-            return
-        if inbox_rows.approvable(r):
+        """Ask whether to approve the MR of row `r`, if that is done here. Only y says yes: Enter once
+        too often must not."""
+        if not self.approving and inbox_rows.approvable(r):
             self.ask_about(r)
-        else:
-            self.say("only minor and patch updates are approved here: o opens it in the browser")
 
     def ask_about(self, r):
         self.asked = r
@@ -1245,7 +1240,6 @@ class Inbox(App):
                 if self.calls(r):
                     found.append(((i, j), section, r["id"]))
         if not found:
-            self.say("nothing new here")
             return
         ahead = [f for f in found if f[0] > at] if step > 0 else [f for f in reversed(found) if f[0] < at]
         self.reveal(*(ahead or found[::step])[0][1:])
