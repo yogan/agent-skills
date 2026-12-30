@@ -104,6 +104,15 @@ class TestMerged(unittest.TestCase):
                 inbox_gitlab.pushed("shop/web", 7)
 
 
+class TestWhy(unittest.TestCase):
+    def test_the_reason_below_glabs_error_line(self):
+        for said, why in (
+                ('\n   ERROR  \n          \n  Post "https://gitlab.example/api/graphql": dial tcp:  \n  no such host.   \n\n', "dial tcp: no such host."),
+                ("\n   ERROR  \n\n", "nothing"), ("", "nothing"), ("glab: 404 Not found\nmore", "glab: 404 Not found")):
+            with self.subTest(said):
+                self.assertEqual(inbox_gitlab._why(subprocess.CompletedProcess([], 1, "", said), "nothing"), why)
+
+
 class TestCommits(unittest.TestCase):
     def test_the_merged_mr_a_commit_came_with(self):
         answers = [(0, '[{"iid": 3, "state": "opened", "web_url": "u3"}, {"iid": 4, "state": "merged", "web_url": "u4"}]', ""),

@@ -2,6 +2,7 @@
 and threads, in one GraphQL query. And the one thing it writes there: an approval.
 """
 import json
+import re
 from urllib.parse import quote
 
 from lib import gitlab, parallel
@@ -30,6 +31,15 @@ class Unavailable(Exception):
     """GitLab did not answer, or not with what was asked; the message says why, in one line."""
 
 
+def _why(r, unsaid):
+    """What `glab` said went wrong, in one line, or `unsaid`. Without an answer from GitLab it says so
+    below a line that is only "ERROR", wrapped, and after the address it asked."""
+    lines = [line.strip() for line in r.stderr.strip().splitlines()]
+    if lines[:1] == ["ERROR"]:
+        lines = [re.sub(r'^\w+ "[^"]*": ', "", " ".join(x for x in lines[1:] if x))]
+    return (lines or [""])[0] or unsaid
+
+
 def _query(query, **variables):
     cmd = ["glab", "api", "graphql", "-f", f"query={query}"]
     for name, value in variables.items():
@@ -43,8 +53,7 @@ def _query(query, **variables):
     if answer.get("errors"):
         raise Unavailable(" ".join(str(answer["errors"][0].get("message")).split()))
     if r.returncode != 0 or not (answer.get("data") or {}).get("project"):
-        said = (r.stderr.strip() or "no such project, or no access to it").splitlines()
-        raise Unavailable(said[0])
+        raise Unavailable(_why(r, "no such project, or no access to it"))
     return answer["data"]
 
 
@@ -109,7 +118,7 @@ def pushed(path, iid):
     try:
         return [v["head_commit_sha"] for v in json.loads(r.stdout)]
     except (ValueError, TypeError, KeyError):
-        raise Unavailable((r.stderr.strip() or "GitLab did not say what was pushed").splitlines()[0]) from None
+        raise Unavailable(_why(r, "GitLab did not say what was pushed")) from None
 
 
 def merged_with(path, sha):
@@ -118,7 +127,7 @@ def merged_with(path, sha):
     try:
         return next(({"iid": int(m["iid"]), "url": m["web_url"]} for m in json.loads(r.stdout) if m["state"] == "merged"), {})
     except (ValueError, TypeError, KeyError):
-        raise Unavailable((r.stderr.strip() or "GitLab did not say which MR a commit is from").splitlines()[0]) from None
+        raise Unavailable(_why(r, "GitLab did not say which MR a commit is from")) from None
 
 
 def approve(path, iid, head):
