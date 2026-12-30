@@ -22,6 +22,7 @@ import re
 import shlex
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -39,6 +40,7 @@ ASKING_ICON = "\U000f169f"      # md-robot_confused, as the tmux tab shows a wai
 COMMAND_ENV = "MR_INBOX_CLAUDE"  # how to start Claude Code, flags included
 NOTIFY_ENV = "MR_INBOX_NOTIFY"   # the command that shows a notification
 SKILLS = ("review-mr", "rework-mr")
+DONE_VERSION = 1                # of the file that keeps what the user did
 
 
 def _run(argv, cwd=None, timeout=30):
@@ -66,6 +68,40 @@ def _alive(pid):
     except (OSError, TypeError):
         return False
     return True
+
+
+def shows_pictures(env=None, run=_run):
+    """Whether the terminal shows pictures among text: Ghostty and Kitty do, and tmux where it lets them through."""
+    env = os.environ if env is None else env
+    name, passes = env.get("TERM", ""), "on"
+    if env.get("TMUX_PANE"):
+        _, said = run(["tmux", "display-message", "-p", "-t", env["TMUX_PANE"], "#{client_termname} #{allow-passthrough}"])
+        name, _, passes = said.strip().partition(" ")
+    return passes in ("on", "all") and any(x in name for x in ("ghostty", "kitty"))
+
+
+# ---------------------------------------------------------------- what the user did
+
+
+def _done_file(slug, env=None):
+    env = os.environ if env is None else env
+    return os.path.join(env.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agent-skills", "mr-inbox", f"{slug}.json")
+
+
+def done_before(slug, env=None):
+    """Who used the inbox last, and what was kept of what they did in the project, see `keep_done`: (user, events, whose)."""
+    found = _json(_done_file(slug, env))
+    return (found.get("me"), found["events"], {int(i): name for i, name in (found.get("whose") or {}).items()}) if found.get("version") == DONE_VERSION and isinstance(found.get("events"), list) else (None, [], {})
+
+
+def keep_done(slug, me, events, whose, env=None):
+    """Keep it on disk, and `whose` the MRs in it are: GitLab takes most of a minute for a year. For the user only, as it names their work."""
+    path = _done_file(slug, env)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, new = tempfile.mkstemp(dir=os.path.dirname(path))      # beside it, readable by the user alone
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"version": DONE_VERSION, "me": me, "events": events, "whose": whose}, fh)
+    os.replace(new, path)
 
 
 # ---------------------------------------------------------------- worktrees

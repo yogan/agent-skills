@@ -39,7 +39,8 @@ def textual():
 
 class Source:
     """A project whose answers the test sets."""
-    releases = None
+    releases = lately = events = None
+    whole, whose = True, {}
     name, trees = "web", [{"path": "/src/web", "branch": "main"}]
 
     def __init__(self):
@@ -59,6 +60,9 @@ class Source:
             self.hold.wait(5)
         if self.error:
             raise self.error
+
+    def ask_lately(self, progress):
+        pass
 
     def approve(self, row):
         self.approvals.append((row["iid"], row["head"]))
@@ -130,7 +134,7 @@ class TestDrawing(Window):
     def test_the_sections_and_what_is_folded(self):
         async def steps(app, pilot):
             lines = [x.strip() for x in self.screen(app) if x.strip()]
-            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\ue0b2 1 Sessions ● \ue0b2 2 MRs$")
+            self.assertRegex(lines[0], r"^\U000f1274  MR Inbox \ue0b0 web +\ue0b2 1 Sessions ● \ue0b2 2 MRs \ue0b2 3 Activity$")
             self.assertEqual([re.sub(" {3,}.*⏎$", "", x) for x in lines[1:] if "\ue0b0" in x],
                              [f"{mr_inbox.OPEN}  Needs You \ue0b0", f"{mr_inbox.OPEN}  Waiting \ue0b0",
                               f"{mr_inbox.SHUT}  Other MRs \ue0b0 2"])
@@ -235,6 +239,21 @@ class TestDrawing(Window):
             await pilot.pause()
             self.assertIn("Needs a Review", self.text(app))
         self.drive(steps)
+
+    def test_the_scroll_bar_stands_apart_from_the_headers_and_moves_nothing(self):
+        async def steps(app, pilot):
+            def right(text):
+                """The last columns of the line with `text`: whether each has a colour behind it."""
+                strip = next(s for s in app.screen._compositor.render_strips() if text in s.text)
+                return [bool(s.style and (s.style.reverse or s.style.bgcolor and not s.style.bgcolor.is_default))
+                        for s in strip for _ in range(s.cell_length)][app.wide - 2:app.wide + 1]
+            self.assertEqual(right("Needs You"), [True, False, False])
+            app.source.mrs += [mr(n, "alice", title=f"More {n}", reviewers=[ME]) for n in range(20, 60)]
+            await self.after(app, pilot, "r")
+            self.assertEqual(right("Needs You"), [True, False, True])
+        for size in ((150, 30), (80, 30)):
+            with self.subTest(size):
+                self.drive(steps, size=size)
 
     def test_a_progress_bar_is_full_only_when_all_is_done(self):
         for progress, full in (((0, 0), 0), ((0, 10), 0), ((5, 10), 4), ((99, 100), 7), ((10, 10), 8)):
@@ -695,11 +714,11 @@ class TestViews(Window):
 
     def test_each_view_keeps_its_selection(self):
         async def steps(app, pilot):
-            await self.after(app, pilot, "j", "tab")
+            await self.after(app, pilot, "j", "1")
             self.assertIsNone(app.selected(), "nothing at first, here too")
             await self.after(app, pilot, "j", "j")
             self.assertEqual(app.selected(), "session-8")
-            for key, view, name in (("tab", 1, "mr-2"), ("shift+tab", 0, "session-8"), ("1", 0, "session-8"), ("2", 1, "mr-2")):
+            for key, view, name in (("tab", 1, "mr-2"), ("1", 0, "session-8"), ("2", 1, "mr-2"), ("shift+tab", 0, "session-8"), ("1", 0, "session-8"), ("2", 1, "mr-2")):
                 with self.subTest(key):
                     await self.after(app, pilot, key)
                     self.assertEqual((app.view, app.selected()), (view, name))
@@ -880,12 +899,12 @@ class TestViews(Window):
             self.assertEqual((app.selected(), app.said), (at, ""), "nothing to go to")
             app.action_entry("mr-3")
             await pilot.pause()
-            self.assertEqual((app.filter, app.selected()), ([0, 0, 0], "mr-3"), "a click on it at the bottom shows it")
+            self.assertEqual((app.filter, app.selected()), ([0, 0, 0, 0], "mr-3"), "a click on it at the bottom shows it")
         self.drive(steps)
 
     def test_a_narrow_window_says_what_the_filter_hides_too(self):
         async def steps(app, pilot):
-            self.assertIn("my MRs  2 more need you", (await self.after(app, pilot, "f")).split("\n")[1])
+            self.assertIn("my MRs  2 more need", (await self.after(app, pilot, "f")).split("\n")[1])
         source = Source()
         source.name = "a-project-with-a-long-name"
         self.drive(steps, source, size=(80, 30))
@@ -1142,7 +1161,7 @@ class TestActing(Window):
                 app.source.told = [(3, "Alice approved !3")]
                 await self.after(app, pilot, "r")
                 await pilot.pause()
-                self.assertRegex(self.text(app), r"MRs ●\n(.*\n)* +● +\S +!3 ")
+                self.assertRegex(self.text(app), r"MRs ●.*\n(.*\n)* +● +\S +!3 ")
             app.source.mrs[2] = mr(3, ME, title="My Own Change", reviewers=["alice"], approved=["alice"])
             with patch.object(app, "bell"), patch.object(app, "open_url", return_value=None):
                 await told()
@@ -1605,9 +1624,251 @@ class TestReleases(Window):
     def test_there_is_no_such_view_where_the_project_does_not_say(self):
         async def steps(app, pilot):
             self.assertNotIn("Releases", await self.after(app, pilot, "3"))
-            await pilot.press("tab", "tab")
+            self.assertEqual(app.view, mr_inbox.ACTIVITY, "the next one has its number")
+            await pilot.press("4", "tab", "tab")
             self.assertEqual(app.view, 1)
         self.drive(steps)
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestActivity(Window):
+    """The last view, on the demo's year."""
+
+    def lately(self, steps, size=(150, 50), project=False):
+        import inbox_demo
+        source = inbox_demo.DemoSource(sleep=lambda s: None)
+
+        async def go():
+            app = mr_inbox.Inbox(source, demo=True)
+            async with app.run_test(size=size) as pilot:
+                await self.settled(app, pilot)
+                await pilot.press("4")
+                await self.read(app, pilot)
+                if project:
+                    await self.after(app, pilot, "f")
+                await steps(app, pilot)
+        asyncio.run(go())
+
+    async def read(self, app, pilot):
+        for _ in range(200):
+            await pilot.pause(0.02)
+            if not app.recalling and not app.renewing:
+                return
+        self.fail("the activity never came")
+
+    def day(self, back=0):
+        return datetime.date.today() - datetime.timedelta(back)
+
+    def tile(self, app, day):
+        """Where the tile of `day` is on the screen."""
+        for y, strip in enumerate(app.screen._compositor.render_strips()):
+            x = 0
+            for s in strip:
+                if s.style and s.style.meta.get("day") == str(day):
+                    return x, y
+                x += s.cell_length
+
+    def test_mine_is_the_year_and_the_users_last_days(self):
+        async def steps(app, pilot):
+            text = self.text(app)
+            self.assertRegex(text, r"Demo +\S mine ")
+            self.assertRegex(text, r"This week +\d+ merged · \d+ reviewed · \d+ commits pushed +1 .*\+ a day")
+            self.assertGreater(text.count(mr_inbox.TILE), 5 * 52)
+            self.assertEqual(len(app.acts), mr_inbox.inbox_activity.MY_DAYS)
+            self.assertRegex(text, r"\d+ things · \d+ commits pushed")
+            self.assertRegex(text, r"reviewed +!\d +\w.* (Alice|Bob) +\d\d:\d\d")
+            self.assertNotRegex(text, r"merged +!\d .*(Alice|Bob)")
+            self.assertNotIn("Stage 2.8.0", text, "that is everybody's")
+            self.assertNotIn(mr_inbox.TILE, await self.after(app, pilot, "2"))
+        self.lately(steps)
+
+    def test_project_is_what_was_shipped(self):
+        async def steps(app, pilot):
+            text = self.text(app)
+            self.assertRegex(text, r"Demo +\S project ")
+            self.assertNotIn(mr_inbox.TILE, text)
+            self.assertRegex(text, r"Alice +\ue0b6 \U000f0463  Stage 2\.8\.0 \ue0b4 ─+ \d\d:\d\d")
+            self.assertRegex(text, r"\ue0b6 \U000f0463  Prod 2\.6\.1 \ue0b4 ─+ \d\d:\d\d")
+            self.assertRegex(text, r"!29 +Pick a delivery day")
+            await self.after(app, pilot, "w")
+            self.assertFalse(app.weekends, "there is no year here")
+            self.assertIn(mr_inbox.TILE, await self.after(app, pilot, "f"))
+        self.lately(steps, project=True)
+
+    def test_a_filter_of_the_mrs_says_nothing_about_the_activity(self):
+        async def steps(app, pilot):
+            await self.after(app, pilot, "2", "f", "4")
+            self.assertNotIn("more need", self.screen(app)[1])
+        self.lately(steps)
+
+    def test_every_width_shows_whole_weeks_up_to_this_one(self):
+        for wide in (74, 100, 200):
+            async def steps(app, pilot):
+                self.assertIsNotNone(self.tile(app, self.day(self.day().weekday())))
+                lines = [x for x in self.screen(app) if mr_inbox.TILE in x and "a day" not in x]
+                self.assertEqual((len(lines), lines[0].count(mr_inbox.TILE)), (5, app.weeks()))
+            with self.subTest(wide):
+                self.lately(steps, (wide, 50))
+
+    def test_j_starts_at_the_first_row_and_escape_lets_a_row_go_before_the_day(self):
+        async def steps(app, pilot):
+            for key in ("j", "down"):
+                await pilot.press("escape", key)
+                await pilot.pause()
+                self.assertEqual((app.selected(), app.picked), (next(iter(app.shown)), None))
+            app.pick(next(d for d in (self.day(n) for n in range(40)) if app.days[d] > 6 and d.weekday() < 5))
+            await pilot.press("j", "escape")
+            self.assertEqual((app.list.highlighted, bool(app.picked)), (None, True))
+            await pilot.press("escape")
+            self.assertIsNone(app.picked)
+        self.lately(steps)
+
+    def test_w_shows_the_weekends(self):
+        async def steps(app, pilot):
+            sunday = self.day(self.day().weekday() + 1)
+            self.assertIsNone(self.tile(app, sunday))
+            await self.after(app, pilot, "w")
+            await pilot.click(offset=self.tile(app, sunday))
+            await pilot.pause()
+            self.assertEqual(app.picked, sunday)
+            await self.after(app, pilot, "w")
+            self.assertIsNone(self.tile(app, sunday))
+            self.assertIsNone(app.picked, "its tile is gone")
+            await self.after(app, pilot, "2", "w", "4")
+            self.assertFalse(app.weekends, "only where the year is shown")
+        self.lately(steps)
+
+    def test_the_tiles_are_pictures_where_the_terminal_shows_them(self):
+        async def steps(app, pilot):
+            app.pictures, day, written = "the pictures", self.day(self.day().weekday() + 7), []
+            icons = self.tile(app, day)
+            app.pick(day)
+            await pilot.pause()
+            self.assertEqual(self.tile(app, day), icons, "in the same place")
+            self.assertNotIn(mr_inbox.TILE, self.text(app))
+            with patch.object(app._driver, "write", written.append):
+                app.send_tiles()
+                app.action_view(1)
+                app.send_tiles()
+            self.assertEqual(written.count("the pictures"), 1, "only while they are looked at")
+            self.assertEqual(app.tile(mr_inbox.SHADES[1], day).style.color.name, mr_inbox.inbox_tiles.colour(len(mr_inbox.SHADES) + 1), "with a ring")
+        self.lately(steps)
+
+    def test_a_click_on_a_tile_picks_its_day_and_another_lets_it_go(self):
+        async def steps(app, pilot):
+            day = next(d for d in (self.day(n) for n in range(7, 40)) if app.days[d] > 6 and d.weekday() < 5)
+            await pilot.click(offset=self.tile(app, day))
+            await pilot.pause()
+            self.assertEqual(app.picked, day)
+            self.assertRegex(self.text(app), rf"{day:%A}, {day.day} {day:%b}.* \d+ things · \d+ commits pushed")
+            self.assertEqual(len(app.acts), 1)
+            await pilot.click(offset=self.tile(app, day))
+            await pilot.pause()
+            self.assertIsNone(app.picked)
+            self.assertGreater(len(app.acts), 1)
+            app.pick(next(d for d in (self.day(n) for n in range(300)) if not app.days[d]))
+            await pilot.pause()
+            self.assertIn("No MR on that day", self.text(app))
+        self.lately(steps)
+
+    def test_links_and_enter_open_the_browser(self):
+        async def steps(app, pilot):
+            for label, opens in (("!28", "!28"), ("Stage 2.8.0", "the changes in Stage 2.8.0"), ("Prod 2.6.1", "Prod 2.6.1")):
+                y, line = next((i, x) for i, x in enumerate(self.screen(app)) if label in x)
+                await pilot.click(offset=(line.index(label) + 1, y))
+                await pilot.pause()
+                self.assertIn(f"open {opens} in the browser", self.text(app))
+                self.assertIsNone(app.selected())
+            app.list.highlighted = app.list.get_option_index(next(x for x in app.shown if x.endswith("-29")))
+            await pilot.pause()
+            self.assertIn("open !29 ⏎", self.text(app))
+            self.assertIn("open !29 in the browser", await self.after(app, pilot, "enter"))
+        self.lately(steps, project=True)
+
+    def test_nothing_is_said_of_what_was_not_read_yet(self):
+        async def steps(app, pilot):
+            app.source.lately = None             # as while GitLab is asked and the year came from disk
+            app.draw()
+            await pilot.pause()
+            self.assertIn("This week", self.text(app))
+            self.assertNotIn("Nothing was merged", await self.after(app, pilot, "f"))
+            await self.after(app, pilot, "f")
+            app.source.events = None
+            for day in (None, self.day()):
+                app.pick(day)
+                await pilot.pause()
+                self.assertNotRegex(self.text(app), "This week|No MR|Nothing")
+        self.lately(steps)
+
+    def test_it_is_read_only_while_it_is_shown_and_stays_when_that_fails(self):
+        async def steps(app, pilot):
+            def refuse(progress):
+                raise RuntimeError("no network")
+            app.source.ask_lately = refuse
+            await pilot.press("r")
+            await self.read(app, pilot)
+            await pilot.pause()
+            self.assertIn("no network", self.text(app))
+            self.assertIn("Stage 2.8.0", self.text(app))
+            self.assertNotIn("no network", await self.after(app, pilot, "2"))
+            app.recall()
+            self.assertFalse(app.recalling)
+        self.lately(steps, project=True)
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestAskingLately(unittest.TestCase):
+    """What the window's source asks GitLab for, and what it keeps on disk."""
+
+    def test_who_made_an_mr_is_asked_once(self):
+        source, now = mr_inbox.Source.__new__(mr_inbox.Source), datetime.datetime.now().astimezone().isoformat()
+        source.path, source.slug, source.whose = "shop/web", "shop-web", {}
+
+        def event(n, did, iid):
+            return {"id": n, "created_at": now, "action_name": did, "target_type": "MergeRequest", "target_iid": iid, "target_title": "Pick a Day"}
+        answers = [[event(1, "approved", 7), event(2, "opened", 8), event(3, "approved", 9)], [event(4, "commented on", 7)]]
+        with (patch.object(mr_inbox.inbox_gitlab, "lately", return_value={"me": ME}), patch.object(mr_inbox.inbox_gitlab, "my_events", lambda *a: answers.pop(0)),
+              patch.object(mr_inbox.inbox_gitlab, "authors", return_value={7: {"name": "Alice A", "by": "alice", "bot": False}}) as authors,
+              patch.object(mr_inbox.inbox_local, "done_before", return_value=(None, [], {})), patch.object(mr_inbox.inbox_local, "keep_done") as keep):
+            source.ask_lately(lambda: None)
+            source.ask_lately(lambda: None)
+        authors.assert_called_once_with("shop/web", {7, 9})
+        self.assertEqual(keep.call_args.args[3], {7: "Alice", 9: ""}, "nor is one that is gone asked for again")
+
+    def test_the_year_once_and_then_only_what_is_new(self):
+        source, today = mr_inbox.Source.__new__(mr_inbox.Source), datetime.date.today()
+        source.path, source.slug, source.whose = "shop/web", "shop-web", {}
+
+        def event(n, back):
+            noon = datetime.datetime.combine(today - datetime.timedelta(back), datetime.time(12)).astimezone()
+            return {"id": n, "created_at": noon.isoformat(), "action_name": "pushed to"}
+        disk, asked, answer, whose, names = [], [], [event(2, 3), event(1, 900)], ME, {}
+
+        def events(path, me, since, known, progress):
+            asked.append(((today - since).days, list(known)))
+            if isinstance(answer, Exception):
+                progress([event(9, 0)])
+                raise answer
+            return answer
+        with (patch.object(mr_inbox.inbox_gitlab, "lately", return_value={"me": ME}), patch.object(mr_inbox.inbox_gitlab, "my_events", events),
+              patch.object(mr_inbox.inbox_local, "done_before", lambda slug: (whose, list(disk), dict(names))),
+              patch.object(mr_inbox.inbox_local, "keep_done", lambda slug, me, kept, made: (disk.__setitem__(slice(None), kept), names.update(made)))):
+            whole, answer = answer, RuntimeError("cut off")
+            with self.assertRaises(RuntimeError):
+                source.ask_lately(lambda: None)
+            self.assertEqual((source.whole, len(source.events), disk), (False, 1, []), "a part is shown and not kept")
+            answer = whole
+            source.ask_lately(lambda: None)
+            self.assertEqual((source.whole, [e["id"] for e in disk]), (True, [2]), "a year of them")
+            answer = [event(3, 0)]
+            source.ask_lately(lambda: None)
+            self.assertEqual([e["id"] for e in disk], [3, 2])
+            self.assertEqual(asked, [(371, []), (371, []), (5, [2])])
+            for whose, seen, known in ((ME, [2, 2], [3, 2]), ("alice", [2, 0], [])):
+                source.events, source.whole, shown = None, False, []
+                answer = []
+                source.ask_lately(lambda: shown.append(len(source.events)))
+                self.assertEqual((shown, asked[-1][1]), (seen, known), "from disk before GitLab answers, unless it is somebody else's")
 
 
 if __name__ == "__main__":

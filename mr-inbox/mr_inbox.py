@@ -27,17 +27,21 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 from rich.cells import cell_len, set_cell_size  # noqa: E402
+from rich.segment import Segment, Segments  # noqa: E402
 from rich.style import Style  # noqa: E402
 from rich.text import Text  # noqa: E402
 from textual.app import App  # noqa: E402
 from textual.screen import ModalScreen  # noqa: E402
+from textual.scrollbar import ScrollBarRender  # noqa: E402
 from textual.widgets import OptionList, Static  # noqa: E402
 from textual.widgets.option_list import Option  # noqa: E402
 
+import inbox_activity  # noqa: E402
 import inbox_gitlab  # noqa: E402
 import inbox_local  # noqa: E402
 import inbox_news  # noqa: E402
 import inbox_rows  # noqa: E402
+import inbox_tiles  # noqa: E402
 from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, REVIEWS, SESSIONS, STALE, WAITING  # noqa: E402
 from lib import gitlab, parallel, tab  # noqa: E402
 from lib.mr_common import instant  # noqa: E402
@@ -83,21 +87,25 @@ TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks
 KIND = {"feature": GREEN, "fix": PEACH}     # of a change not released yet
 STARTS = {"re-review": "resume review", "rework": "start rework"}
 # Not Enter: what it does depends on the row, and its section's header says it.
-KEYS = [("1 2 3", "Sessions, MRs, Releases"), ("tab", "switch between them"), None,
+KEYS = [("1 2 …", "Sessions, MRs, Releases, Activity"), ("tab", "switch between them"), None,
         ("o", "open in the browser"), ("t", "open a change's ticket"), None,
         ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
-        ("l h", "open, shut a row or a section"), ("space", "open or shut it"), ("esc", "select nothing"), None,
-        ("f", "filter the sessions or the MRs"),
+        ("l h", "open, shut a row or a section"), ("space", "open or shut it"), ("esc", "select nothing"),
+        ("w", "show the weekends of the year, or hide them"), None,
+        ("f", "filter; in the activity: yours or the project's"),
         ("r", "refresh"), ("q", "quit")]
 
 # What the window switches between: its name, and the sections in it.
 # The sessions come first, and are what the window opens on: they are there before GitLab has answered.
 VIEWS = [("Sessions", [(SESSIONS, "My Work"), (ELSEWHERE, "Other Projects"), (REVIEWS, "Reviews"), (STALE, "Cleanup")]),
          ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")]),
-         ("Releases", [])]      # a section for each target the project names, see `Inbox.sections`
+         ("Releases", []),      # a section for each target the project names, see `Inbox.sections`
+         ("Activity", [])]      # one for each day
 RELEASES = 2                    # that view, there only where the project says what its targets run
+ACTIVITY = 3
 # What f goes through in each view: what the title line says, and which rows show. Of the sessions
 # that is one section, whose header would only say the same again. What is left to clean up has none.
+# The activity is either the user's or everybody's, see `Inbox.happened`.
 FILTERS = [[("", None),
             ("my work", lambda r: r["section"] == SESSIONS),
             ("other projects", lambda r: r["section"] == ELSEWHERE),
@@ -106,9 +114,17 @@ FILTERS = [[("", None),
             ("my MRs", lambda r: r["owner"] == "me"),
             ("others' MRs", lambda r: r["owner"] == "human"),
             ("bot MRs", lambda r: r["owner"] == "bot")],
-           [("", None)]]
+           [("", None)], [("mine", None), ("project", None)]]
 CLEAN = f"fold-{STALE}"          # that header, which asks whether to remove them
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
+
+# The year: a tile for each day, darker to lighter with how much the user did on it. The first is a day without.
+TILE = "\U000f14fb"             # md-square_rounded, where the terminal shows no pictures
+TILES_S = 2                     # how often the pictures are sent, as tmux drops what is sent while its tab is hidden
+SHADES = [SURFACE0, "#3b4a78", "#5a78c4", BLUE, "#dbe7ff"]
+DID = {"merged": GREEN, "opened": BLUE, "answered": PEACH, "reviewed": MAUVE, "closed": RED}
+NAME = 11                       # columns for whose MR the user reviewed
+RELEASED = "\U000f0463"         # md-rocket, the filled twin of a release session's
 
 # md-chevron_right_circle_outline and its _down_ twin: one outline for both, so that neither is
 # drawn smaller than the other, as two bare chevrons are in a terminal's narrow cells.
@@ -168,13 +184,14 @@ def tabs(shown, news):
     same ground: the one `shown` in that block's colour. `news` says of each view whether it has any: a dot, as its rows have, but in the
     name's colour. A click on one goes there."""
     t, before = Text(), None
-    for i, ((name, _), new) in enumerate(zip(VIEWS[:len(news)], news, strict=True)):
+    for n, (i, new) in enumerate(news.items(), 1):
+        name = VIEWS[i][0]
         def style(rule, i=i):
             return Style.parse(rule) + Style(meta={"view": i})
         ground, words, key = (MAUVE, f"bold {CRUST}", CRUST) if i == shown else (SURFACE1, TEXT, OVERLAY2)
         t.append(*("\ue0b3", style(f"{OVERLAY2} on {ground}")) if ground == before else
                  ("\ue0b2", style(f"{ground} on {before}" if before else ground)))
-        t.append(f" {i + 1} ", style(f"{key} on {ground}")).append(f"{name} ", style(f"{words} on {ground}"))
+        t.append(f" {n} ", style(f"{key} on {ground}")).append(f"{name} ", style(f"{words} on {ground}"))
         if new:
             t.append("● ", style(f"{words} on {ground}"))
         before = ground
@@ -234,7 +251,9 @@ def title_of(r):
 
 class Source:
     """Where the rows come from: GitLab once a minute, this machine every few seconds."""
+    whose = {}
     releases = None                  # what each target does not have yet; None: the project does not say
+    whole = False                    # whether `events` has the whole year, or a first read that broke off
 
     def __init__(self, folder):
         os.chdir(folder)
@@ -254,6 +273,43 @@ class Source:
         self.rounds = inbox_news.Rounds()
         self.asks_releases = inbox_local.releases_command()
         self.releases, self.brought = [] if self.asks_releases else None, {}     # `brought`: commit -> its MR
+        self.lately, self.events = None, None    # what was shipped, and what the user did in a year: see `ask_lately`
+        self.whose = {}                          # MR -> the name of the colleague who made it, "" for the user or a bot
+
+    def ask_lately(self, progress):
+        """Read what was shipped lately, and what the user did since the last time, at first in a whole year.
+        `progress` is called whenever there is more to show."""
+        whose = None
+        if not self.whole:                       # what is on disk shows before GitLab has answered
+            whose, known, names = inbox_local.done_before(self.slug)
+            if known:
+                self.events, self.whole, self.whose = known, True, names
+                progress()
+        self.lately = inbox_gitlab.lately(self.path)
+        me, today = self.lately["me"], datetime.date.today()
+        first = today - datetime.timedelta(7 * inbox_activity.WEEKS)
+        if whose not in (None, me):              # somebody else's
+            self.whole = False
+        known = self.events if self.whole else []
+        self.events = known
+        progress()
+        # GitLab leaves out the day it is given, and its days are not the user's.
+        since = max(first, max(inbox_activity.day_of(e["at"]) for e in known) - datetime.timedelta(2)) if known else first
+
+        def more(found):
+            self.events = [*map(inbox_activity.kept, found), *known]
+            progress()
+
+        found = inbox_gitlab.my_events(self.path, me, since, [e["id"] for e in known], more)
+        self.events = [e for e in [*map(inbox_activity.kept, found), *known] if inbox_activity.day_of(e["at"]) >= first]
+        self.whole = True
+        asked = inbox_activity.others(self.events) - set(self.whose)
+        if asked:
+            progress()
+            made = inbox_gitlab.authors(self.path, asked)
+            self.whose = {**self.whose, **{i: inbox_activity.named(made.get(i), me) for i in asked}}
+        if found or asked:
+            inbox_local.keep_done(self.slug, me, self.events, self.whose)
 
     def ask_releases(self):
         """Run the project's command for its releases, and ask GitLab for the MRs of the commits it
@@ -376,11 +432,33 @@ class Foot(Static):
             self.app.action_entry(name)
 
 
+class Year(Static):
+    """The tiles over the activity; a click on one picks its day, or no day where it was picked."""
+
+    def on_click(self, event):
+        event.stop()
+        day = event.style.meta.get("day")
+        self.app.pick(None if not day or day == str(self.app.picked) else datetime.date.fromisoformat(day))
+
+
+class Bar(ScrollBarRender):
+    """A scroll bar with an empty column before it: beside a section's header it would look like part of that section."""
+    VERTICAL_BARS = [" "] * 8                    # whole cells only: a part of one is dark on a terminal's own background
+
+    @classmethod
+    def render_bar(cls, *args, back_color, **more):
+        bar = super().render_bar(*args, back_color=back_color, **{**more, "thickness": 1})
+        return Segments([x for s in bar.segments for x in (Segment(" ", Style(bgcolor=back_color)), s, Segment.line())])
+
+
 class Rows(OptionList):
     """The list. A click looks, it never acts: it selects a row or a section's header and opens
     or shuts it; beside them all it deselects. Textual's own click is Enter, which
     starts sessions."""
-    BINDINGS = [("tab,shift+tab", "app.other_view")]        # here, as the screen's own would come before the app's
+    BINDINGS = [("tab", "app.other_view(1)"), ("shift+tab", "app.other_view(-1)"), ("down", "app.down"), ("up", "app.up")]        # here, as the screen's own would come before the app's
+
+    def on_mount(self):
+        self.vertical_scrollbar.renderer = Bar
 
     def on_resize(self):
         self.call_after_refresh(self.scroll_to_highlight)       # a smaller window may have left it outside
@@ -433,11 +511,12 @@ class Help(ModalScreen):
 class Inbox(App):
     CSS = f"""
     Screen {{ background: ansi_default; }}
-    #head, #foot {{ background: ansi_default; }}
+    #head, #foot, #year {{ background: ansi_default; }}
+    #year {{ height: auto; padding: 0 1 0 2; margin: 0 0 1 0; display: none; }}
     #head, #foot {{ height: 1; padding: 0 1 0 2; }}
     #head, #foot {{ margin: 1 0; }}
-    OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 1 0 2; background: ansi_default;
-      scrollbar-size-vertical: 1; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
+    OptionList, OptionList:focus {{ width: 1fr; height: 1fr; border: none; padding: 0 0 0 2; background: ansi_default;
+      scrollbar-gutter: stable; scrollbar-size-vertical: 2; scrollbar-color: {SURFACE1}; scrollbar-color-hover: {SURFACE2};
       scrollbar-color-active: {SURFACE2}; scrollbar-background: ansi_default;
       scrollbar-background-hover: ansi_default; scrollbar-background-active: ansi_default; }}
     OptionList > .option-list--option {{ padding: 0; }}
@@ -449,19 +528,23 @@ class Inbox(App):
     BINDINGS = [("q", "quit"), ("j", "down"), ("k", "up"), ("g", "top"), ("G,upper_g", "end"),
                 ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
                 ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
-                ("1", "view(0)"), ("2", "view(1)"), ("3", "view(2)"), ("o", "browser"), ("t", "ticket"), ("f", "filter"), ("r", "reload"), ("escape", "deselect"),
+                ("1", "nth(0)"), ("2", "nth(1)"), ("3", "nth(2)"), ("4", "nth(3)"), ("o", "browser"), ("t", "ticket"), ("f", "filter"), ("w", "weekends"), ("r", "reload"), ("escape", "deselect"),
                 ("y", "yes"), ("n", "no_or_next"), ("p", "urgent(-1)"), ("question_mark", "help")]
     ENABLE_COMMAND_PALETTE = False
 
-    def __init__(self, source, demo=False):
+    def __init__(self, source, demo=False, pictures=False):
+        """`pictures`: the terminal can show the year's tiles as such."""
         super().__init__(ansi_color=True)
         self.demo = demo
+        self.pictures, self.weekends = pictures, False      # `weekends`: whether the year shows them
         self.source, self.rows, self.shown = source, None, {}
         self.error, self.at = "", ""
         self.longest = 40                        # the longest title so far, and at least this
         self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
         self.signs, self.glancing = None, False  # this machine's as of the last look
         self.renewing, self.released_at, self.no_releases = False, "", ""      # when they were last read, and what is wrong with them
+        self.recalling, self.lately_at, self.no_lately, self.asked_lately = False, "", "", 0.0      # the same of the activity
+        self.picked, self.acts, self.days = None, [], {}      # the day picked in the year, the sections of that view, how much on each day
         self.releasing = {}                      # target whose release was started here -> its version then, since when
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
@@ -481,18 +564,25 @@ class Inbox(App):
 
     def compose(self):
         yield Head(id="head")
+        yield Year(id="year")
         yield Rows(id="list")
         yield Foot(id="foot")
 
     def on_mount(self):
         self.list = self.query_one(OptionList)
-        self.head, self.foot = self.query_one("#head", Static), self.query_one("#foot", Static)
+        self.head, self.year, self.foot = (self.query_one(name, Static) for name in ("#head", "#year", "#foot"))
         self.list.focus()
         self.draw()
         self.look()
         self.action_reload()
         self.set_interval(RELEASES_S, self.renew)
         self.set_interval(RELEASING_S, self.follow)
+        self.set_interval(GITLAB_S, self.recall)
+        if self.pictures and self.console.color_system != "truecolor":      # they are told apart by their exact colour
+            self.pictures = False
+        if self.pictures:
+            self.pictures = inbox_tiles.sent([inbox_tiles.png(shade, ring) for ring in (None, PEACH) for shade in SHADES], bool(os.environ.get("TMUX")))
+            self.set_interval(TILES_S, self.send_tiles)
         self.set_interval(DEMO_S if self.demo else GITLAB_S, self.action_refresh)
         self.set_interval(MERGING_S, self.hurry)
         self.set_interval(LOCAL_S, self.look)
@@ -513,6 +603,29 @@ class Inbox(App):
     def action_reload(self):
         self.action_refresh()
         self.renew()
+        self.recall()
+
+    def recall(self):
+        """Read what happened lately, while that view is shown: nothing outside it depends on it."""
+        if self.view == ACTIVITY and not self.recalling:
+            self.recalling, self.asked_lately = True, time.monotonic()
+            self.aside(self.ask_lately)
+
+    def ask_lately(self):
+        why = ""
+        try:
+            self.source.ask_lately(lambda: self.back(self.recalled))
+        except Exception as e:  # noqa: BLE001 — shown in their view, which stays on what it had
+            why = str(e) or type(e).__name__
+        self.back(self.recalled, why, True)
+
+    def recalled(self, why="", over=False):
+        """There is more to show, or all there is (`over`)."""
+        if over:
+            self.recalling, self.no_lately = False, why
+            self.lately_at = self.lately_at if why else time.strftime("%H:%M")
+        self.days = inbox_activity.per_day(self.source.events or [])
+        self.draw()
 
     def renew(self):
         """Read anew what the targets of a release lack, where the project says it."""
@@ -658,7 +771,7 @@ class Inbox(App):
 
     def spin(self):
         self.slide()
-        if self.busy:
+        if self.busy or self.recalling:
             self.frame += 1
             self.bars()
 
@@ -675,10 +788,11 @@ class Inbox(App):
         """The columns of a title, and with them where the view ends. They never get fewer while
         the window is open: a merged MR would make every row jump."""
         rows = self.rows or []
-        self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith(("mr-", "change-")))])
-        self.title_w = max(10, min(TITLE, self.longest, self.size.width - 4 - BESIDE))
-        self.wide = min(self.size.width, self.title_w + BESIDE + 4)
-        self.head.styles.max_width = self.list.styles.max_width = self.wide
+        self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith(("mr-", "change-", "act-")))])
+        self.title_w = max(10, min(TITLE, self.longest, self.size.width - 5 - BESIDE))
+        self.wide = min(self.size.width - 1, self.title_w + BESIDE + 4)
+        self.head.styles.max_width = self.year.styles.max_width = self.wide
+        self.list.styles.max_width = self.wide + 1               # its scroll bar is beside what the others are as wide as
 
     def line(self, r, lit=False):
         """One row as text: the number and the title stand out, the number in the colour of whose
@@ -687,6 +801,8 @@ class Inbox(App):
             return self.session_line(r, lit)
         if "kind" in r:
             return self.change_line(r, lit)
+        if "act" in r:
+            return self.act_line(r, lit)
         dull = r["section"] in FOLDS
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY1, SUBTEXT1) if dull else (OVERLAY2, SUBTEXT)
         goes = r["section"] == STALE and not r["info"]       # green as the button that removes it; what stays is dimmer
@@ -747,6 +863,100 @@ class Inbox(App):
         t.append_text(tickets).append(f" {ago(r['since']):>4}", soft)
         return t if narrow else t.append(f"{r['version'] or '':>{END - 2}}  ", soft)
 
+    def act_line(self, r, lit):
+        """Something that happened, in the columns of an MR: who merged work, or what the user did with an MR.
+        A release is a line across, green on the last target, which is the one users get."""
+        soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
+        t = Text(" " * LEFT, no_wrap=True, overflow="crop")
+        face = "" if r["act"] == "more" else FACE.get(r["owner"], r["who"]) if r["act"] in ("merged", "release") and r["owner"] else r["act"]
+        t.append(fit(face, 9) + " ", OWNER["me"] if r["owner"] == "me" else soft if r["owner"] or r["quiet"] else DID.get(r["act"], soft))
+        time_of = f" {instant(r['at']).astimezone():%H:%M}" if r["at"] else ""
+        if r["act"] == "release":
+            room, colour = 7 + self.title_w + 3 + INFO, GREEN if r["last"] else PEACH
+            open_it = Style(meta={"url": r["url"], "called": r["opens"]})
+            said = (Text().append("\ue0b6", Style.parse(colour) + open_it)
+                    .append(f" {RELEASED}  {r['called']} ", Style.parse(f"bold {CRUST} on {colour}") + open_it).append("\ue0b4", Style.parse(colour) + open_it))
+            t.append_text(said).append(" " + "─" * max(0, room - said.cell_len - 1), colour)
+            return t.append(time_of, soft)
+        number = f"!{r['iid']}" if r["iid"] else ""
+        t.append_text(link(number, r["url"], soft if r["quiet"] else BLUE)).append(" " * (7 - len(number)))
+        if r["act"] == "more":
+            return t.append(f"{OPEN if r['id'] in self.unfolded else SHUT}  ", soft).append(r["title"], calm)
+        whose = fit(r["whose"], NAME) if r.get("whose") else ""
+        t.append(fit(r["title"], self.title_w + INFO - cell_len(whose)) + "   ", calm if r["quiet"] else TEXT)
+        return t.append(whose, soft).append(time_of, soft)
+
+    def send_tiles(self):
+        if self.pictures and self.mine() and self._driver:
+            self._driver.write(self.pictures)
+
+    def tile(self, shade, day=None):
+        """One tile, two columns wide: a picture where the terminal can show one, else an icon."""
+        picked = day is not None and day == self.picked
+        if self.pictures:
+            text, colour = inbox_tiles.PLACE, inbox_tiles.colour(SHADES.index(shade) + len(SHADES) * picked)
+        else:
+            text, colour = f"{TILE} ", PEACH if picked else shade
+        return Text(text, Style.parse(colour) + Style(meta={"day": str(day)} if day else {}))
+
+    def tiles(self):
+        """The year, a column for each week as many as fit, and over it what the user did in this one."""
+        today = datetime.date.today()
+        weeks, limits = inbox_activity.mondays(today, self.weeks()), inbox_activity.steps(self.days)
+        left = " " * LEFT
+        said = Text(left)
+        if self.source.events is not None:
+            said.append("This week  ", OVERLAY2).append_text(Text(" · ", OVERLAY2).join(Text().append(f"{n} ", f"bold {TEXT}").append(what, SUBTEXT)
+                                                   for n, what in inbox_activity.this_week(self.source.events, today)))
+        if self.recalling and self.source.events is not None and not self.source.whole:
+            said = Text(left).append(f"reading the year, once … {len(self.source.events or [])} things so far", OVERLAY2)
+        key = Text("1 ", OVERLAY2)
+        for shade in SHADES[1:]:
+            key.append_text(self.tile(shade))
+        key.append(f"{' ' * bool(self.pictures)}{limits[-1] + 1}+ a day", OVERLAY2)       # a picture fills both its columns
+        end = LEFT + 2 + 2 * len(weeks)
+        if said.cell_len + key.cell_len + 3 <= end:
+            said.append(" " * (end - said.cell_len - key.cell_len)).append_text(key)
+        months, month = Text(f"{left}  "), None
+        for i, monday in enumerate(weeks):
+            if months.cell_len <= LEFT + 2 + 2 * i and monday.month != month and i < len(weeks) - 1:
+                # A month begins over the first week that starts in it, the first one shown only where it has room for its name.
+                if month is not None or monday.day <= 14:
+                    months.append(" " * (LEFT + 2 + 2 * i - months.cell_len)).append(f"{monday:%b}", OVERLAY2)
+            month = monday.month
+        lines = [said, Text(), months]
+        for n in range(7 if self.weekends else 5):
+            line = Text(left).append({0: "M ", 2: "W ", 4: "F "}.get(n, "  "), OVERLAY2)
+            for monday in weeks:
+                day = monday + datetime.timedelta(n)
+                if day <= today:
+                    line.append_text(self.tile(SHADES[inbox_activity.level(self.days.get(day, 0), limits)], day))
+            lines.append(line)
+        return Text("\n", no_wrap=True, overflow="crop").join(lines)
+
+    def weeks(self):
+        return max(1, min(inbox_activity.WEEKS, (self.wide - 3 - LEFT - 2) // 2))       # 3: the padding
+
+    def happened(self):
+        """The sections of the activity: what the user did on the day picked or their last ones, or what the project shipped."""
+        lately, today = self.source.lately, datetime.date.today()
+        if self.mine():
+            events, web = self.source.events or [], (lately or {}).get("web")
+            whose = self.source.whose
+            return inbox_activity.one_day(events, self.picked, web, today, whose) if self.picked else inbox_activity.my_days(events, web, today, whose)
+        return inbox_activity.shipped(lately, [x["name"] for x in self.source.releases or []], lately["me"], today) if lately else []
+
+    def mine(self):
+        """Whether the user's own activity is shown, the year and their days, and not the project's."""
+        return self.view == ACTIVITY and not self.filter[ACTIVITY]
+
+    def pick(self, day):
+        """Show what the user did on `day`, or with None on their last ones."""
+        self.picked, self.said = day, ""
+        self.list.highlighted, self.deselected = None, True
+        self.draw()
+        self.scroll(0)
+
     def session_line(self, r, lit):
         """A session's lines: its tmux tab and what it does; its MR, title and branch, and below what
         it does where the MR stands; and the last thing the user said to it."""
@@ -802,7 +1012,7 @@ class Inbox(App):
 
     def present(self):
         """The rows, with those that are leaving in their old places."""
-        rows = list(self.rows or [])
+        rows = list(self.rows or []) + [r for *_, some in self.acts for r in some]
         for row, above, _ in self.leaving.values():
             at = next((i for i, r in enumerate(rows) if r["id"] == above), -1)
             rows.insert(at + 1, row)
@@ -810,12 +1020,14 @@ class Inbox(App):
 
     def views(self):
         """The numbers of the views there are."""
-        return range(len(VIEWS) - (self.source.releases is None))
+        return [v for v in range(len(VIEWS)) if v != RELEASES or self.source.releases is not None]
 
     def sections(self, view):
         """The sections of a view, as (section, label)."""
         if view == RELEASES:
             return [(inbox_rows.to_section(x), f"{x['name']} {x['version']}") for x in self.source.releases or []]
+        if view == ACTIVITY:
+            return [x[:2] for x in self.acts]
         return VIEWS[view][1]
 
     def target(self, name):
@@ -824,6 +1036,8 @@ class Inbox(App):
 
     def passes(self, r):
         """Whether the filter of the view a row is in lets it through."""
+        if "act" in r:
+            return True
         view = RELEASES if "kind" in r else int(r["section"] in dict(VIEWS[1][1]))
         only = FILTERS[view][self.filter[view]][1]
         return not only or only(r)
@@ -878,6 +1092,10 @@ class Inbox(App):
             if self.ticket():
                 does.append("   ticket ", f"{SUBTEXT} on {beside}").append("t", f"bold {TEXT} on {beside}")
         room = self.wide - 3 - 1 - t.cell_len        # 3: the list's padding
+        note = next((x[2] for x in self.acts if name == f"fold-{x[0]}"), "")
+        if note and cell_len(note) + 1 <= room - does.cell_len:
+            t.append(f" {note}", f"{SUBTEXT} on {beside}")
+            room = self.wide - 3 - 1 - t.cell_len
         if target:
             t.append_text(self.waiting(target, room - does.cell_len, beside))
             room = self.wide - 3 - 1 - t.cell_len
@@ -913,7 +1131,11 @@ class Inbox(App):
             said, self.asked = f"!{self.asked['iid']} changed meanwhile, {did}", None
             self.say(said)
         self.count()
+        self.acts = self.happened() if self.view == ACTIVITY else []
         self.measure()
+        self.year.display = self.mine()
+        if self.mine():
+            self.year.update(self.tiles())
         rows, options, self.shown, self.heads = [r for r in self.present() if self.passes(r)], [], {}, {}
         gap = Option("", disabled=True)
 
@@ -926,13 +1148,13 @@ class Inbox(App):
                         options.append(gap)
 
         sections = self.sections(self.view)
-        ready = self.rows is not None and bool(self.released_at if self.view == RELEASES else self.at or SESSIONS in dict(sections))      # `at`: GitLab has answered
+        ready = self.rows is not None and bool(self.released_at if self.view == RELEASES else (self.source.events if self.mine() else self.source.lately) is not None if self.view == ACTIVITY else self.at or SESSIONS in dict(sections))      # `at`: GitLab has answered
         for section, label in sections if ready else ():
             here = [r for r in rows if r["section"] == section]
             n = sum(r["id"] not in self.leaving for r in here)
             if self.view == 0 and self.filter[0]:
                 add(section)
-            elif here or section == NEEDS or self.view == RELEASES:
+            elif here or section == NEEDS or self.view in (RELEASES, ACTIVITY):
                 shut = section in self.folded
                 colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else SUBTEXT if self.hidden() else GREEN)
                 name = f"fold-{section}"
@@ -944,13 +1166,15 @@ class Inbox(App):
                     add(section)
                     if not here and self.view == RELEASES:
                         options.append(Option(Text("Nothing new, all of it is there".center(self.wide - 3).rstrip(), GREEN), disabled=True))
+                    elif not here and self.view == ACTIVITY:
+                        options.append(Option(Text("No MR on that day".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
                     elif not here:
                         clear, tint = ("Nothing here", SUBTEXT) if self.hidden() else ("Nothing, all clear", GREEN)
                         options.append(Option(Text(clear.center(self.wide - 3).rstrip(), tint), disabled=True))    # 3: the list's padding
                 if options[-1] is not gap:
                     options.append(gap)
         if ready and not options:
-            options.append(Option(Text(("Nothing here" if self.filter[self.view] else "No release targets" if self.view == RELEASES else "No session is open").center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+            options.append(Option(Text(("Nothing from you in this project yet" if self.mine() else "Nothing was merged yet" if self.view == ACTIVITY else "Nothing here" if self.filter[self.view] else "No release targets" if self.view == RELEASES else "No session is open").center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
         while options and options[-1] is gap:       # the bottom line keeps its own distance
             options.pop()
         # The selection stays with its row wherever that moved to, and near its place where the
@@ -1015,17 +1239,17 @@ class Inbox(App):
         self.lit = now
 
     def bars(self):
-        icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
+        icon = SPINNER[self.frame % len(SPINNER)] if self.busy or self.recalling else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
         wanting = any("prompt" in r and self.calls(r) for r in self.rows or [])
-        views = tabs(self.view, [(wanting, bool(self.fresh), False)[view] for view in self.views()])
+        views = tabs(self.view, {view: (wanting, bool(self.fresh), False, False)[view] for view in self.views()})
         room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
         only = self.filtered()
         if only and head.cell_len + only.cell_len > room:       # what is hidden matters more than the project's name
             head = block(f"{icon}  MR Inbox", CRUST, MAUVE, "")
         head.append_text(only)
         error, at, what = ((self.no_releases, self.released_at, "releases") if self.view == RELEASES else
-                           (self.error, self.at, "MRs"))
+                           (self.no_lately, self.lately_at, "activity") if self.view == ACTIVITY else (self.error, self.at, "MRs"))
         if error:
             since = f"  as of {at}" if at else ""
             left = room - head.cell_len - 2 - len(since)
@@ -1039,9 +1263,9 @@ class Inbox(App):
 
     def filtered(self):
         """The filter for the title line, and how many it hides that want the user."""
-        if not self.filter[self.view]:
+        if self.view != ACTIVITY and not self.filter[self.view]:
             return Text()
-        style, n = Style(meta={"filter": True}), self.hidden()
+        style, n = Style(meta={"filter": True}), 0 if self.view == ACTIVITY else self.hidden()
         t = Text("  ").append(f"{FILTER} {FILTERS[self.view][self.filter[self.view]][0]}", Style.parse(f"bold {TEXT}") + style)
         said, colour = (f"{n} more need{'s' * (n == 1)} you", MAUVE) if self.view else (f"{n} more with news", YELLOW)
         return t.append(f"  {said}", Style.parse(colour) + style) if n else t
@@ -1114,6 +1338,8 @@ class Inbox(App):
             return ""
         if "kind" in r:
             return f"open !{r['iid']}" if r["url"] else ""
+        if "act" in r:
+            return f"open {r.get('opens') or '!' + str(r['iid'])}" if r["url"] else ""
         do = inbox_rows.action(r, self.source.trees)
         if not do:
             return "approve" if inbox_rows.approvable(r) else ""
@@ -1142,7 +1368,7 @@ class Inbox(App):
         elif self.target(self.selected()) and self.does():
             target = self.target(self.selected())
             self.outside(f"open a tab with {target['release']}", self.release, target)
-        elif r and "kind" in r:
+        elif r and ("kind" in r or "act" in r):
             self.action_browser() if r["url"] else self.action_toggle()
         elif self.fold_at():
             self.action_toggle()
@@ -1177,7 +1403,7 @@ class Inbox(App):
         self.seen(self.selected())
         r = self.current()
         if r and r["url"]:
-            self.visit(r["url"], f"!{r['iid']}")
+            self.visit(r["url"], r.get("opens") or f"!{r['iid']}")
 
     def ticket(self):
         """The selected change's first ticket that can be opened, or None."""
@@ -1332,6 +1558,8 @@ class Inbox(App):
             self.draw()
             return
         self.deselected, self.said = True, ""
+        if self.picked and self.mine() and self.list.highlighted is None:       # a row is let go first
+            self.pick(None)
         self.list.highlighted = None
         self.light()
         self.bars()
@@ -1345,25 +1573,41 @@ class Inbox(App):
         self.list.highlighted, self.deselected = None, True
         self.draw()
         self.scroll(0)
+        self.send_tiles()
+        if view == ACTIVITY and time.monotonic() - self.asked_lately > GITLAB_S:
+            self.recall()
         back = self.left.get(view)
         if back in self.shown or back in self.heads:
             self.list.highlighted = self.list.get_option_index(back)
 
-    def action_other_view(self):
-        self.action_view((self.view + 1) % len(self.views()))
+    def action_nth(self, n):
+        if n < len(self.views()):
+            self.action_view(self.views()[n])
+
+    def action_other_view(self, step):
+        views = self.views()
+        self.action_view(views[(views.index(self.view) + step) % len(views)])
 
     def action_filter(self):
-        """Show only the next kind of sessions or MRs. What was selected stays so where it still shows."""
+        """Show only the next kind of sessions or MRs, or the other side of the activity. What was selected stays so where it still shows."""
         if len(FILTERS[self.view]) == 1:
             return
         self.filter[self.view] = (self.filter[self.view] + 1) % len(FILTERS[self.view])
         self.asked, self.said = None, ""
         r = self.current()
-        if self.selected() == CLEAN or r and not self.passes(r):
+        if self.view == ACTIVITY or self.selected() == CLEAN or r and not self.passes(r):
             self.list.highlighted, self.deselected = None, True
         self.draw()
+        self.send_tiles()
         if self.list.highlighted is None:
             self.scroll(0)
+
+    def action_weekends(self):
+        if self.mine():
+            self.weekends = not self.weekends
+            if self.picked and self.picked.weekday() > 4:
+                self.pick(None)                  # its tile is gone
+            self.draw()
 
     def action_down(self):
         if self.list.highlighted is None and self.shown:     # the first row, not the header above it
@@ -1476,13 +1720,13 @@ def main(argv):
         return 0
     if argv == ["--demo"]:
         import inbox_demo
-        app = Inbox(inbox_demo.DemoSource(), demo=True)
+        app = Inbox(inbox_demo.DemoSource(), True, inbox_local.shows_pictures())
     else:
         folder = os.path.abspath(os.path.expanduser(argv[0])) if argv else os.getcwd()
         if not os.path.isdir(folder):
             print(f"error: no such folder: {folder}", file=sys.stderr)
             return 1
-        app = Inbox(Source(folder))
+        app = Inbox(Source(folder), pictures=inbox_local.shows_pictures())
     try:
         app.run()
     finally:

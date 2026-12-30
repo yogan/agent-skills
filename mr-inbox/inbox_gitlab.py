@@ -133,6 +133,85 @@ def merged_with(path, sha):
         raise Unavailable(_why(r, "GitLab did not say which MR a commit is from")) from None
 
 
+def _list(path, unsaid):
+    """What GitLab's REST answers for `path`, a list."""
+    r = gitlab.run(["glab", "api", path])
+    try:
+        found = json.loads(r.stdout)
+    except ValueError:
+        found = None
+    if r.returncode != 0 or not isinstance(found, list):
+        raise Unavailable(_why(r, unsaid))
+    return found
+
+
+def lately(path):
+    """What reached the default branch lately, and the tags: {"me", "web", "merged", "tags", "commits"}. `me` is the user's name; of
+    each thing there is `name` and `by`, whose it is, `at` and `url`."""
+    project, got = f"projects/{quote(path, safe='')}/repository", {}
+
+    def read(what):
+        if what == "merged":
+            got[what] = _query("query($path:ID!){currentUser{username name} project(fullPath:$path){webUrl repository{rootRef} "
+                               "mergeRequests(state:merged,first:100,sort:MERGED_AT_DESC){nodes{iid title webUrl mergedAt targetBranch author{username name bot}}}}}", path=path)
+        else:
+            got[what] = _list(f"{project}/{what}?per_page=100&first_parent=true", f"GitLab did not say what the {what} are")
+
+    parallel.each(read, ("merged", "tags", "commits"))
+    user, project = got["merged"]["currentUser"], got["merged"]["project"]
+    root, web = (project["repository"] or {}).get("rootRef"), project["webUrl"]
+
+    def by(name):                                # git knows people by their names only
+        return {"name": name, "by": user["username"] if name == user["name"] else None}
+    return {"me": user["username"], "web": web,
+            "merged": [{"iid": int(m["iid"]), "title": m["title"], "url": m["webUrl"], "at": m["mergedAt"], "name": m["author"]["name"],
+                        "by": m["author"]["username"], "bot": m["author"]["bot"]}
+                       for m in project["mergeRequests"]["nodes"] if m["mergedAt"] and m["author"] and m["targetBranch"] == root],
+            "tags": [{"tag": t["name"], "url": f"{web}/-/tags/{quote(t['name'], safe='')}", "at": t.get("created_at") or t["commit"]["created_at"],
+                      **by(t["commit"]["author_name"])} for t in got["tags"]],
+            "commits": [{"title": c["title"], "url": c["web_url"], "at": c["committed_date"], **by(c["author_name"])} for c in got["commits"]]}
+
+
+def authors(path, iids):
+    """Who made the MRs `iids`: {iid: {"name", "by", "bot"}}. GitLab's events do not say it."""
+    iids, found = sorted(iids), {}
+
+    def read(some):
+        nodes = _query("query($path:ID!){project(fullPath:$path){mergeRequests(iids:[%s],first:100){nodes{iid author{username name bot}}}}}"
+                       % ",".join(f'"{int(i)}"' for i in some), path=path)["project"]["mergeRequests"]["nodes"]
+        found.update({int(m["iid"]): {"name": m["author"]["name"], "by": m["author"]["username"], "bot": m["author"]["bot"]} for m in nodes if m["author"]})
+
+    parallel.each(read, [iids[i:i + 100] for i in range(0, len(iids), 100)])
+    return found
+
+
+PAGES = 6                       # of the user's events asked for at once
+
+
+def my_events(path, me, since, known=(), progress=None):
+    """Everything the user `me` did in the project since the day `since`, as GitLab has it, the newest first, but for what is
+    in `known`, the ids of what was read before. `progress` is called with what there is so far, as a year is dozens of pages."""
+    project = f"projects/{quote(path, safe='')}"
+    r = gitlab.run(["glab", "api", project])
+    try:
+        number = json.loads(r.stdout)["id"]
+    except (ValueError, TypeError, KeyError):
+        raise Unavailable(_why(r, "no such project, or no access to it")) from None
+    found, page, known = {}, 1, set(known)
+    while True:
+        asked = [page] if page == 1 and known else range(page, page + PAGES)     # mostly there is little new
+        pages = parallel.each(lambda n: _list(f"users/{quote(me, safe='')}/events?per_page=100&after={since}&page={n}", "GitLab did not say what you did"), asked)
+        for e in (e for p in pages for e in p):
+            if e["project_id"] == number and e["id"] not in known:
+                found[e["id"]] = e
+        # A page can be short in the middle, as GitLab drops from it what the user may not see: only an empty one is the end.
+        if not all(pages) or known & {e["id"] for e in pages[-1]}:
+            return list(found.values())
+        if progress:
+            progress(list(found.values()))
+        page += len(pages)
+
+
 def approve(path, iid, head):
     """Approve MR `iid` as the user, as it was at commit `head`; why not, in one line, or None."""
     return gitlab.approve({"enc": quote(path, safe="")}, iid, head)

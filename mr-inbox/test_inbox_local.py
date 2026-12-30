@@ -50,6 +50,28 @@ class Files(unittest.TestCase):
         return path
 
 
+class TestPictures(unittest.TestCase):
+    def test_only_where_the_terminal_and_tmux_let_them_through(self):
+        for term, said, want in (("xterm-ghostty", None, True), ("xterm-256color", None, False), ("tmux-256color", "xterm-ghostty on\n", True),
+                                 ("tmux-256color", "xterm-kitty all\n", True), ("tmux-256color", "xterm-ghostty off\n", False),
+                                 ("tmux-256color", "xterm-256color on\n", False), ("tmux-256color", "", False)):
+            with self.subTest(term=term, said=said):
+                env = {"TERM": term, **({} if said is None else {"TMUX_PANE": "%3"})}
+                self.assertEqual(local.shows_pictures(env, lambda argv: (0, said)), want)
+
+
+class TestDone(Files):
+    def test_what_the_user_did_is_kept_for_them_alone(self):
+        env = {"XDG_CACHE_HOME": self.dir}
+        self.assertEqual(local.done_before("shop-web", env), (None, [], {}))
+        local.keep_done("shop-web", "me", [{"id": 1}], {7: "Alice"}, env)
+        self.assertEqual(local.done_before("shop-web", env), ("me", [{"id": 1}], {7: "Alice"}))
+        path = local._done_file("shop-web", env)
+        self.assertEqual((os.stat(path).st_mode & 0o777, os.listdir(os.path.dirname(path))), (0o600, ["shop-web.json"]))
+        with patch.object(local, "DONE_VERSION", 2):
+            self.assertEqual(local.done_before("shop-web", env), (None, [], {}), "written by an older inbox")
+
+
 class TestSessions(Files):
     def sessions(self, tmux, *records, now=1000, created=None, home=None):
         with patch.object(local, "NOTES", os.path.join(self.dir, "notes")):

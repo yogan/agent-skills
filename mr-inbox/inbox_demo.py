@@ -6,10 +6,12 @@ the merge train, they are merged, and a while later the next one is there.
 """
 import datetime
 import os
+import random
 import re
 import threading
 import time
 
+import inbox_activity
 import inbox_local
 import inbox_news
 import inbox_rows
@@ -105,6 +107,48 @@ class DemoSource:
         self.sleep(ASK_S)
         with self.lock:
             self.releases = self.targets()
+
+    lately, events, whole = None, None, False
+    whose = {1: "Alice", 3: "Bob", 5: "Alice", 7: "Bob"}
+
+    def ask_lately(self, progress):
+        self.sleep(ASK_S)
+        with self.lock:
+            targets, web = self.targets(), "https://gitlab.example/shop"
+            brought = {c["iid"]: c for t in targets for c in t["changes"]}
+            people = {29: ME, 28: "alice", 27: "bob", 26: ME, 19: ME, 18: "bob", 17: "alice", 16: ME, 13: "alice", 10: "bob"}
+
+            def by(who):
+                return {"by": who, "name": who.capitalize(), "bot": who == "renobot"}
+
+            def at(hours):
+                return inbox_local._iso((self.wall + self.start - hours * 3600) * 1000)
+            self.lately = {
+                "me": ME, "web": web,
+                "merged": [{"iid": i, "title": f"chore(deps): {c['title']}" if c["scope"] == "deps" else c["title"][0].upper() + c["title"][1:], "url": c["url"], "at": c["at"],
+                            **by(people.get(i, "renobot"))} for i, c in brought.items()],
+                "tags": [{"tag": v, "url": f"{web}/-/tags/{v}", "at": at(h), **by(who)} for v, h, who in (("2.8.0", 22, "alice"), ("2.7.0", 74, ME), ("2.6.1", 125, "bob"))],
+                "commits": [{"title": "deploy: 2.6.1 to prod", "url": f"{web}/-/commit/c1", "at": at(119), **by(ME)}]}
+            self.events = self.events or self.year()
+            self.whole = True
+        progress()
+
+    def year(self):
+        """What somebody did in a year who takes weekends and holidays off."""
+        dice, today, events = random.Random(7), datetime.date.today(), []
+        titles = {n: t for n, t in enumerate(("Pick a Delivery Day", "Print Return Labels", "Show Which Vouchers Fit", "Speed Up the Search", "Keep the Basket",
+                                              "Explain a Refused Voucher", "Find the Nearest Store", "Send One Mail per Order"), 1)}
+        for back in range(7 * inbox_activity.WEEKS):
+            day = today - datetime.timedelta(back)
+            busy = 0 if day.weekday() > 4 and dice.random() < 0.95 or day.isocalendar()[1] in (8, 16, 31, 32, 42) else dice.choice((0, 4, 8, 12, 18, 25, 40))
+            for n in range(busy):
+                iid = 1 + (back * 3 + n // 6) % 8
+                did = "commented on" if iid % 2 else ("opened", "approved", "accepted", "commented on")[n % 4]
+                at = datetime.datetime.combine(day, datetime.time(9 + n // 6 if back else 0, 9 * (n % 6))).astimezone()
+                push = n % 5 == 0
+                events.append({"id": back * 100 + n, "at": at.isoformat(), "did": "pushed to" if push else did, "iid": None if push else iid,
+                               "title": None if push else titles[iid], "commits": 2 * push})
+        return events
 
     def targets(self):
         """A shop with two targets: main has changes that are not on Stage, and Prod is two releases behind it."""

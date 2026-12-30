@@ -4,7 +4,8 @@ What the open merge requests of a GitLab project need from you, in one terminal 
 review waits for you, what happened since you last looked at one, which of your own MRs got
 comments. Enter goes to the Claude Code session that works on the MR, or starts one with
 [`/review-mr`](../skills/review-mr/SKILL.md) or [`/rework-mr`](../skills/rework-mr/SKILL.md).
-Another view lists the project's Claude Code sessions, whether they work on an MR or not.
+Another view lists the project's Claude Code sessions, whether they work on an MR or not, and the last one what was
+shipped lately and what you did in a year.
 
 It is made to stay open in a tmux window. It asks GitLab once a minute (every 15 seconds while an
 MR is on its way in) and looks at your sessions as soon as one of them changes, without a model. All it writes
@@ -98,7 +99,7 @@ the review last changed, whenever another review starts, without looking for cha
 `Enter` on a worktree opens a tab with your shell in it and runs `git status`, or goes to the tab that is in it already.
 
 A session that waits for you, is done or has news on its MR has a yellow dot. While any has one, there is a dot behind
-the sessions' name in the title line too, in both views.
+the sessions' name in the title line too, in every view.
 
 The icons are those of your tmux bar where its config sets `@agent_tab`, and *done* is tmux's bell flag.
 
@@ -117,6 +118,26 @@ The inbox itself releases nothing, so whether that asks before it does is up to 
 It is read every 5 minutes, when an MR was merged, and on `r`. After you started a release from here, it is read every minute until
 the target has another version, for an hour at most. It shows what is meant to run, as the project's command says it, not
 whether a deployment went through.
+
+## The activity
+
+The last view, with two sides; `f` or a click on the side's name in the title line goes to the other:
+
+- **Mine**, where it opens: your year, a tile for each day, brighter the more you did in the project: comments, approvals, merges, pushes. The four
+  shades are a quarter each of the days you did anything on, so they fit a busy year as well as a quiet one. As many weeks show as fit,
+  without the weekends; `w` shows those. The tiles are pictures in Ghostty and Kitty, inside tmux with `allow-passthrough on`, and icons elsewhere.
+  Below them your last days, a row for each MR you merged, opened, answered on or reviewed, with whose it is where that is a colleague. A click on a tile shows only that day; `Esc` or a second click lets it go.
+- **Project**: what was shipped lately, by whomever, by day: the MRs merged into the default branch, dependency updates behind one row that counts them, and the
+  releases as a line across. The last target's, the one your users get, is green, those before it are peach.
+
+A click on an MR's number opens it, as do `Enter` and `o`. On a release they open what it brought: GitLab's comparison with the version
+the same target had before, or for the oldest one in the list its tag or commit.
+
+The [targets](#what-is-released-where) say what a release is: a tag that is a version is one to the first target, and a commit on the default branch whose title
+names a later target and a tagged version is one to that. A project that names none has only its tags.
+
+It is read when you look at it, every minute while you do, and on `r`. The first time your whole year is read, which can take most of a minute;
+then it is kept in `~/.cache/agent-skills/mr-inbox/`, for you alone to read, and only what is new is asked for.
 
 ## How many need you, on its tab
 
@@ -137,6 +158,8 @@ It is as old as GitLab's last answer. Sessions that wait for you are not in it: 
 
 - the sessions: *my work*, *other projects*, *reviews*, each without its header
 - the MRs: *my MRs*, *others' MRs*, *bot MRs*
+
+In the [activity](#the-activity) it goes between its two sides instead.
 
 The title line says which filter is on, and what it hides that wants you: MRs that need you, or sessions with a yellow dot. The
 number on the tmux tab and the dots behind the views' names are about everything, whatever the filter. `n` and `p` stay within it; a click on
@@ -166,7 +189,7 @@ that shows one, see [Settings](#settings).
 
 | key | |
 |---|---|
-| `1`, `2`, `3`, `Tab` | the sessions, the MRs, the [releases](#the-releases), the next of them; a click on the name does the same. Each view keeps its selection |
+| `1` to `4`, `Tab` | the sessions, the MRs, the [releases](#the-releases), the [activity](#the-activity), the next of them; a click on the name does the same. Without releases the activity is `3`. Each view keeps its selection |
 | `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n`. On the header of "Cleanup": ask whether to remove what is there; on a worktree in it: `git status` there, in a new tab |
 | `o` | open the MR in the browser |
 | `t` | among the releases: open the change's ticket |
@@ -174,8 +197,9 @@ that shows one, see [Settings](#settings).
 | `n` `p` | next or previous in this view with news: a session that waits for you or is done, an MR with a yellow dot. After the last comes the first |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |
 | `l` `h`, `Space` | open or shut a row's details, or a section |
+| `w` | in the activity: show the weekends of your year, or hide them |
 | a click | select a row and open or shut its details, or a section; it never starts anything |
-| `Esc`, a click beside the rows | select nothing |
+| `Esc`, a click beside the rows | select nothing; with no row selected, `Esc` lets the picked day go |
 | `r`, `q`, `?` | refresh, quit, show the keys that work everywhere |
 
 A review starts in the main checkout, since `/review-mr` makes a worktree of its own. A rework
@@ -247,6 +271,8 @@ export MR_INBOX_CLAUDE="claude --model opus"
 |---|---|
 | `mr_inbox.py` | the window: drawing and keys |
 | `inbox_rows.py` | the rules; no call to anything |
+| `inbox_activity.py` | the same for the activity |
+| `inbox_tiles.py` | the year's tiles as pictures |
 | `inbox_news.py` | which reviews of your MRs are news |
 | `inbox_gitlab.py` | what is read from GitLab, and the approval |
 | `inbox_local.py` | sessions, worktrees, branches and reviews on this machine, opening a window, and your notification command |

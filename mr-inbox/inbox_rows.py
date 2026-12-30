@@ -28,6 +28,16 @@ def one_line(text):
     return "".join(c for c in " ".join(str(text or "").split()) if c.isprintable())
 
 
+def bumps(title):
+    """Whether an MR of this title only updates a dependency."""
+    return bool(_BUMP.match(title or "") or re.match(r"\w+\(deps[^)]*\)!?:", title or ""))       # such as "chore(deps): lock file maintenance"
+
+
+def owner_of(username, me, bot):
+    """Whose something is, as the rows' colours tell it."""
+    return "me" if username == me else "bot" if bot else "human"
+
+
 def _at(value):
     """A time as something that sorts, the missing ones first."""
     t = instant(value)
@@ -231,7 +241,7 @@ def approvable(row):
 
 def mr_row(mr, me, review, sessions):
     author = mr["author"]
-    owner = "me" if author["username"] == me else "bot" if author["bot"] else "human"
+    owner = owner_of(author["username"], me, author["bot"])
     threads = _threads(mr)
     approvers, news = {a["username"] for a in mr["approvedBy"]["nodes"]}, None
     if owner == "me":

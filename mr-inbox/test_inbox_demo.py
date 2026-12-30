@@ -59,6 +59,13 @@ class TestDemo(unittest.TestCase):
             said += [line for _, line in self.source.news(rows)]
         self.assertEqual(said, ["Alice approved !25", "Bob left 3 comments on !25", "Bob requested changes on !21", "Alice left 2 comments on !20"] * 2)
 
+    def test_the_activity_fits_the_releases(self):
+        self.source.ask_releases()
+        self.source.ask_lately(lambda: None)
+        versions = {t["version"] for t in self.source.releases}
+        self.assertLessEqual(versions, {t["tag"] for t in self.source.lately["tags"]})
+        self.assertGreater(len(self.source.events), 1000)
+
     def test_one_is_closed(self):
         self.assertIn("mr-34", self.after(0))
         self.assertNotIn("mr-34", self.after(CLOSED_S))

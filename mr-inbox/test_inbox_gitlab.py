@@ -125,6 +125,70 @@ class TestCommits(unittest.TestCase):
                 inbox_gitlab.merged_with("shop/web", "abc")
 
 
+class TestActivity(unittest.TestCase):
+    def test_what_was_shipped(self):
+        def merged(iid, branch):
+            return {"iid": str(iid), "title": "Pick a Day", "webUrl": f"u{iid}", "mergedAt": at(3), "targetBranch": branch,
+                    "author": {"username": "bob", "name": "Bob B", "bot": False}}
+
+        def run(cmd):
+            said = cmd[-1] if "graphql" not in cmd else ""
+            if "/tags?" in said:
+                found = [{"name": "v1/2", "created_at": None, "commit": {"created_at": at(4), "author_name": "Me M"}}]
+            elif "/commits?" in said:
+                found = [{"title": "prod 1.2", "web_url": "c", "committed_date": at(5), "author_name": "Bob B"}]
+            else:
+                found = {"data": {"currentUser": {"username": ME, "name": "Me M"}, "project": {
+                    "webUrl": "https://gitlab.example/shop", "repository": {"rootRef": "main"}, "mergeRequests": {"nodes": [merged(1, "main"), merged(2, "feat/x")]}}}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(found), "")
+        with patch.object(inbox_gitlab.gitlab, "run", run):
+            found = inbox_gitlab.lately("shop/web")
+        self.assertEqual([m["iid"] for m in found["merged"]], [1], "into the default branch only")
+        self.assertEqual(found["tags"], [{"tag": "v1/2", "url": "https://gitlab.example/shop/-/tags/v1%2F2", "at": at(4), "name": "Me M", "by": ME}])
+        self.assertEqual((found["me"], found["commits"][0]["by"]), (ME, None))
+
+    def test_who_made_mrs_a_hundred_at_a_time(self):
+        asked = []
+
+        def query(text, **more):
+            iids = [int(i) for i in text.split("iids:[")[1].split("]")[0].replace('"', "").split(",")]
+            asked.append(len(iids))
+            return {"project": {"mergeRequests": {"nodes": [{"iid": str(i), "author": None if i == 3 else {"username": "bob", "name": "Bob B", "bot": False}} for i in iids]}}}
+        with patch.object(inbox_gitlab, "_query", query):
+            found = inbox_gitlab.authors("shop/web", set(range(1, 251)))
+        self.assertEqual((sorted(asked), len(found), found[1]), ([50, 100, 100], 249, {"name": "Bob B", "by": "bob", "bot": False}))
+
+    def events(self, there, known=(), progress=None):
+        """`my_events` of a user who did `there`, [(id, project)] the newest first, no project where they may not see it any more."""
+        self.pages = []
+
+        def run(cmd):
+            if "/events?" not in cmd[-1]:
+                return subprocess.CompletedProcess(cmd, 0, '{"id": 5}', "")
+            page = int(cmd[-1].rpartition("page=")[2])
+            self.pages.append(page)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"id": i, "project_id": p} for i, p in there[100 * page - 100:100 * page] if p]), "")
+        with patch.object(inbox_gitlab.gitlab, "run", run):
+            return [e["id"] for e in inbox_gitlab.my_events("shop/web", ME, "2030-01-01", known, progress)]
+
+    def test_every_page_of_the_users_events_in_this_project(self):
+        there, seen = [(n, 5 if n % 2 else 6) for n in range(1, 751)], []
+        self.assertEqual(self.events(there, progress=lambda found: seen.append(len(found))), list(range(1, 751, 2)))
+        self.assertEqual(seen, [300], "what there is so far, once more is asked for")
+
+    def test_a_short_page_is_not_the_last(self):
+        self.assertEqual(len(self.events([(n, None if n == 150 else 5) for n in range(1, 751)])), 749)
+
+    def test_only_until_what_is_known(self):
+        self.assertEqual(self.events([(n, 5) for n in range(900, 0, -1)], known=range(1, 850)), list(range(900, 849, -1)))
+        self.assertEqual(self.pages, [1])
+
+    def test_a_page_that_fails_says_why(self):
+        with (patch.object(inbox_gitlab.gitlab, "run", lambda cmd: subprocess.CompletedProcess(cmd, 1, '{"message": "no"}', "glab: 403 Forbidden")),
+              self.assertRaisesRegex(inbox_gitlab.Unavailable, "403")):
+            inbox_gitlab._list("x", "nothing")
+
+
 class TestApprove(unittest.TestCase):
     def test_only_the_commit_that_was_shown(self):
         calls = []
