@@ -9,7 +9,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import inbox_rows  # noqa: E402
 from inbox_fixture import ME, at, event, mr, note, review, session, thread  # noqa: E402
-from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
+from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, REVIEWS, SESSIONS, STALE, WAITING  # noqa: E402
 
 TREES = [{"path": "/src/web", "branch": "main"}, {"path": "/src/web.wt/two", "branch": "feat/2"}]
 
@@ -241,7 +241,7 @@ class TestRows(unittest.TestCase):
             self.assertEqual(inbox_rows.amount(ids), said)
 
     def session(self, s, *mrs, past=None):
-        return next(r for r in inbox_rows.rows(ME, mrs, {}, [s], [], past) if r["section"] == SESSIONS)
+        return next(r for r in inbox_rows.rows(ME, mrs, {}, [s], [], past) if r["section"] in (SESSIONS, REVIEWS))
 
     def test_a_session_says_its_mr_and_what_it_does_since_when(self):
         got = self.session(session(4, 1, "review-mr", name="\U000f127b !1", status="busy", since=at(3), branch="main",
@@ -267,7 +267,7 @@ class TestRows(unittest.TestCase):
 
     def test_before_gitlab_has_answered_nothing_is_said_about_a_sessions_mr(self):
         got, = inbox_rows.rows(None, None, {}, [session(4, 9, "review-mr")], [])
-        self.assertEqual((got["section"], got["iid"], got["stands"]), (SESSIONS, 9, ""))
+        self.assertEqual((got["section"], got["iid"], got["stands"]), (REVIEWS, 9, ""))
 
     def test_a_session_that_updated_a_colleagues_mr_has_none(self):
         got = self.session(session(4, 1, made=True), mr(1, "alice"))

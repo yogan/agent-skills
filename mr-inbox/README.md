@@ -43,10 +43,6 @@ row.
 
 Every section folds, and then says how many rows it has. Below, shut at first: the other MRs.
 
-`f` shows only some of them: my MRs, others' MRs, bot MRs, then all again. The title line says which, and how many it hides that
-need you. The number on the tmux tab and the dot behind the MRs' name are about all of them, whatever the filter. `n` and `p` stay within it; a click on news
-at the bottom of the window turns it off where it hides that MR. The window opens without one.
-
 **A row changes only when the situation does.** Looking at it, or opening its session, changes
 nothing: a reply is news until you answer or ack it, a push until you have reviewed it. What you
 acked and reviewed comes from `/review-mr`'s own state, so after a review done by hand, pushes
@@ -65,7 +61,13 @@ reply you have not dealt with, since the pipeline failed.
 ## The sessions
 
 The window opens on them, as they are there before GitLab has answered: every Claude Code session that runs in
-the project's checkout or one of its worktrees, in the order of their tmux tabs, whether they work on an MR or not. Of each:
+the project's checkout or one of its worktrees, whether they work on an MR or not. They come in groups that fold, each in the order of the tmux tabs:
+
+- **My work**: every session of the project that is no review
+- **Other projects**: the remaining Claude Code sessions in the tmux session the inbox runs in, with their folder in place of an MR and a branch
+- **Reviews**: those with `/review-mr`
+
+Of each session:
 
 - its tab as tmux shows it, and what it does: `waits for you`, `done` until you have looked at it, `working`,
   or `shell running` for a command it left running. An idle one says nothing. The time is how long it has done so, but of
@@ -77,8 +79,7 @@ the project's checkout or one of its worktrees, in the order of their tmux tabs,
 
 The topics are read from the skill's own script, without GitLab, a second or two after they change.
 
-`Enter` goes to its tab, `o` opens its MR. **Other projects** are the remaining Claude Code sessions in the tmux session
-the inbox runs in, with their folder in place of an MR and a branch.
+`Enter` goes to its tab, `o` opens its MR.
 
 **Cleanup**, last and shut at first, is what is left of MRs that are over: review worktrees whose MR is no longer open, and
 local branches whose MR is merged, whoever made it. What can go is green, the rest says why it stays.
@@ -113,6 +114,17 @@ set -g window-status-current-format "#I #W#{?@mr_inbox_count, #{@mr_inbox_count}
 
 It is as old as GitLab's last answer. Sessions that wait for you are not in it: their own tabs show that.
 
+## Filters
+
+`f` goes through what a view can be narrowed to, and back to all of it:
+
+- the sessions: *my work*, *other projects*, *reviews*, each without its header
+- the MRs: *my MRs*, *others' MRs*, *bot MRs*
+
+The title line says which filter is on, and what it hides that wants you: MRs that need you, or sessions with a yellow dot. The
+number on the tmux tab and the dots behind the views' names are about everything, whatever the filter. `n` and `p` stay within it; a click on
+news at the bottom of the window turns it off where it hides that row. Each view has its own, and the window opens without one.
+
 ## When it notifies you
 
 When one of your own MRs was reviewed, once per review round: `Alice approved !25`, `Bob left 3 comments on !25`.
@@ -140,7 +152,7 @@ that shows one, see [Settings](#settings).
 | `1`, `2`, `Tab` | the sessions, the MRs, switch between them; a click on the name does the same. Each view keeps its selection |
 | `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n`. On the header of "Cleanup": ask whether to remove what is there; on a worktree in it: `git status` there, in a new tab |
 | `o` | open the MR in the browser |
-| `f` | in the MRs view: only my MRs, only others', only the bots', all of them; a click on the filter in the title line does the same |
+| `f` | show only some of the sessions or MRs, see [Filters](#filters); a click on the filter in the title line does the same |
 | `n` `p` | next or previous in this view with news: a session that waits for you or is done, an MR with a yellow dot. After the last comes the first |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |
 | `l` `h`, `Space` | open or shut a row's details, or a section |

@@ -9,7 +9,7 @@ import re
 from lib.mr_common import first_name, instant
 
 NEEDS, PROGRESS, WAITING, OTHERS = "needs", "progress", "waiting", "others"
-SESSIONS, ELSEWHERE, STALE = "sessions", "elsewhere", "stale"      # of other projects; the worktrees and branches left behind
+SESSIONS, ELSEWHERE, REVIEWS, STALE = "sessions", "elsewhere", "reviews", "stale"      # the user's work here, other projects, reviews; the worktrees and branches left behind
 # What there is to do, in the order the rows come in: people who wait on the user first, the
 # user's own MRs next, dependency updates last.
 ORDER = ("review", "re-review", "rework", "fix", "merge", "conflict", "approve")
@@ -296,7 +296,7 @@ def session_row(s, mrs, past):
     topics = topics_said(s["topics"])
     stands = topics or (mr["info"] if mr else past.get(iid, "not open") if iid and past is not None else "")
     return {**_BLANK, "id": f"session-{s['window'][1:]}", "iid": iid, "session": s,
-            "section": ELSEWHERE if s["folder"] else SESSIONS, "label": one_line(s["label"]),
+            "section": ELSEWHERE if s["folder"] else REVIEWS if s["skill"] == "review-mr" else SESSIONS, "label": one_line(s["label"]),
             "verb": verb, "owner": mr["owner"] if mr else "", "url": mr["url"] if mr else None,
             # A skill names its session after the MR's number, which the row has already.
             "title": mr["title"] if mr and s["skill"] else "" if name == f"!{iid}" else name,

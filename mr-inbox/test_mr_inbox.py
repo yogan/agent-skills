@@ -639,8 +639,8 @@ class TestViews(Window):
 
         async def steps(app, pilot):
             text = await self.after(app, pilot, "1")
-            self.assertEqual(list(app.heads), ["fold-elsewhere", "fold-stale"], "the project's sessions need no header")
-            self.assertRegex(text, r"\ue0b64  \S tab \ue0b4 *\n(?s:.*)\ue0b66  \S tab \ue0b4 +waits for you.*\n +● +!2 Bob · Has a Reply +1 reply\n")
+            self.assertEqual(list(app.heads), ["fold-sessions", "fold-elsewhere", "fold-reviews", "fold-stale"])
+            self.assertRegex(text, r"My Work.*\n *\n.*\ue0b64  \S tab \ue0b4 *\n(?s:.*)Reviews.*\n *\n.*\ue0b66  \S tab \ue0b4 +waits for you.*\n +● +!2 Bob · Has a Reply +1 reply\n")
             self.assertRegex(text, r"\ue0b68  \S tab \ue0b4 *\n +Elsewhere · \U000f062c main\n +❯ Go on\n *\n.*Other Projects.*\n *\n"
                                    r" +\ue0b612  \S the site \ue0b4 *\n +~/site\n", "a name is not said twice")
             self.assertNotIn("Needs a Review", text)
@@ -696,8 +696,8 @@ class TestViews(Window):
             await self.after(app, pilot, "j", "tab")
             self.assertIsNone(app.selected(), "nothing at first, here too")
             await self.after(app, pilot, "j", "j")
-            self.assertEqual(app.selected(), "session-6")
-            for key, view, name in (("tab", 1, "mr-2"), ("shift+tab", 0, "session-6"), ("1", 0, "session-6"), ("2", 1, "mr-2")):
+            self.assertEqual(app.selected(), "session-8")
+            for key, view, name in (("tab", 1, "mr-2"), ("shift+tab", 0, "session-8"), ("1", 0, "session-8"), ("2", 1, "mr-2")):
                 with self.subTest(key):
                     await self.after(app, pilot, key)
                     self.assertEqual((app.view, app.selected()), (view, name))
@@ -714,7 +714,7 @@ class TestViews(Window):
             async def go(*keys):
                 await self.after(app, pilot, *keys)
                 return app.selected()
-            one, two = "session-6", "session-8"
+            one, two = "session-8", "session-6"
             self.assertEqual([await go("n") for _ in range(3)], [one, two, one], "round again")
             self.assertEqual([await go("p") for _ in range(2)], [two, one])
             await go("G")
@@ -756,9 +756,10 @@ class TestViews(Window):
 
     def test_moving_among_the_sessions(self):
         async def steps(app, pilot):
-            for keys, name in ((["1", "right_square_bracket"], "session-4"), (["h", "l", "space"], "session-4"), (["j"], "session-6"),
-                               (["right_square_bracket"], "fold-stale"), (["left_square_bracket"], "session-4"),
-                               (["G"], "fold-stale"), (["g", "g"], "session-4")):
+            for keys, name in ((["1", "right_square_bracket"], "session-4"), (["j"], "session-8"), (["right_square_bracket"], "session-6"),
+                               (["right_square_bracket"], "fold-stale"), (["left_square_bracket"], "session-6"),
+                               (["h"], "fold-reviews"), (["left_square_bracket"], "session-4"), (["right_square_bracket"], "fold-reviews"),
+                               (["G"], "fold-stale"), (["g", "g"], "fold-sessions"), (["f", "right_square_bracket"], "session-4")):
                 with self.subTest(keys):
                     await self.after(app, pilot, *keys)
                     self.assertEqual(app.selected(), name)
@@ -768,7 +769,7 @@ class TestViews(Window):
         async def steps(app, pilot):
             with (patch.object(mr_inbox.inbox_local, "jump", return_value=None) as jump,
                   patch.object(app, "open_url", return_value=None) as browser):
-                self.assertNotIn("⏎", await self.after(app, pilot, "1", "j", "j"), "all there is to do here")
+                self.assertNotIn("⏎", await self.after(app, pilot, "1", "j", "j", "j", "j"), "all there is to do here")
                 await self.after(app, pilot, "enter", "o")
                 self.assertEqual(jump.call_args.args[0]["tab"], "6")
                 browser.assert_called_once_with("https://gitlab.example/shop/web/-/merge_requests/2")
@@ -830,7 +831,6 @@ class TestViews(Window):
             await self.after(app, pilot, "f")
             self.assertEqual(app.selected(), "mr-3", "still there, still selected")
             self.assertNotIn("my MRs", await self.after(app, pilot, "1"))
-            self.assertIn("only the MRs have a filter", await self.after(app, pilot, "f"))
             self.assertIn("my MRs", await self.after(app, pilot, "2"), "each view keeps what it had")
             x = self.screen(app)[1].index("my MRs")
             await pilot.click(offset=(x, 1))
@@ -847,6 +847,26 @@ class TestViews(Window):
             self.assertNotIn("more need", self.text(app))
         self.drive(steps, source)
 
+    def test_the_sessions_have_a_filter_of_their_own(self):
+        source = Source()       # tab 4 made an MR, tab 6 reviews one and asks
+        source.sessions = [*source.sessions[:2], session(7, 3, "rework-mr"), session(8, name="Elsewhere", folder="/src/site", rang=True)]
+
+        async def steps(app, pilot):
+            await self.after(app, pilot, "G")
+            self.assertEqual(app.selected(), mr_inbox.CLEAN)
+            app.folded.add(mr_inbox.REVIEWS)
+            for shown, said in (("47", "my work  2 more with news"), ("8", "other projects  1 more with news"), ("6", "reviews  1 more with news")):
+                text = await self.after(app, pilot, "f")
+                self.assertEqual((list(app.shown), app.selected()), ([f"session-{n}" for n in shown], None))
+                self.assertIn(said, text.split("\n")[1])
+                self.assertEqual(app.heads, {}, "the title line says it already, and no Cleanup")
+            self.assertNotIn("reviews", (await self.after(app, pilot, "2")).split("\n")[1], "the MRs have their own")
+            self.assertIn("Cleanup", await self.after(app, pilot, "1", "f"))
+            source.sessions = source.sessions[:1]
+            app.looked(source.rows())
+            self.assertIn("Nothing here", await self.after(app, pilot, "f", "f"))
+        self.drive(steps, source, first=None, view=0)
+
     def test_news_behind_the_filter(self):
         async def steps(app, pilot):
             app.source.told = [(3, "Alice approved !3")]
@@ -856,7 +876,7 @@ class TestViews(Window):
             self.assertIn("nothing new here", await self.after(app, pilot, "n"))
             app.action_entry("mr-3")
             await pilot.pause()
-            self.assertEqual((app.filter, app.selected()), (0, "mr-3"), "a click on it at the bottom shows it")
+            self.assertEqual((app.filter, app.selected()), ([0, 0], "mr-3"), "a click on it at the bottom shows it")
         self.drive(steps)
 
     def test_a_narrow_window_says_what_the_filter_hides_too(self):

@@ -38,7 +38,7 @@ import inbox_gitlab  # noqa: E402
 import inbox_local  # noqa: E402
 import inbox_news  # noqa: E402
 import inbox_rows  # noqa: E402
-from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, SESSIONS, STALE, WAITING  # noqa: E402
+from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, REVIEWS, SESSIONS, STALE, WAITING  # noqa: E402
 from lib import gitlab, tab  # noqa: E402
 from lib.mr_common import instant  # noqa: E402
 
@@ -84,15 +84,23 @@ KEYS = [("1 2", "Sessions, MRs"), ("tab", "switch between them"), None,
         ("o", "open in the browser"), None,
         ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut a row or a section"), ("space", "open or shut it"), ("esc", "select nothing"), None,
-        ("f", "only my, others', bot, all MRs"),
+        ("f", "filter the sessions or the MRs"),
         ("r", "refresh"), ("q", "quit")]
 
-# What the window switches between: its name, and the sections in it. One without a name has no header.
+# What the window switches between: its name, and the sections in it.
 # The sessions come first, and are what the window opens on: they are there before GitLab has answered.
-VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Cleanup")]),
+VIEWS = [("Sessions", [(SESSIONS, "My Work"), (ELSEWHERE, "Other Projects"), (REVIEWS, "Reviews"), (STALE, "Cleanup")]),
          ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")])]
-# Whose MRs show, in the order f goes through them: a row's owner, and what the title line says.
-FILTERS = [(None, ""), ("me", "my MRs"), ("human", "others' MRs"), ("bot", "bot MRs")]
+# What f goes through in each view: what the title line says, and which rows show. Of the sessions
+# that is one section, whose header would only say the same again. What is left to clean up has none.
+FILTERS = [[("", None),
+            ("my work", lambda r: r["section"] == SESSIONS),
+            ("other projects", lambda r: r["section"] == ELSEWHERE),
+            ("reviews", lambda r: r["section"] == REVIEWS)],
+           [("", None),
+            ("my MRs", lambda r: r["owner"] == "me"),
+            ("others' MRs", lambda r: r["owner"] == "human"),
+            ("bot MRs", lambda r: r["owner"] == "bot")]]
 CLEAN = f"fold-{STALE}"          # that header, which asks whether to remove them
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
 
@@ -426,7 +434,7 @@ class Inbox(App):
         self.cleaning = False                    # while what is left over is being removed
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
-        self.filter = 0                          # which of FILTERS is on
+        self.filter = [0, 0]                     # which of FILTERS is on in each view
         self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
 
     def compose(self):
@@ -694,13 +702,16 @@ class Inbox(App):
         return rows
 
     def passes(self, r):
-        """Whether the filter lets a row through. It is about the MRs: the other view has them all."""
-        whose = FILTERS[self.filter][0]
-        return not whose or r["section"] not in dict(VIEWS[1][1]) or r["owner"] == whose
+        """Whether the filter of the view a row is in lets it through."""
+        view = r["section"] in dict(VIEWS[1][1])
+        only = FILTERS[view][self.filter[view]][1]
+        return not only or only(r)
 
     def hidden(self):
-        """How many MRs that need the user the filter hides."""
-        return sum(r["section"] == NEEDS and not self.passes(r) for r in self.rows or [])
+        """How many of this view's rows the filter hides though they want the user: MRs that need
+        them, sessions with a dot."""
+        return sum(r["section"] == NEEDS if self.view else "prompt" in r and self.calls(r)
+                   for r in self.rows or [] if not self.passes(r))
 
     def arrive(self, name):
         """The row fades in where it is drawn next, so that the eye finds it."""
@@ -777,7 +788,7 @@ class Inbox(App):
         for section, label in sections if ready else ():
             here = [r for r in rows if r["section"] == section]
             n = sum(r["id"] not in self.leaving for r in here)
-            if not label:
+            if self.view == 0 and self.filter[0]:
                 add(section)
             elif here or section == NEEDS:
                 shut = section in self.folded
@@ -786,7 +797,7 @@ class Inbox(App):
                 self.heads[name] = (label, colour, n, shut)
                 options.append(Option(self.header(name), id=name))
                 if not shut:
-                    if section == ELSEWHERE:
+                    if section in (SESSIONS, ELSEWHERE, REVIEWS):      # rows of several lines, with one between them
                         options.append(gap)
                     add(section)
                     if not here:
@@ -795,7 +806,7 @@ class Inbox(App):
                 if options[-1] is not gap:
                     options.append(gap)
         if ready and not options:
-            options.append(Option(Text("No session is open".center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+            options.append(Option(Text(("Nothing here" if self.filter[self.view] else "No session is open").center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
         while options and options[-1] is gap:       # the bottom line keeps its own distance
             options.pop()
         # The selection stays with its row wherever that moved to, and near its place where the
@@ -879,12 +890,13 @@ class Inbox(App):
         self.foot.update(Text(self.said, YELLOW) if self.said else self.notice())
 
     def filtered(self):
-        """The filter for the title line, and how many it hides that need the user."""
-        if not self.filter or self.view != 1:
+        """The filter for the title line, and how many it hides that want the user."""
+        if not self.filter[self.view]:
             return Text()
         style, n = Style(meta={"filter": True}), self.hidden()
-        t = Text("  ").append(f"{FILTER} {FILTERS[self.filter][1]}", Style.parse(f"bold {TEXT}") + style)
-        return t.append(f"  {n} more need{'s' * (n == 1)} you", Style.parse(MAUVE) + style) if n else t
+        t = Text("  ").append(f"{FILTER} {FILTERS[self.view][self.filter[self.view]][0]}", Style.parse(f"bold {TEXT}") + style)
+        said, colour = (f"{n} more need{'s' * (n == 1)} you", MAUVE) if self.view else (f"{n} more with news", YELLOW)
+        return t.append(f"  {said}", Style.parse(colour) + style) if n else t
 
     def notice(self):
         """What the user was notified of and has not looked at, at the bottom, as the banner is long
@@ -1170,13 +1182,11 @@ class Inbox(App):
         self.action_view(1 - self.view)
 
     def action_filter(self):
-        """Show only the next kind of MRs. What was selected stays so where it still shows."""
-        if self.view != 1:
-            self.say("only the MRs have a filter: 2 shows them")
-            return
-        self.filter, self.asked, self.said = (self.filter + 1) % len(FILTERS), None, ""
+        """Show only the next kind of sessions or MRs. What was selected stays so where it still shows."""
+        self.filter[self.view] = (self.filter[self.view] + 1) % len(FILTERS[self.view])
+        self.asked, self.said = None, ""
         r = self.current()
-        if r and not self.passes(r):
+        if self.selected() == CLEAN or r and not self.passes(r):
             self.list.highlighted, self.deselected = None, True
         self.draw()
         if self.list.highlighted is None:
@@ -1204,8 +1214,13 @@ class Inbox(App):
     def action_section(self, step):
         """To the first row of the next or previous section, or its header where no row shows."""
         ids = [self.list.get_option_at_index(i).id for i in range(self.list.option_count)]
-        starts = [i + (ids[i + 1:i + 2] != [] and ids[i + 1] in self.shown)
-                  for i, name in enumerate(ids) if name in self.heads or i == 0 and name in self.shown]
+        starts = []
+        for i, name in enumerate(ids):
+            if name in self.heads:
+                row = i + 1 + (ids[i + 1:i + 2] == [None])       # the free line below the header of sessions
+                starts.append(row if ids[row:row + 1] and ids[row] in self.shown else i)
+            elif i == 0 and name in self.shown:
+                starts.append(i)
         at = -1 if self.list.highlighted is None else self.list.highlighted
         ahead = [i for i in starts if i > at] if step > 0 else [i for i in reversed(starts) if i < at]
         if ahead:
@@ -1250,7 +1265,7 @@ class Inbox(App):
             for r in self.rows or []:
                 if r["section"] in sections and (r["id"] == name or "prompt" in r and f"mr-{r['iid']}" == name):
                     if not self.passes(r):
-                        self.filter = 0
+                        self.filter[view] = 0
                     self.action_view(view)
                     self.reveal(r["section"], r["id"])
                     self.seen(r["id"])           # it may have been the selected one all along
