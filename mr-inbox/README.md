@@ -111,6 +111,7 @@ a row is there where a release would bring several.
 
 A click on an MR's number or a ticket opens it; so do `Enter` or `o` for the MR and `t` for the first ticket. `Enter` on a target's header
 opens a new tab in the main checkout with what makes the release there: a command, or a Claude Code session with a prompt.
+The tab of such a session has a rocket, 󱎯, in place of the robot ([`hooks/tmux-tab.md`](../hooks/tmux-tab.md)).
 The inbox itself releases nothing, so whether that asks before it does is up to the project.
 
 It is read every 5 minutes, when an MR was merged, and on `r`. After you started a release from here, it is read every minute until

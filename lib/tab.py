@@ -8,6 +8,7 @@ icon while the window wants the user, a confused robot while a prompt waits):
             Claude Code generates), or its repository until it has one
     SKILLS  ...that one in a checkout of this repository, any clone or worktree of it
     DOTFILES ...or in one of the person's dotfiles folders (`DOTFILES_ENV`)
+    RELEASE ...or in a window opened to make a release (`give_icon`: MR Inbox does)
     REVIEW  the session while /review-mr works through an MR
     REWORK  the session while /rework-mr works through one
     VIEWER  a diff viewer window a skill opened, named after what it shows now: renamed
@@ -40,6 +41,7 @@ import time
 AGENT_ICON = "\U000f167a"     # md-robot_outline
 SKILLS_ICON = "\U000f1a1a"    # md-robot_industrial_outline
 DOTFILES_ICON = "\U000f107c"  # md-file_cog_outline
+RELEASE_ICON = "\U000f13af"   # md-rocket_outline
 REVIEW_ICON = "\U000f127b"    # md-account_eye_outline
 REWORK_ICON = "\U000f189b"    # md-account_wrench_outline
 VIEWER_ICON = "\U000f08aa"    # md-file_compare
@@ -50,6 +52,7 @@ SKILL_OPT = "@agent_tab_skill"  # the name a skill's hold replaced, while it hol
 TMUX_NAMED = "(tmux)"           # ...where that was tmux's own naming after the process
 BEFORE_OPT = "@agent_tab_before"  # what the window was called before this module named it
 WANT_OPT = "@agent_tab_want"    # the title whose short form the model is writing
+ICON_OPT = "@agent_tab_icon"    # the icon whoever opened the window gave the session in it
 OWNER_OPT = "@agent_tab_owner"  # the pid of the Claude Code process the window's tab belongs to
 
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
@@ -92,6 +95,17 @@ def cut(title, limit=MAX):
     while kept and not re.search(r"\w", kept[-1]):
         kept.pop()
     return " ".join(kept).rstrip(" -:,") or t[:limit - 1] + "…"
+
+
+def give_icon(window, icon, run=None):
+    """The session about to start in `window` (a pane does too), opened for one purpose, shows `icon` in place of its
+    folder's, until it ends."""
+    (run or _run)(["tmux", "set-option", "-w", "-t", window, ICON_OPT, icon])
+
+
+def given_icon(pane, run=None):
+    """The icon `pane`'s window was given for its session, or None."""
+    return _get(pane, f"#{{{ICON_OPT}}}", run or _run) or None
 
 
 def _within(path, folder):
@@ -213,7 +227,7 @@ def restore(pane, run=None):
     if state is None:
         return False
     now, last, before = (state.split("\t") + ["", "", ""])[:3]
-    for opt in (SET_OPT, BEFORE_OPT, WANT_OPT, OWNER_OPT):
+    for opt in (SET_OPT, BEFORE_OPT, WANT_OPT, OWNER_OPT, ICON_OPT):
         run(["tmux", "set-option", "-wu", "-t", pane, opt])
     if not (last and now == last and before):
         return False                  # renamed by hand since: the user's name stays

@@ -166,6 +166,8 @@ class DemoSource:
                         prompt="What did we want to do about the outdated pictures?"),
                 session(8, 19, made=True, label="gift wrapping", name="Offer gift wrapping at the checkout", icon=agent, branch="feat/19",
                         since=when(70), prompt="Merge it once it is green"),
+                session(10, asks=step % 2 == 1, status="busy", label="prod 2.8.0", name="Release 2.8.0 to Prod", icon=inbox_local.ASKING_ICON if step % 2 else tab.RELEASE_ICON, branch="main",
+                        since=when(0.1), prompt="/release-prod"),
                 session(9, label="dotfiles", name="Clean up the shell configuration", icon=tab.SKILLS_ICON,
                         folder=os.path.expanduser("~/dotfiles"), since=when(3), prompt="Which of these aliases do I still use?")]
 

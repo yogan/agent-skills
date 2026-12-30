@@ -511,7 +511,10 @@ def release(what, cwd, env=None, run=_run):
     cmd = shlex.join([*_claude(env), what]) if what.startswith("/") else what
     if not env.get("TMUX_PANE"):
         return f"not in tmux: cd {shlex.quote(cwd)} && {cmd}"
-    return _new_window(cwd, _then_shell(cmd, env, run), env, run)[1]
+    window, why = _new_window(cwd, _then_shell(cmd, env, run), env, run)
+    if not why and what.startswith("/"):         # the session names its tab itself, once it is up
+        tab.give_icon(window.strip(), tab.RELEASE_ICON, run)
+    return why
 
 
 def start(skill, iid, cwd, over=None, env=None, run=_run, now=None, end=_quit):

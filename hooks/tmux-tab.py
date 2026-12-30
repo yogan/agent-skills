@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A Claude Code session's tmux window named after what the session is about (`lib/tab.py`).
 
-    start         the SessionStart hook: the window gets the session's icon (the robot, or
-                  `tab.session_icon` for its folder) and the session's name
+    start         the SessionStart hook: the window gets the session's icon (the one its opener
+                  gave the window, `tab.give_icon`, else the robot or its folder's, `tab.session_icon`) and the session's name
                   (`--name`), else its repository's, where nobody else named the window
     title [--dir <folder>] <text>
                   the status line, once the session's title changed (generated, or
@@ -107,7 +107,7 @@ def main(argv, env=None, stdin=None, detach=False):
         # over only when it differs from the one it noted for this session and pane, and the
         # window got back its old name when the session last quit.
         tab.forget_seen(data.get("session_id"), pane)
-        tab.show(pane, *tab.skill_named(tab.session_icon(data.get("cwd"), env),
+        tab.show(pane, *tab.skill_named(tab.given_icon(pane) or tab.session_icon(data.get("cwd"), env),
                                         data.get("session_title") or repo_name(data.get("cwd"))))
     elif cmd == "title" and len(argv) > 1:
         tab.prune_seen()
@@ -116,7 +116,7 @@ def main(argv, env=None, stdin=None, detach=False):
         folder, rest = env.get("CLAUDE_PROJECT_DIR") or os.getcwd(), argv[1:]
         if rest[0] == "--dir" and len(rest) > 2:
             folder, rest = rest[1], rest[2:]
-        tab.show(pane, *tab.skill_named(tab.session_icon(folder, env), rest[0]))
+        tab.show(pane, *tab.skill_named(tab.given_icon(pane) or tab.session_icon(folder, env), rest[0]))
     elif cmd == "end":
         # A /clear ends one session and starts the next in the same process: nothing to undo.
         if data.get("reason") == "clear":

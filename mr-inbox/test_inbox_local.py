@@ -399,7 +399,9 @@ class TestActing(unittest.TestCase):
         for what, line in (("npm run release", "npm run release"), ("/ship-it", "claude --model opus /ship-it")):
             tmux = Tmux()
             self.assertIsNone(local.release(what, "/src/my web", self.IN_TMUX, tmux))
-            self.assertEqual(tmux.calls[-1][-3:], ["-c", "/src/my web", f"{line}; exec /opt/bin/fish -l"])
+            opened = next(c for c in tmux.calls if c[1] == "new-window")
+            self.assertEqual(opened[-3:], ["-c", "/src/my web", f"{line}; exec /opt/bin/fish -l"])
+            self.assertEqual([c[-3:] for c in tmux.calls if c[1] == "set-option"], [["@9", local.tab.ICON_OPT, local.tab.RELEASE_ICON]] if what[0] == "/" else [])
         self.assertIn("cd '/src/my web' && npm run release", local.release("npm run release", "/src/my web", {}, tmux))
 
     def test_what_the_projects_command_says_of_its_releases(self):

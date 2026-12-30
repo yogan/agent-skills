@@ -8,13 +8,15 @@ quits ([The line after a session quits](#the-line-after-a-session-quits)).
 
 A session's window gets an icon and a short name for what the session is about, at most
 18 characters after the icon, so many windows fit the tab bar. The icon is the robot 󱙺,
-except in two kinds of folder:
+except in two kinds of folder, and in a window opened for a release:
 
 - 󱨚 (an industrial robot) in a checkout of this repository, any clone or worktree of it,
   recognised by its own files, wherever it lives;
 - 󱁼 (a file with a cog) in your dotfiles: the folders listed in `AGENT_TAB_DOTFILES`,
   separated by `:`, `~` allowed. Set it in `~/.claude/settings.json`, under `"env"`:
-  `"AGENT_TAB_DOTFILES": "~/env:~/dotfiles"`.
+  `"AGENT_TAB_DOTFILES": "~/env:~/dotfiles"`;
+- 󱎯 (a rocket) where [MR Inbox](../mr-inbox/README.md) opened the window to make a release, wherever
+  the session goes, until it ends. Whoever opens a window can give it an icon so (`tab.give_icon`).
 
 A session moved to another folder with `/cd` gets that folder's icon.
 
@@ -62,7 +64,7 @@ session ends.
 tmux draws them, from the window's name and two marks; nothing here runs for it. In
 `~/.tmux.conf` a window whose name starts with an agent icon shows its filled twin while its
 bell is on (the session finished and wants you) instead of the bell icon. While a prompt
-waits for an answer, a session's icon (󱙺, 󱨚 or 󱁼) turns into the confused robot, when one-line `async` hooks set
+waits for an answer, a session's icon (󱙺, 󱨚, 󱁼 or 󱎯) turns into the confused robot, when one-line `async` hooks set
 `@agent_ask` on the window (`PermissionRequest`, `PreToolUse` on `AskUserQuestion`, the
 permission and elicitation `Notification`s) and clear it (`PostToolUse`,
 `PostToolUseFailure`, `PermissionDenied`, `UserPromptSubmit`, `ElicitationResult`, and

@@ -191,6 +191,19 @@ class TestHook(Rig):
         self.run_hook("title", "tab names", env=env)
         self.assertEqual(self.t.name, f"{tab.DOTFILES_ICON} tab names")
 
+    def test_a_window_opened_for_a_release_shows_so_until_the_session_ends(self):
+        tab.give_icon("@9", tab.RELEASE_ICON)
+        self.run_hook("start", data={"source": "startup", "cwd": ROOT})
+        self.assertEqual(self.t.name, f"{tab.RELEASE_ICON} {os.path.basename(ROOT)}")
+        self.run_hook("title", "--dir", self.tmp.name, "tab names")
+        self.assertEqual(self.t.name, f"{tab.RELEASE_ICON} tab names")
+        self.run_hook("end", data={"reason": "clear"})
+        self.run_hook("title", "next one")
+        self.assertEqual(self.t.name, f"{tab.RELEASE_ICON} next one", "the same process goes on")
+        self.run_hook("end", data={"reason": "prompt_input_exit"})
+        self.run_hook("start", data={"source": "startup", "cwd": ROOT})
+        self.assertEqual(self.t.name, f"{tab.SKILLS_ICON} {os.path.basename(ROOT)}", "one started there later is another")
+
     def test_a_session_moved_to_another_folder_gets_that_folders_icon(self):
         """`/cd` leaves CLAUDE_PROJECT_DIR where it was, so the tab kept the first icon."""
         self.run_hook("title", "tab names")
