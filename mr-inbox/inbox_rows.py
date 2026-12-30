@@ -354,13 +354,14 @@ def to_section(target):
 
 
 def left_id(t):
-    """The row of a stale worktree, or of a branch whose MR is merged. An MR can have both."""
-    return f"branch-{t['branch']}" if "branch" in t else f"tree-{t['iid']}"
+    """The row of a stale worktree, of a branch whose MR is merged, or of such
+    a branch with the worktree it is checked out in. An MR can have several."""
+    return f"{'both' if t.get('path') else 'branch'}-{t['branch']}" if "branch" in t else f"tree-{t['iid']}"
 
 
 def amount(ids):
     """How many worktrees and branches the rows `ids` are, in words."""
-    n = [sum(i.startswith(kind) for i in ids) for kind in ("tree-", "branch-")]
+    n = [sum(i.startswith((kind, "both-")) for i in ids) for kind in ("tree-", "branch-")]
     said = [f"{n[0]} worktree{'s' * (n[0] != 1)}"] * (n[0] > 0) + [f"{n[1]} branch{'es' * (n[1] != 1)}"] * (n[1] > 0)
     return ", ".join(said) or "nothing"
 
@@ -368,7 +369,7 @@ def amount(ids):
 def _review_of(t, sessions):
     """The session still on a stale worktree's review, whose sidebar reads the code from it, or None.
     Until that ends the worktree is in use, and nothing left behind."""
-    return next((s for s in sessions if "path" in t and s["iid"] == t["iid"] and s["skill"] == "review-mr"), None)
+    return next((s for s in sessions if "branch" not in t and s["iid"] == t["iid"] and s["skill"] == "review-mr"), None)
 
 
 def kept(t, sessions):

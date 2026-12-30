@@ -81,6 +81,8 @@ class DemoSource:
         self.stale = [{"iid": 12, "path": "/src/shop.wt/review-12", "keep": "uncommitted changes"},
                       {"iid": 15, "path": "/src/shop.wt/review-15", "keep": ""},
                       {"iid": 17, "path": "/src/shop.wt/review-17", "keep": ""},
+                      *({"iid": n, "branch": b, "url": f"https://gitlab.example/shop/-/merge_requests/{n}", "path": f"/src/shop.wt/{b[5:]}", "keep": keep} for n, b, keep in (
+                          (11, "feat/gift-cards", ""), (10, "feat/wish-list", "uncommitted changes"))),
                       *({"iid": n, "branch": b, "url": f"https://gitlab.example/shop/-/merge_requests/{n}", "keep": keep} for n, b, keep in (
                           (18, "feat/size-guide", ""), (16, "fix/basket-total", ""), (13, "feat/store-finder", "unpushed commits")))]
 

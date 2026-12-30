@@ -311,12 +311,38 @@ class TestReviews(Files):
             return local._run(argv, cwd or main)
         found = local.branches(run)
         self.assertEqual(found["same"], (heads["same"], ""))
-        got = local.merged_branches(found, merged, pushed.__getitem__, run)
+        got = local.merged_branches(found, merged, pushed.__getitem__, [{"path": main}], [os.path.join(self.dir, "tree")], run)
         self.assertEqual({b["branch"]: b["keep"] for b in got}, {
             "same": "", "rebased": "", "behind": "", "more": "unpushed commits", "elsewhere": "checked out in tree", "here": "checked out in main"})
+        self.assertFalse(any(b.get("path") for b in got), "neither the main checkout nor a review's worktree goes with its branch")
         self.assertIsNone(local.remove_branch(main, "rebased"))
         self.assertRegex(local.remove_branch(main, "elsewhere"), "elsewhere")
         self.assertEqual(set(local.branches(run)), {"main", *heads} - {"rebased"})
+
+    def test_a_merged_branch_goes_with_the_worktree_it_has_for_itself(self):
+        names = ("clean", "changed", "ahead", "in-use", "talked-in", "talked-in-once")
+        trees, main = self.repository(*names), os.path.join(self.dir, "main")
+        for name in names:
+            self.git("switch", "-q", "-c", f"feat/{name}", at=name)
+        head = self.git("rev-parse", "HEAD")
+        self.write("changed/new.py", "x")
+        self.git("commit", "-q", "--allow-empty", "-m", "more", at="ahead")
+        self.write("clean/.git-ignored", "")
+        with open(os.path.join(main, ".git", "info", "exclude"), "a") as fh:
+            fh.write(".git-ignored\n")
+        records = [{"pid": n, "cwd": os.path.join(self.dir, name, "")} for n, name in enumerate(("talked-in", "talked-in-once", "main"), 1)]
+
+        def run(argv, cwd=None):
+            return (0, f"@7\t4\t$1\t{self.dir}/in-use/sub\n") if argv[0] == "tmux" else local._run(argv, cwd or main)
+        got = {b["branch"][5:]: b for b in local.merged_branches(
+            local.branches(run), {f"feat/{n}": {"iid": 1, "url": "u", "head": head} for n in names}, lambda iid: [], trees, [], run, records, lambda pid: pid != 2)}
+        self.assertEqual({n: b["keep"] for n, b in got.items()}, {
+            "clean": "", "changed": "uncommitted changes", "ahead": "unpushed commits", "in-use": "open in tab 4", "talked-in": "a session is in it", "talked-in-once": ""})
+        self.assertEqual((got["in-use"]["at"]["window"], os.path.basename(got["clean"]["path"])), ("@7", "clean"))
+        self.assertIsNone(local.remove(main, got["clean"]))
+        self.assertIn("modified or untracked", local.remove(main, got["changed"]))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "clean")))
+        self.assertEqual(set(local.branches(run)), {"main", *(f"feat/{n}" for n in names if n != "clean")}, "a worktree that stays keeps its branch")
 
     def test_a_shell_in_a_worktree(self):
         tmux = Tmux()

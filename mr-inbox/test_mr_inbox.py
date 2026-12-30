@@ -803,7 +803,7 @@ class TestViews(Window):
               patch.object(gitlab, "merged", side_effect=[known, gitlab.Unavailable("busy"), known]) as merged,
               patch.object(gitlab, "pushed", side_effect=[gitlab.Unavailable("busy"), ["c"]]) as pushed):
             source = mr_inbox.Source(os.getcwd())
-            local.merged_branches.side_effect = lambda found, merged, pushed: [
+            local.merged_branches.side_effect = lambda found, merged, pushed, trees, reviewed: [
                 {"iid": m["iid"], "branch": b, "url": m["url"], "keep": "" if pushed(m["iid"]) else "unpushed commits"} for b, m in merged.items()]
             for keep in ("unpushed commits", "", ""):
                 source.ask()

@@ -303,8 +303,9 @@ class Source:
                     return []
             return self.pushed[iid]
 
-        return (inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug), {int(m["iid"]) for m in self.mrs})
-                + inbox_local.merged_branches(found, self.merged, pushed))
+        known = inbox_local.reviews(self.slug)
+        return (inbox_local.stale_worktrees(self.trees, known, {int(m["iid"]) for m in self.mrs})
+                + inbox_local.merged_branches(found, self.merged, pushed, self.trees, [r["worktree"] for r in known.values() if r["worktree"]]))
 
     def news(self, rows):
         """The reviews of the user's MRs that ended since the last answer, see `inbox_news`."""
@@ -333,8 +334,7 @@ class Source:
         self.trees = inbox_local.worktrees()
         stale, sessions, main = self.left(found), self.sessions(), self.trees[0]["path"]
         for t in [t for t in stale if inbox_rows.left_id(t) in ids]:
-            why = inbox_rows.kept(t, sessions) or ("" if t["iid"] in how else "its MR is open") or (
-                inbox_local.remove_branch(main, t["branch"]) if "branch" in t else inbox_local.remove_worktree(main, t["path"]))
+            why = inbox_rows.kept(t, sessions) or ("" if t["iid"] in how else "its MR is open") or inbox_local.remove(main, t)
             if why:
                 kept.append(f"{t.get('branch') or '!' + str(t['iid'])} not removed: {why}")
             else:

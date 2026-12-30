@@ -58,6 +58,16 @@ def _json(path):
     return data if isinstance(data, dict) else {}
 
 
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, TypeError):
+        return False
+    return True
+
+
 # ---------------------------------------------------------------- worktrees
 
 
@@ -144,6 +154,17 @@ def _why_kept(path, heads, at, run):
     return f"open in tab {at['tab']}" if at else ""
 
 
+def _tabs(run):
+    """What tells of a real path which tmux window has a pane in it, or None."""
+    rc, out = run(["tmux", "list-panes", "-a", "-F", "#{window_id}\t#{window_index}\t#{session_id}\t#{pane_current_path}"])
+    panes = [line.split("\t", 3) for line in out.splitlines() if line.count("\t") >= 3] if rc == 0 else []
+    return lambda path: next(({"window": w, "tab": tab, "tmux": s} for w, tab, s, cwd in panes if _inside(cwd, path)), None)
+
+
+def _inside(folder, path):
+    return (os.path.realpath(folder) + os.sep).startswith(path + os.sep)
+
+
 def stale_worktrees(trees, known, open_iids, run=_run):
     """The review worktrees still there though their MR is not open any more, each with why it
     must stay (`keep`), or "", and the tmux window with a pane in it (`at`), or None. One that an open MR is reviewed in too is not stale."""
@@ -153,12 +174,9 @@ def stale_worktrees(trees, known, open_iids, run=_run):
     stale = {path: iid for iid, path in at.items() if path in listed and path not in used}
     if not stale:
         return []
-    rc, out = run(["tmux", "list-panes", "-a", "-F", "#{window_id}\t#{window_index}\t#{session_id}\t#{pane_current_path}"])
-    panes = [line.split("\t", 3) for line in out.splitlines() if line.count("\t") >= 3] if rc == 0 else []
-    found = []
+    tab_in, found = _tabs(run), []
     for path, iid in stale.items():
-        at = next(({"window": w, "tab": tab, "tmux": s} for w, tab, s, cwd in panes
-                   if (os.path.realpath(cwd) + os.sep).startswith(path + os.sep)), None)
+        at = tab_in(path)
         heads = [h for h in (known[iid]["head"], known[iid].get("seen")) if h]
         found.append({"iid": iid, "path": listed[path], "at": at, "keep": _why_kept(listed[path], heads, at, run)})
     return found
@@ -181,23 +199,35 @@ def branches(run=_run):
     return {x[0].removeprefix("refs/heads/"): (x[1], x[2]) for x in lines if len(x) == 3}
 
 
-def merged_branches(found, merged, pushed, run=_run):
-    """The local branches `found` whose MR is merged, each with why it must stay (`keep`), or "".
+def merged_branches(found, merged, pushed, trees, reviewed=(), run=_run, records=None, alive=_alive):
+    """The local branches `found` whose MR is merged, each with why it must stay (`keep`), or "". One
+    checked out in a worktree of its own goes together with that (`path`, and `at` as `stale_worktrees` has it), but not one in the
+    main checkout, the first of `trees`, or in one of /review-mr's, `reviewed`, which go by themselves.
     `merged`: branch -> its MR. Git cannot tell where GitLab rebased or squashed the commits, so
     what counts is that GitLab has seen them all: `pushed(iid)` is what was ever pushed to an MR."""
     def lost(commit, heads):
         rc, out = run(["git", "rev-list", "--count", "--ignore-missing", commit, "--not", "--remotes", *heads])
         return rc != 0 or out.strip() != "0"
 
-    stale = []
+    stale, tab_in = [], None
+    never = {os.path.realpath(p) for p in (*(t["path"] for t in trees[:1]), *reviewed)}
     for name, (commit, tree) in found.items():
         mr = merged.get(name)
         if not mr:
             continue
-        keep = f"checked out in {os.path.basename(tree)}" if tree else ""
+        own = tree if trees and tree and os.path.realpath(tree) not in never else None
+        keep = f"checked out in {os.path.basename(tree)}" if tree and not own else ""
         if not keep and lost(commit, [mr["head"]] if mr["head"] else []) and lost(commit, pushed(mr["iid"])):
             keep = "unpushed commits"
-        stale.append({"iid": mr["iid"], "branch": name, "url": mr["url"], "keep": keep})
+        row = {"iid": mr["iid"], "branch": name, "url": mr["url"], "keep": keep}
+        if own:
+            if tab_in is None:                   # asked once, and only where there is such a worktree
+                tab_in, records = _tabs(run), tmux._records() if records is None else records
+            path = os.path.realpath(own)
+            row.update(path=own, at=tab_in(path))
+            row["keep"] = keep or _why_kept(own, [], row["at"], run) or (
+                "a session is in it" if any(_inside(str(r.get("cwd") or os.sep), path) and alive(r.get("pid")) for r in records) else "")
+        stale.append(row)
     return stale
 
 
@@ -206,6 +236,13 @@ def remove_branch(main, name, run=_run):
     rebased for unmerged; one checked out anywhere it refuses still. Returns why it did not work, else None."""
     rc, out = run(["git", "branch", "-D", "--", name], main)
     return None if rc == 0 else (out.strip().splitlines() or ["git did not say why"])[-1]
+
+
+def remove(main, left):
+    """Remove one of what `stale_worktrees` and `merged_branches` found, a branch after the worktree
+    it is checked out in. Returns why it did not work, else None."""
+    return (remove_worktree(main, left["path"]) if left.get("path") else None) or (
+        remove_branch(main, left["branch"]) if "branch" in left else None)
 
 
 # ---------------------------------------------------------------- sessions
@@ -311,16 +348,6 @@ def _marked(window):
     """(skill, iid, when) of a window mr-inbox opened, or None."""
     m = re.fullmatch(r"(\S+) (\d+) (\d+)", window["mark"])
     return (m[1], int(m[2]), int(m[3])) if m and m[1] in SKILLS else None
-
-
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except (OSError, TypeError):
-        return False
-    return True
 
 
 def _icon(window):
