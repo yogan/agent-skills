@@ -1284,6 +1284,16 @@ class TestActing(Window):
                 self.assertEqual(source.asked, asked + 1, "so that the row says it is open")
         self.drive(steps, source, first=None, view=0)
 
+    def test_why_something_stays_has_the_room_of_the_time_and_the_tab(self):
+        async def steps(app, pilot):
+            app.folded.discard(mr_inbox.STALE)
+            app.draw()
+            await pilot.pause()
+            self.assertIn("checked out in basket-warning-fix", self.text(app))
+        source = Source()
+        source.stale = [{"iid": 7, "branch": "feat/7", "url": "u7", "keep": "checked out in basket-warning-fix"}]
+        self.drive(steps, source, size=(80, 40), first=None, view=0)
+
     def test_what_can_go_is_green_and_what_stays_is_dim(self):
         source = Source()
         source.stale = [{"iid": 90, "path": "/src/web.wt/90", "keep": ""}, {"iid": 91, "branch": "feat/91", "url": "u", "keep": "unpushed commits"}]

@@ -687,6 +687,8 @@ class Inbox(App):
         t.append(f"{'!' + str(r['iid']) if r['iid'] else '':<6} ", ("" if dull else "bold ") + own)
         t.append(fit(title_of(r), self.title_w) + "   ",
                  ("bold " if r["owner"] == "me" else "") + (soft if r["section"] == STALE and not goes else calm if dull else TEXT))
+        if r["section"] == STALE:                # no time and no tab: the reason it stays has their columns too
+            return t.append(fit(r["info"], INFO + 1 + 4 + END - 2), soft)
         t.append_text(beside(r, TINT.get(r["verb"], YELLOW if fresh else calm if r["section"] == NEEDS else soft), OVERLAY1 if lit else SURFACE2)).append(" ")
         t.append(f"{ago(r['since']):>4}", soft)
         t.append_text(end(s, ICON.get(r["verb"], " "), TINT.get(r["verb"], own)))

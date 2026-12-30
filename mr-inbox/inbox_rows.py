@@ -295,14 +295,14 @@ def session_row(s, mrs, past):
     # One time, the one of use: how long it works or keeps the user waiting, but of an idle one how
     # long ago the user was at it, as it may have woken up by itself since.
     since = s["prompted"] or s["since"] if not info else s["since"]
-    name = _ICONS.sub("", one_line(s["name"])).strip()
+    # A skill names its session after the MR's number, which the row has already.
+    name = re.sub(rf"^!{iid}(\s+|$)", "", _ICONS.sub("", one_line(s["name"])).strip())
     topics = topics_said(s["topics"])
     stands = topics or (mr["info"] if mr else past.get(iid, "not open") if iid and past is not None else "")
     return {**_BLANK, "id": f"session-{s['window'][1:]}", "iid": iid, "session": s,
             "section": ELSEWHERE if s["folder"] else REVIEWS if s["skill"] == "review-mr" else SESSIONS, "label": one_line(s["label"]),
             "verb": verb, "owner": mr["owner"] if mr else "", "url": mr["url"] if mr else None,
-            # A skill names its session after the MR's number, which the row has already.
-            "title": mr["title"] if mr and s["skill"] else "" if name == f"!{iid}" else name,
+            "title": mr["title"] if mr and s["skill"] else name,
             "info": info, "since": since,
             "by": mr["who"] if mr and mr["owner"] == "human" else "", "stands": stands,
             "mood": mr["verb"] if mr and not topics else "", "branch": one_line(s["folder"] or s["branch"] or ""), "prompt": one_line(s["prompt"] or "")}
@@ -316,7 +316,7 @@ def rows(me, mrs, reviews, sessions, stale, past=None):
     known = {r["iid"]: r for r in found}
     found += [session_row(s, known, None if mrs is None else past or {}) for s in sorted(sessions, key=lambda s: (s["tmux"], int(s["tab"])))]
     found += [{**_BLANK, "id": left_id(t), "iid": t["iid"], "section": STALE, "title": one_line(t.get("branch") or t["path"]),
-               "url": t.get("url"), "path": t.get("path"), "info": kept(t, sessions), "at": t.get("at")} for t in stale]
+               "url": t.get("url"), "path": t.get("path"), "info": kept(t, sessions), "at": t.get("at")} for t in stale if not _review_of(t, sessions)]
     return found
 
 
@@ -365,10 +365,16 @@ def amount(ids):
     return ", ".join(said) or "nothing"
 
 
+def _review_of(t, sessions):
+    """The session still on a stale worktree's review, whose sidebar reads the code from it, or None.
+    Until that ends the worktree is in use, and nothing left behind."""
+    return next((s for s in sessions if "path" in t and s["iid"] == t["iid"] and s["skill"] == "review-mr"), None)
+
+
 def kept(t, sessions):
-    """Why a stale worktree or a merged branch must stay, or "": its own reason, or a session still
-    on the worktree's review, whose sidebar reads the code from it."""
-    on = "path" in t and next((s for s in sessions if s["iid"] == t["iid"] and s["skill"] == "review-mr"), None)
+    """Why a stale worktree or a merged branch must stay, or "": its own reason, or a session on its
+    review, which may have started since the row was drawn."""
+    on = _review_of(t, sessions)
     return t["keep"] or (f"review in tab {on['tab']}" if on else "")
 
 

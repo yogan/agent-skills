@@ -90,8 +90,8 @@ they go. `o` on a branch opens its MR.
 A branch goes although git calls it unmerged, as it does after GitLab rebased or squashed it. It stays where it has a commit that was never pushed, and
 where it is checked out. The project's default branch and protected ones are never listed, nor is one whose MR was closed without a merge.
 
-A worktree stays where it has uncommitted changes or unpushed commits (on no branch and not on GitLab), where a tmux pane is in it, or where a session is
-still on its review. Git is not told to force it. What git ignores, such as
+A worktree stays where it has uncommitted changes or unpushed commits (on no branch and not on GitLab), or where a tmux pane is in it.
+It is not listed while a session is still on its review. Git is not told to force it. What git ignores, such as
 installed packages, goes with it; what `/review-mr` remembers of the review stays. `/review-mr` removes them too, a day after
 the review last changed, whenever another review starts, without looking for changes in them.
 `Enter` on a worktree opens a tab with your shell in it and runs `git status`, or goes to the tab that is in it already.
