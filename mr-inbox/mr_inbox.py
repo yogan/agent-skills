@@ -76,16 +76,17 @@ DETAIL = {"branch": "\U000f062c",       # md-source_branch
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks": PEACH, "done": YELLOW}
 STARTS = {"re-review": "resume review", "rework": "start rework"}
 # Not Enter: what it does depends on the row, and its section's header says it.
-KEYS = [("1 2", "Sessions, MRs"), ("tab", "the other one of them"), None,
+KEYS = [("1 2", "Sessions, MRs"), ("tab", "switch between them"), None,
         ("o", "open in the browser"), None,
         ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
-        ("l h", "open, shut: details or a section"), ("space", "the same, either way"), ("esc", "select nothing"), None,
-        ("r", "ask GitLab now"), ("q", "quit")]
+        ("l h", "open, shut a row or a section"), ("space", "open or shut it"), ("esc", "select nothing"), None,
+        ("r", "refresh"), ("q", "quit")]
 
 # What the window switches between: its name, and the sections in it. One without a name has no header.
 # The sessions come first, and are what the window opens on: they are there before GitLab has answered.
-VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Stale Worktree")]),
-         ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MR")])]
+VIEWS = [("Sessions", [(SESSIONS, ""), (ELSEWHERE, "Other Projects"), (STALE, "Stale Worktrees")]),
+         ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")])]
+CLEAN = f"fold-{STALE}"          # that header, which asks whether to remove them
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
 
 # md-chevron_right_circle_outline and its _down_ twin: one outline for both, so that neither is
@@ -255,6 +256,25 @@ class Source:
             self.done[row["iid"]] = row["head"], time.monotonic()
         return why
 
+    def clean(self, iids):
+        """Remove the stale worktrees of the MRs `iids`, each looked at anew: what was asked about
+        may be a while ago. Returns how many went, and what kept the others."""
+        went, kept = 0, []
+        how = inbox_gitlab.ended(self.path, iids)
+        self.trees = inbox_local.worktrees()
+        stale = inbox_local.stale_worktrees(self.trees, inbox_local.reviews(self.slug), {int(m["iid"]) for m in self.mrs})
+        sessions = self.sessions()
+        for t in [t for t in stale if t["iid"] in iids]:
+            why = (inbox_rows.kept(t, sessions) or ("" if t["iid"] in how else "its MR is open")
+                   or inbox_local.remove_worktree(self.trees[0]["path"], t["path"]))
+            if why:
+                kept.append(f"!{t['iid']} not removed: {why}")
+            else:
+                went += 1
+                stale.remove(t)
+        self.trees, self.stale = inbox_local.worktrees(), stale
+        return went, kept
+
     def rows(self):
         """The rows as of GitLab's last answer and this machine now: before the first one, the sessions."""
         if self.mrs is None:
@@ -368,12 +388,13 @@ class Inbox(App):
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
-        self.asked = None                        # the row with a question: whether to approve it, or where to rework it
+        self.asked = None                        # the row with a question: whether to approve it, or where to rework it; or CLEAN with the MRs whose worktrees may go
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
         self.told = []                           # (row, line) of each news the user was told of, the newest first
         self.slid, self.rest, self.sliding = 0, 0.0, []      # how far the lines at the bottom are, until when, and which
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
+        self.cleaning = False                    # while worktrees are being removed
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
         self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
@@ -559,7 +580,7 @@ class Inbox(App):
                 t.append(f"\n{'':{LEFT + 17}}{icon}  ", own).append(f"{label:<11}", calm).append(text, TEXT)
         if self.asked and self.asked["id"] == r["id"]:
             s = inbox_rows.leftover(self.asked)
-            yes, no = ((tab.REWORK_ICON, f"Rework in Tab {s['tab']}"), ("\U000f075c", "New Tab")) if s else (
+            yes, no = ((tab.REWORK_ICON, f"Rework in tab {s['tab']}"), ("\U000f075c", "New tab")) if s else (
                 ("\U000f0513", "Approve"), ("\U000f0156", "Cancel"))      # md-tab_plus, md-thumb_up, md-close
             t = self.over_the_end(t, button(*yes, "y", GOOD, "yes").append(" ").append_text(button(*no, "n", MUTED, "no")))
         since = self.arrived.get(r["id"])
@@ -661,7 +682,13 @@ class Inbox(App):
         t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
         t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}" if shut else "", f"{TEXT} on {beside}")
         row, does = self.current(), Text()
-        if row and name == f"fold-{row['section']}" and "prompt" not in row:      # a session can only be gone to
+        if name == CLEAN and self.cleaning:
+            does.append("   removing … ", f"{TEXT} on {beside}")
+        elif name == CLEAN and self.asked and self.asked["id"] == CLEAN:
+            n = len(self.asked["iids"])
+            does.append("  ").append_text(button("\U000f09e7", f"Remove {n} worktree{'s' * (n != 1)}", "y", GOOD, "yes")).append(" ")     # md-delete_outline
+            does.append_text(button("\U000f0156", "Cancel", "n", MUTED, "no"))      # md-close
+        elif row and name == f"fold-{row['section']}" and "prompt" not in row or name == CLEAN == self.selected():      # a session can only be gone to
             what = self.does()
             if what:
                 does.append(f"   {what} ", f"{SUBTEXT} on {beside}").append("⏎", f"bold {TEXT} on {beside}")
@@ -673,8 +700,12 @@ class Inbox(App):
     def draw(self):
         if not self.list.is_attached:           # an answer that came in while closing
             return
-        if self.asked and not self.still(self.asked):
-            did = "nothing started" if inbox_rows.leftover(self.asked) else "not approved"
+        if self.asked and self.asked["id"] == CLEAN:
+            if not self.still(self.asked):
+                self.asked = None
+                self.say("the worktrees changed meanwhile, nothing removed")
+        elif self.asked and not self.still(self.asked):
+            did = "nothing started" if inbox_rows.leftover(self.asked) else "nothing approved"
             said, self.asked = f"!{self.asked['iid']} changed meanwhile, {did}", None
             self.say(said)
         self.measure()
@@ -700,7 +731,7 @@ class Inbox(App):
                 shut = section in self.folded
                 colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else GREEN)
                 name = f"fold-{section}"
-                self.heads[name] = (label + "s" * (section in FOLDS and n > 1), colour, n, shut)
+                self.heads[name] = (label, colour, n, shut)
                 options.append(Option(self.header(name), id=name))
                 if not shut:
                     if section == ELSEWHERE:
@@ -785,7 +816,7 @@ class Inbox(App):
             left = room - head.cell_len - 2 - len(since)
             head.append(f"  {fit(self.error, max(8, min(left, cell_len(self.error))))}", RED).append(since, OVERLAY1)
         elif not self.at:
-            head.append("  asking GitLab", OVERLAY1)
+            head.append("  loading MRs …", OVERLAY1)
         head.truncate(max(0, room), overflow="ellipsis", pad=True)
         head.append(" ").append_text(views)
         self.head.update(head)
@@ -848,11 +879,17 @@ class Inbox(App):
     def does(self):
         """What Enter does on the selected MR, in words, or "" for nothing."""
         r = self.current()
-        if not r or self.asked or self.approving:        # the buttons of a question name their own keys
+        if self.asked or self.approving:         # the buttons of a question name their own keys
+            return ""
+        if self.selected() == CLEAN:
+            return "remove" if inbox_rows.removable(self.rows or []) and not self.cleaning else ""
+        if not r:
             return ""
         do = inbox_rows.action(r, self.source.trees)
         if not do:
             return "approve" if inbox_rows.approvable(r) else ""
+        if do[0] == "shell":
+            return "open a shell in a new tab"
         return f"go to tab {do[1]['tab']}" if do[0] == "jump" else STARTS.get(r["verb"], "start review")
 
     def on_option_list_option_highlighted(self):
@@ -871,10 +908,15 @@ class Inbox(App):
         self.seen(self.selected())
         r = self.current()
         do = inbox_rows.action(r, self.source.trees) if r else None
-        if self.fold_at():
+        if self.selected() == CLEAN and inbox_rows.removable(self.rows):
+            self.ask_to_clean()
+        elif self.fold_at():
             self.action_toggle()
         elif do and do[0] == "jump":
             self.outside(f"go to tab {do[1]['tab']}", inbox_local.jump, do[1])
+        elif do and do[0] == "shell":
+            self.outside(f"open a tab in {do[1]} and run git status there", inbox_local.shell, do[1])
+            self.action_refresh()                # its row then says that a tab is open in it
         elif do and do[0] == "start" and inbox_rows.leftover(r):
             self.ask_about(r)
         elif do and do[0] == "start":
@@ -920,7 +962,9 @@ class Inbox(App):
 
     def still(self, row, rows=None):
         """Whether the row is there as it was asked about: the same commit, still to approve, or the
-        same session, still idle."""
+        same session, still idle. Of the worktrees: the same ones can go."""
+        if row["id"] == CLEAN:
+            return inbox_rows.removable(rows or self.rows or []) == row["iids"]
         now, s = next((r for r in rows or self.rows or [] if r["id"] == row["id"]), None), inbox_rows.leftover(row)
         if s:
             there = now and inbox_rows.leftover(now)
@@ -941,6 +985,33 @@ class Inbox(App):
         self.say("")
         self.draw()
 
+    def ask_to_clean(self):
+        """Ask on their header whether to remove the stale worktrees, with all of them in view."""
+        if self.cleaning:
+            return
+        self.folded.discard(STALE)
+        self.ask_about({"id": CLEAN, "iids": inbox_rows.removable(self.rows)})
+        self.show_opened()
+
+    def clean(self, iids):
+        went, kept, rows = 0, [], None
+        try:
+            went, kept = self.source.clean(iids)
+            rows = self.source.rows()
+        except Exception as e:  # noqa: BLE001 — shown, like git's own refusals
+            kept = [f"nothing removed: {str(e) or type(e).__name__}"]
+        self.back(self.cleaned, went, kept, rows)
+
+    def cleaned(self, went, kept, rows):
+        self.cleaning = False
+        if rows:
+            self.rows = rows
+        said = [f"removed {went} worktree{'s' * (went != 1)}"] if went or not kept else []
+        self.say(" · ".join(said + kept))
+        self.again = self.busy
+        self.draw()
+        self.action_refresh()
+
     def rework(self, row, here):
         """Start the rework of `row`: `here` in the place of the session that made the MR."""
         do = inbox_rows.action(row, self.source.trees)
@@ -948,6 +1019,12 @@ class Inbox(App):
 
     def action_yes(self):
         row, self.asked = self.asked, None
+        if row and row["id"] == CLEAN:
+            if self.selected() == CLEAN and self.still(row):
+                self.cleaning = True
+                self.aside(self.clean, row["iids"])
+            self.draw()
+            return
         if row and inbox_rows.leftover(row):
             if self.selected() == row["id"]:
                 if self.still(row, self.source.rows()):      # it may have got to work this second
@@ -964,7 +1041,7 @@ class Inbox(App):
 
     def action_no(self):
         row, self.asked = self.asked, None
-        if row and inbox_rows.leftover(row) and self.selected() == row["id"]:
+        if row and row["id"] != CLEAN and inbox_rows.leftover(row) and self.selected() == row["id"]:
             self.rework(row, here=False)
         if row:
             self.draw()

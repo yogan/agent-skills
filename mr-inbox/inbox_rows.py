@@ -93,7 +93,7 @@ def _own(mr, me, threads, approvers):
 
 
 def _merging(mr):
-    return TRAIN if mr["autoMergeStrategy"] == "merge_train" else "merges by itself"
+    return TRAIN if mr["autoMergeStrategy"] == "merge_train" else "auto-merge"
 
 
 def _waits_for(reviewers, approvers):
@@ -313,8 +313,20 @@ def rows(me, mrs, reviews, sessions, stale, past=None):
     known = {r["iid"]: r for r in found}
     found += [session_row(s, known, None if mrs is None else past or {}) for s in sorted(sessions, key=lambda s: (s["tmux"], int(s["tab"])))]
     found += [{**_BLANK, "id": f"tree-{t['iid']}", "iid": t["iid"], "section": STALE, "title": t["path"],
-               "info": "uncommitted changes" if t["dirty"] else ""} for t in stale]
+               "info": kept(t, sessions), "at": t.get("at")} for t in stale]
     return found
+
+
+def kept(tree, sessions):
+    """Why a stale worktree must stay, or "": its own reason, or a session still on its review,
+    whose sidebar reads the code from it."""
+    on = next((s for s in sessions if s["iid"] == tree["iid"] and s["skill"] == "review-mr"), None)
+    return tree["keep"] or (f"review in tab {on['tab']}" if on else "")
+
+
+def removable(rows):
+    """The MRs whose stale worktrees can go."""
+    return [r["iid"] for r in rows if r["section"] == STALE and not r["info"]]
 
 
 def leftover(row):
@@ -325,12 +337,13 @@ def leftover(row):
 
 
 def action(row, trees):
-    """What Enter does on a row: ("jump", session), ("start", skill, folder), or
+    """What Enter does on a row: ("jump", session), ("start", skill, folder), ("shell", folder) for a
+    stale worktree nobody is in, or
     None where no session is of use. A review starts in the main checkout, since /review-mr makes a
     worktree of its own; a rework in the worktree that has the MR's branch checked out."""
     session = row["session"]
     if row["section"] == STALE:
-        return None
+        return ("jump", row["at"]) if row["at"] else ("shell", row["title"])
     main = trees[0]["path"] if trees else "."
     if session and (session["skill"] or row["verb"] != "rework"):
         return "jump", session

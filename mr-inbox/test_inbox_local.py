@@ -237,25 +237,77 @@ class TestTranscripts(Files):
 class TestReviews(Files):
     def test_what_review_mr_left(self):
         self.write("review-mr/shop-web--mr5/findings.json", json.dumps({
-            "last_reviewed_head": "abc", "topics": [{"thread_ids": ["t1"], "acked_at": "2030-01-10T05:00:00Z"},
+            "last_reviewed_head": "abc", "seen_head": "abd", "topics": [{"thread_ids": ["t1"], "acked_at": "2030-01-10T05:00:00Z"},
                                                     {"thread_ids": ["t2"], "acked_at": None}]}))
         self.write("review-mr/shop-web--mr5/worktree", "/src/web.wt/five\n")
         self.write("review-mr/shop-web--mr6/findings.json", "{half")
         self.write("review-mr/shop-web-admin--mr7/findings.json", "{}")
         with patch.dict(os.environ, {"MR_SKILLS_STATE": self.dir}):
             got = local.reviews("shop-web")
-        self.assertEqual(got[5], {"started": True, "head": "abc", "worktree": "/src/web.wt/five",
+        self.assertEqual(got[5], {"started": True, "head": "abc", "seen": "abd", "worktree": "/src/web.wt/five",
                                   "acked": {"t1": "2030-01-10T05:00:00Z", "t2": ""}})
         self.assertEqual(sorted(got), [5, 6])
         self.assertFalse(got[6]["started"])
 
-    def test_stale_worktrees(self):
-        trees = TREES + [{"path": f"/src/web.wt/{n}", "branch": None} for n in ("five", "six")]
-        known = {i: {"worktree": p} for i, p in ((5, "/src/web.wt/five"), (6, "/src/web.wt/six"),
-                                                 (7, "/src/web.wt/gone"), (8, None), (9, "/src/web"))}
-        got = local.stale_worktrees(trees, known, {6}, lambda argv, cwd: (0, " M a.py\n"))
-        self.assertEqual(got, [{"iid": 5, "path": "/src/web.wt/five", "dirty": True}],
-                         "not the open one, a removed one, or the main checkout")
+    def git(self, *argv, at="main"):
+        return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *argv], check=True, capture_output=True, text=True,
+                              cwd=os.path.join(self.dir, at)).stdout.strip()
+
+    def repository(self, *names):
+        """A repository with a branch pushed, and a detached worktree on that for each name."""
+        for folder in ("hub", "main"):
+            os.mkdir(os.path.join(self.dir, folder))
+        self.git("init", "-q", "--bare", at="hub")
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "one")
+        self.git("remote", "add", "origin", "../hub")
+        self.git("push", "-q", "origin", "main")
+        for name in names:
+            self.git("worktree", "add", "-q", "--detach", f"../{name}")
+        return local.worktrees(os.path.join(self.dir, "main"))
+
+    def stale(self, trees, known, open_iids=(), panes=""):
+        def run(argv, cwd=None, **more):
+            return (0, panes) if argv[0] == "tmux" else local._run(argv, cwd, **more)
+        return {os.path.basename(t["path"]): t["keep"] for t in local.stale_worktrees(
+            trees, {i: {"head": None, "worktree": name and os.path.join(self.dir, name), **more} for i, (name, more) in known.items()},
+            set(open_iids), run)}
+
+    def test_a_stale_worktree_says_why_it_must_stay(self):
+        trees = self.repository("clean", "changed", "ahead", "pushed-away", "on-a-branch", "in-use", "in-use-too")
+        self.write("changed/new.py", "x")
+        for name in ("ahead", "pushed-away", "on-a-branch"):
+            if name == "on-a-branch":
+                self.git("switch", "-q", "-c", "mine", at=name)
+            self.git("commit", "-q", "--allow-empty", "-m", name, at=name)
+        known = {n: (t, {}) for n, t in enumerate(("clean", "changed", "ahead", "on-a-branch", "in-use"), 1)}
+        known[9] = "pushed-away", {"seen": self.git("rev-parse", "HEAD", at="pushed-away")}
+        known[1] = "clean", {"head": "0123456789" * 4}          # a commit this repository does not have
+        self.assertEqual(self.stale(trees, known, panes=f"@7\t4\t$1\t{self.dir}/in-use/sub\n@8\t5\t$1\t{self.dir}/clean-not\n"), {
+            "clean": "", "changed": "uncommitted changes", "ahead": "unpushed commits", "on-a-branch": "", "in-use": "open in tab 4",
+            "pushed-away": ""})
+
+    def test_a_shell_in_a_worktree(self):
+        tmux = Tmux()
+        self.assertIsNone(local.shell("/src/a b", {"TMUX_PANE": "%1"}, tmux))
+        self.assertEqual(tmux.calls[-1][-5:], ["-t", "$1:", "-c", "/src/a b", "git status; exec /opt/bin/fish -l"])
+        self.assertEqual(local.shell("/src/a b", {"TMUX_PANE": "%1"}, Tmux(refuses=("new-window",))), "can't find window")
+        self.assertIn("cd '/src/a b' && git status", local.shell("/src/a b", {}, tmux))
+
+    def test_what_is_not_stale(self):
+        trees = self.repository("five", "shared")
+        known = {5: ("five", {}), 6: ("shared", {}), 7: ("shared", {}), 8: ("gone", {}), 9: (None, {}), 10: ("main", {})}
+        self.assertEqual(self.stale(trees, known, {5, 7}), {}, "an open MR's, also where another ended; a removed one; the main checkout")
+        self.assertEqual(self.stale(trees, known, {5}), {"shared": ""})
+
+    def test_removing_one_is_never_by_force(self):
+        self.repository("clean", "changed")
+        self.write("changed/new.py", "x")
+        main = os.path.join(self.dir, "main")
+        self.assertIsNone(local.remove_worktree(main, os.path.join(self.dir, "clean")))
+        self.assertIn("modified or untracked", local.remove_worktree(main, os.path.join(self.dir, "changed")))
+        self.assertEqual([os.path.exists(os.path.join(self.dir, n)) for n in ("clean", "changed")], [False, True])
+        self.assertEqual(len(local.worktrees(main)), 2)
 
     def test_the_name_given_to_the_project_or_none(self):
         self.assertEqual(local.given_name(lambda argv: (0, "My Shop\n")), "My Shop")
@@ -328,7 +380,7 @@ class TestActing(unittest.TestCase):
         self.assertNotIn("switch-client", [c[1] for c in tmux.calls], "already in that tmux session")
         local.jump({"window": "@4", "tmux": "$2"}, self.IN_TMUX, tmux)
         self.assertEqual(tmux.calls[-1], ["tmux", "switch-client", "-t", "$2"])
-        self.assertEqual(local.jump({"window": "@4", "tmux": "$1"}, {}, Tmux(refuses=["select-window"])), "that window is gone")
+        self.assertEqual(local.jump({"window": "@4", "tmux": "$1"}, {}, Tmux(refuses=["select-window"])), "that tab is gone")
 
 
 if __name__ == "__main__":

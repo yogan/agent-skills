@@ -42,7 +42,7 @@ class Source:
     def __init__(self):
         self.asked, self.error, self.hold, self.sign = 0, None, None, 0
         self.approvals, self.refusal, self.ended, self.told = [], None, {}, []
-        self.reviews, self.stale = {}, [{"iid": 90, "path": "/src/web.wt/old", "dirty": False}]
+        self.reviews, self.stale = {}, [{"iid": 90, "path": "/src/web.wt/old", "keep": ""}]
         self.sessions = [session(4, 3, made=True), session(6, 2, "review-mr", asks=True), session(8, name="Elsewhere")]
         self.mrs = [mr(1, "alice", title="Needs a Review", reviewers=[ME]),
                     mr(2, "bob", thread("t", note(ME, at(3)), note("bob", at(4))), title="Has a Reply", reviewers=[ME]),
@@ -658,14 +658,14 @@ class TestViews(Window):
             async with app.run_test(size=(150, 40)) as pilot:
                 await pilot.pause(0.2)
                 self.assertTrue(app.busy)
-                self.assertRegex(self.text(app), "asking GitLab(?s:.*)Elsewhere")
+                self.assertRegex(self.text(app), "loading MRs(?s:.*)Elsewhere")
                 text = await self.text_after(app, pilot, "2")
                 self.assertNotIn("all clear", text, "nobody knows that yet")
                 self.assertNotIn("No session", text)
                 await self.text_after(app, pilot, "1")
                 answer.set()
                 await self.settled(app, pilot)
-                self.assertNotIn("asking GitLab", self.text(app))
+                self.assertNotIn("loading MRs", self.text(app))
                 self.assertIn(mrs[0]["title"], await self.text_after(app, pilot, "2"))
         asyncio.run(go())
 
@@ -1117,10 +1117,10 @@ class TestActing(Window):
             self.assertEqual(app.selected(), "mr-3", text)
             old = app.source.sessions[0]
             with patch.object(mr_inbox.inbox_local, "start", return_value=None) as start:
-                self.assertRegex(await self.after(app, pilot, "enter", "enter"), r"!3 +My Own Change +\ue0b6 \S Rework in Tab 4  y .*New Tab  n ")
+                self.assertRegex(await self.after(app, pilot, "enter", "enter"), r"!3 +My Own Change +\ue0b6 \S Rework in tab 4  y .*New tab  n ")
                 await self.after(app, pilot, "escape", "y")
                 start.assert_not_called()
-                self.assertNotIn("New Tab", self.text(app))
+                self.assertNotIn("New tab", self.text(app))
                 for key, over in ("n", None), ("y", old):
                     await self.after(app, pilot, "enter", key)
                     start.assert_called_once_with("rework-mr", 3, "/src/web", over)
@@ -1136,6 +1136,71 @@ class TestActing(Window):
                     start.assert_called_once_with("rework-mr", 3, "/src/web", None)
                     start.reset_mock()
         self.drive(steps, first=None)
+
+    def test_enter_on_a_stale_worktree_goes_into_it(self):
+        source = Source()
+        source.stale.append({"iid": 91, "path": "/src/web.wt/91", "keep": "open in tab 9", "at": {"window": "@9", "tab": "9", "tmux": "$1"}})
+
+        async def steps(app, pilot):
+            app.folded.clear()
+            app.draw()
+            local = mr_inbox.inbox_local
+            with patch.object(local, "shell", return_value=None) as shell, patch.object(local, "jump", return_value=None) as jump:
+                self.assertRegex(await self.after(app, pilot, "G"), "Stale Worktrees .* go to tab 9 ⏎")
+                await self.after(app, pilot, "enter")
+                jump.assert_called_once_with(source.stale[1]["at"])
+                self.assertRegex(await self.after(app, pilot, "k"), "Stale Worktrees .* open a shell in a new tab ⏎")
+                asked = source.asked
+                await self.after(app, pilot, "enter")
+                shell.assert_called_once_with("/src/web.wt/old")
+                self.assertEqual(source.asked, asked + 1, "so that the row says it is open")
+        self.drive(steps, source, first=None, view=0)
+
+    def test_stale_worktrees_go_after_a_question(self):
+        source = Source()
+        source.stale = [{"iid": n, "path": f"/src/web.wt/{n}", "keep": keep} for n, keep in ((90, ""), (91, "uncommitted changes"), (92, ""))]
+        asked = []
+
+        def clean(iids):
+            asked.append(iids)
+            source.stale = [t for t in source.stale if t["iid"] != 90]
+            return 1, ["!92 not removed: git said no"]
+        source.clean = clean
+
+        async def steps(app, pilot):
+            text = await self.after(app, pilot, "G")
+            self.assertRegex(text, r"Stale Worktrees \ue0b0 3 +remove ⏎")
+            self.assertNotIn("/src/web.wt/90", text)
+            text = await self.after(app, pilot, "enter")
+            self.assertRegex(text, r"Stale Worktrees \ue0b0 +\ue0b6 \S Remove 2 worktrees  y .*Cancel  n ")
+            for shown in ("/src/web.wt/90", r"/src/web.wt/91 +uncommitted changes", "/src/web.wt/92"):
+                self.assertRegex(text, shown, "what it is about is in view")
+            for key in ("n", "enter", "escape", "enter"):
+                self.assertIn("Remove 2" if key == "enter" else "remove ⏎", await self.after(app, pilot, key))
+            source.stale[2]["keep"] = "uncommitted changes"
+            app.looked(source.rows())
+            self.assertIn("changed meanwhile, nothing removed", self.text(app))
+            source.stale[2]["keep"] = ""
+            app.looked(source.rows())
+            self.assertEqual(asked, [])
+            await self.after(app, pilot, "enter", "y")
+            for _ in range(100):
+                if not app.cleaning:
+                    break
+                await pilot.pause(0.02)
+            await self.settled(app, pilot)
+            self.assertEqual(asked, [[90, 92]])
+            self.assertIn("removed 1 worktree · !92 not removed: git said no", self.text(app))
+            self.assertNotIn("/src/web.wt/90", self.text(app))
+            for t in source.stale:
+                t["keep"] = "uncommitted changes"
+            app.looked(source.rows())
+            await self.after(app, pilot, "G", "k", "k")
+            self.assertEqual(app.selected(), "fold-stale")
+            self.assertNotIn("remove ⏎", self.text(app))
+            await self.after(app, pilot, "enter")
+            self.assertEqual((app.asked, "stale" in app.folded), (None, True), "Enter then only opens and shuts it")
+        self.drive(steps, source, first=None, view=0)
 
     def test_a_colleagues_news_gets_a_dot_and_no_notification(self):
         async def steps(app, pilot):
@@ -1167,6 +1232,21 @@ class TestActing(Window):
 
 @unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
 class TestText(unittest.TestCase):
+    def test_each_worktree_is_looked_at_anew_before_it_goes(self):
+        source = object.__new__(mr_inbox.Source)
+        source.path, source.slug, source.mrs, source.trees = "shop/web", "shop-web", [], []
+        source.sessions = lambda: [session(4, 3, "review-mr")]
+        stale = [{"iid": n, "path": f"/wt/{n}", "keep": "uncommitted changes" if n == 2 else ""} for n in (1, 2, 3, 4, 5, 6)]
+        local, removed = mr_inbox.inbox_local, []
+        with (patch.object(mr_inbox.inbox_gitlab, "ended", return_value=dict.fromkeys((1, 2, 3, 5, 6), "merged")),
+              patch.object(local, "worktrees", return_value=[{"path": "/src/web", "branch": "main"}]),
+              patch.object(local, "reviews", return_value={}), patch.object(local, "stale_worktrees", return_value=stale),
+              patch.object(local, "remove_worktree", side_effect=lambda main, path: removed.append((main, path)) or ("locked" if path == "/wt/5" else None))):
+            went, kept = source.clean([1, 2, 3, 4, 5])
+        self.assertEqual(removed, [("/src/web", "/wt/1"), ("/src/web", "/wt/5")])
+        self.assertEqual((went, kept), (1, [f"!{n} not removed: {why}" for n, why in ((2, "uncommitted changes"), (3, "review in tab 4"), (4, "its MR is open"), (5, "locked"))]))
+        self.assertEqual([t["iid"] for t in source.stale], [2, 3, 4, 5, 6])
+
     def test_a_title_is_cut_by_columns_not_characters(self):
         self.assertEqual(mr_inbox.fit("abc", 5), "abc  ")
         self.assertEqual(mr_inbox.fit("abcdef", 4), "abc…")

@@ -71,7 +71,9 @@ class DemoSource:
                         Update(45, "rope to v3.0.1", "patch", t - 5400, approved=t)]
         self.next = 46
         self.reviews = {31: review(), 32: review(), 33: review()}
-        self.stale = [{"iid": 12, "path": "/src/shop.wt/review-12", "dirty": True}]
+        self.stale = [{"iid": 12, "path": "/src/shop.wt/review-12", "keep": "uncommitted changes"},
+                      {"iid": 15, "path": "/src/shop.wt/review-15", "keep": ""},
+                      {"iid": 17, "path": "/src/shop.wt/review-17", "keep": ""}]
 
     def ask(self):
         self.sleep(ASK_S)
@@ -92,6 +94,11 @@ class DemoSource:
         with self.lock:
             next(u for u in self.updates if u.iid == row["iid"]).approved = self.clock()
             inbox_rows.approve_at_once(self.mrs, ME, {row["iid"]: row["head"]})
+
+    def clean(self, iids):
+        self.sleep(APPROVE_S)
+        self.stale = [t for t in self.stale if t["iid"] not in iids]
+        return len(iids), []
 
     def rows(self):
         return inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale if self.mrs else [], {19: "merged"})

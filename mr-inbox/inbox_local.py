@@ -31,6 +31,7 @@ from lib.mr_common import state_root
 HOME = os.path.expanduser("~")
 NOTES = os.path.join(HOME, ".claude", "review-ui", "sessions")
 MARK_OPT = "@mr_inbox"          # on a window opened here: "<skill> <iid> <when>"
+REMOVE_S = 600                  # a worktree with its installed packages is many thousand files
 STARTING_S = 60                 # how long such a window counts before a session shows up in it
 ASKING_ICON = "\U000f169f"      # md-robot_confused, as the tmux tab shows a waiting prompt
 COMMAND_ENV = "MR_INBOX_CLAUDE"  # how to start Claude Code, flags included
@@ -38,9 +39,9 @@ NOTIFY_ENV = "MR_INBOX_NOTIFY"   # the command that shows a notification
 SKILLS = ("review-mr", "rework-mr")
 
 
-def _run(argv, cwd=None):
+def _run(argv, cwd=None, timeout=30):
     try:
-        p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=30)
+        p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return 1, str(e)
     return p.returncode, p.stdout if p.returncode == 0 else p.stderr
@@ -80,7 +81,7 @@ def worktrees(cwd=None, run=_run):
 
 def reviews(slug):
     """What /review-mr remembers of each MR of this project, by the MR's number: the commit last
-    reviewed, when each thread was acked, and the review's worktree."""
+    reviewed and the last one seen on GitLab, when each thread was acked, and the review's worktree."""
     root, prefix, found = state_root("review-mr"), f"{slug}--mr", {}
     for folder in glob.glob(os.path.join(glob.escape(root), glob.escape(prefix) + "*")):
         iid = os.path.basename(folder)[len(prefix):]
@@ -96,22 +97,52 @@ def reviews(slug):
                 tree = fh.read().strip()
         except OSError:
             tree = None
-        found[int(iid)] = {"started": bool(state), "head": state.get("last_reviewed_head"),
+        found[int(iid)] = {"started": bool(state), "head": state.get("last_reviewed_head"), "seen": state.get("seen_head"),
                            "acked": acked, "worktree": tree}
     return found
 
 
+def _why_kept(path, heads, at, run):
+    """Why the worktree at `path` must stay, in a few words, or "" where nothing is lost with it.
+    `heads`: commits of its MR that GitLab has, for one whose branch is deleted there since.
+    `at`: the tmux window somebody is in it."""
+    rc, out = run(["git", "status", "--porcelain"], path)
+    if rc != 0:
+        return "git cannot read it"
+    if out.strip():
+        return "uncommitted changes"
+    # A branch stays when its worktree goes, so only what no branch holds is at stake.
+    rc, out = run(["git", "rev-list", "--count", "--ignore-missing", "HEAD", "--not", "--branches", "--remotes", *heads], path)
+    if rc != 0 or out.strip() != "0":
+        return "unpushed commits"
+    return f"open in tab {at['tab']}" if at else ""
+
+
 def stale_worktrees(trees, known, open_iids, run=_run):
-    """The review worktrees still there though their MR is not open any more, each with whether
-    it holds uncommitted changes."""
+    """The review worktrees still there though their MR is not open any more, each with why it
+    must stay (`keep`), or "", and the tmux window with a pane in it (`at`), or None. One that an open MR is reviewed in too is not stale."""
     listed = {os.path.realpath(t["path"]): t["path"] for t in trees[1:]}
+    at = {iid: os.path.realpath(r["worktree"]) for iid, r in sorted(known.items()) if r["worktree"]}
+    used = {path for iid, path in at.items() if iid in open_iids}
+    stale = {path: iid for iid, path in at.items() if path in listed and path not in used}
+    if not stale:
+        return []
+    rc, out = run(["tmux", "list-panes", "-a", "-F", "#{window_id}\t#{window_index}\t#{session_id}\t#{pane_current_path}"])
+    panes = [line.split("\t", 3) for line in out.splitlines() if line.count("\t") >= 3] if rc == 0 else []
     found = []
-    for iid, review in sorted(known.items()):
-        path = listed.get(os.path.realpath(review["worktree"])) if review["worktree"] else None
-        if path and iid not in open_iids:
-            rc, out = run(["git", "status", "--porcelain"], path)
-            found.append({"iid": iid, "path": path, "dirty": rc != 0 or bool(out.strip())})
+    for path, iid in stale.items():
+        at = next(({"window": w, "tab": tab, "tmux": s} for w, tab, s, cwd in panes
+                   if (os.path.realpath(cwd) + os.sep).startswith(path + os.sep)), None)
+        heads = [h for h in (known[iid]["head"], known[iid].get("seen")) if h]
+        found.append({"iid": iid, "path": listed[path], "at": at, "keep": _why_kept(listed[path], heads, at, run)})
     return found
+
+
+def remove_worktree(main, path, run=_run):
+    """Remove a worktree of the repository at `main`. Not by force: git then refuses one with
+    changes itself. Returns why it did not work, else None."""
+    rc, out = run(["git", "worktree", "remove", path], main, timeout=REMOVE_S)
+    return None if rc == 0 else (out.strip().splitlines() or ["git did not say why"])[-1]
 
 
 # ---------------------------------------------------------------- sessions
@@ -352,6 +383,32 @@ def _swap(session, cwd, line, run, end):
         run(["tmux", "set-option", "-p", "-u", "-t", pane, "remain-on-exit"])
 
 
+def _then_shell(cmd, env, run):
+    """The command line `cmd` with the person's own shell after it, which keeps its window open."""
+    rc, shell = run(["tmux", "show-options", "-gv", "default-shell"])
+    shell = shell.strip() if rc == 0 and shell.startswith("/") else env.get("SHELL") or "/bin/sh"
+    return f"{cmd}; exec {shlex.quote(shell)} -l"
+
+
+def _new_window(cwd, line, env, run):
+    """Go to a new tmux window at the end of this session's that runs `line`: (its id, None), or
+    (None, why not). It gets no name: tmux's own naming is what tells the tab hook that it may name it."""
+    rc, home = run(["tmux", "display-message", "-p", "-t", env["TMUX_PANE"], "#{session_id}"])
+    if rc != 0:
+        return None, home.strip() or "tmux does not answer"
+    rc, window = run(["tmux", "new-window", "-P", "-F", "#{window_id}", "-t", f"{home.strip()}:", "-c", cwd, line])
+    return (window, None) if rc == 0 else (None, window.strip() or "tmux opened no tab")
+
+
+def shell(cwd, env=None, run=_run):
+    """Go to a new tmux window with the person's shell in the worktree `cwd`, which says first
+    what is changed there. Returns why it did not work, else None."""
+    env = os.environ if env is None else env
+    if not env.get("TMUX_PANE"):
+        return f"not in tmux: cd {shlex.quote(cwd)} && git status"
+    return _new_window(cwd, _then_shell("git status", env, run), env, run)[1]
+
+
 def start(skill, iid, cwd, over=None, env=None, run=_run, now=None, end=_quit):
     """Open a tmux window at the end of this session's with a fresh Claude Code session on the
     MR, or put that in the place of the session `over`, and go there. Returns why it did not
@@ -360,22 +417,11 @@ def start(skill, iid, cwd, over=None, env=None, run=_run, now=None, end=_quit):
     cmd = shlex.join(command(skill, iid, env))
     if not env.get("TMUX_PANE"):
         return f"not in tmux: cd {shlex.quote(cwd)} && {cmd}"
-    rc, home = run(["tmux", "display-message", "-p", "-t", env["TMUX_PANE"], "#{session_id}"])
-    if rc != 0:
-        return home.strip() or "tmux does not answer"
-    rc, shell = run(["tmux", "show-options", "-gv", "default-shell"])
-    shell = shell.strip() if rc == 0 and shell.startswith("/") else env.get("SHELL") or "/bin/sh"
-    # Quitting Claude Code lands in the person's shell, in the same folder. The window gets no
-    # name: tmux's own naming is what tells the tab hook that it may name it.
-    line = f"{cmd}; exec {shlex.quote(shell)} -l"
-    if over:
-        window, why = over["window"], _swap(over, cwd, line, run, end)
-        if why:
-            return why
-    else:
-        rc, window = run(["tmux", "new-window", "-P", "-F", "#{window_id}", "-t", f"{home.strip()}:", "-c", cwd, line])
-        if rc != 0:
-            return window.strip() or "tmux opened no window"
+    # Quitting Claude Code lands in the person's shell, in the same folder.
+    line = _then_shell(cmd, env, run)
+    window, why = (over["window"], _swap(over, cwd, line, run, end)) if over else _new_window(cwd, line, env, run)
+    if why:
+        return why
     mark = f"{skill} {iid} {int(time.time() if now is None else now)}"
     run(["tmux", "set-option", "-w", "-t", window.strip(), MARK_OPT, mark])
     return jump(over, env, run) if over else None
@@ -400,7 +446,7 @@ def jump(session, env=None, run=_run):
     env = os.environ if env is None else env
     rc, out = run(["tmux", "select-window", "-t", session["window"]])
     if rc != 0:
-        return "that window is gone"
+        return "that tab is gone"
     if env.get("TMUX_PANE"):
         rc, home = run(["tmux", "display-message", "-p", "-t", env["TMUX_PANE"], "#{session_id}"])
         if rc == 0 and home.strip() != session["tmux"]:

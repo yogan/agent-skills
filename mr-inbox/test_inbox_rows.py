@@ -214,11 +214,17 @@ class TestRows(unittest.TestCase):
 
     def test_every_session_and_stale_worktree_has_a_row_of_its_own(self):
         found = [session(12), session(4, 2, made=True), session(6, asks=True)]
-        got = inbox_rows.rows(ME, [mr(2, ME)], {}, found, [{"iid": 98, "path": "/src/web.wt/old", "dirty": True}])
+        got = inbox_rows.rows(ME, [mr(2, ME)], {}, found, [{"iid": 98, "path": "/src/web.wt/old", "keep": "uncommitted changes"}])
         self.assertEqual([(r["section"], r["session"] and r["session"]["tab"]) for r in got],
                          [(WAITING, "4"), (SESSIONS, "4"), (SESSIONS, "6"), (SESSIONS, "12"), (STALE, None)], "as the tabs are")
         self.assertEqual(len({r["id"] for r in got}), len(got), "the MR's row and its session's are two")
         self.assertEqual(got[-1]["info"], "uncommitted changes")
+
+    def test_a_stale_worktree_can_go_unless_something_keeps_it(self):
+        stale = [{"iid": n, "path": f"/src/web.wt/{n}", "keep": keep} for n, keep in ((1, ""), (2, "uncommitted changes"), (3, ""), (4, ""))]
+        got = inbox_rows.rows(ME, [], {}, [session(7, 3, "review-mr"), session(8, 4, made=True)], stale)
+        self.assertEqual([r["info"] for r in got if r["section"] == STALE], ["", "uncommitted changes", "review in tab 7", ""])
+        self.assertEqual(inbox_rows.removable(got), [1, 4])
 
     def session(self, s, *mrs, past=None):
         return next(r for r in inbox_rows.rows(ME, mrs, {}, [s], [], past) if r["section"] == SESSIONS)
