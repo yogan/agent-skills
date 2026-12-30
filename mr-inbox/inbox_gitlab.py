@@ -33,7 +33,10 @@ class Unavailable(Exception):
 
 def _why(r, unsaid):
     """What `glab` said went wrong, in one line, or `unsaid`. Without an answer from GitLab it says so
-    below a line that is only "ERROR", wrapped, and after the address it asked."""
+    below a line that is only "ERROR", wrapped, and after the address it asked. Where it did not even get a connection,
+    how that failed is of no use to the user: it is the network."""
+    if "dial tcp" in " ".join(r.stderr.split()):
+        return "GitLab not reachable"
     lines = [line.strip() for line in r.stderr.strip().splitlines()]
     if lines[:1] == ["ERROR"]:
         lines = [re.sub(r'^\w+ "[^"]*": ', "", " ".join(x for x in lines[1:] if x))]

@@ -56,7 +56,7 @@ class TestOpenMrs(unittest.TestCase):
         self.assertEqual({v["iid"] for v in self.asked if "iid" in v}, {"1"})
 
     def test_what_went_wrong(self):
-        for answer, why in (((1, "dial tcp: no route to host\nmore"), "dial tcp: no route to host"),
+        for answer, why in (((1, "unexpected EOF\nmore"), "unexpected EOF"),
                             ({"errors": [{"message": "Query has\ncomplexity"}]}, "Query has complexity"),
                             ({"data": {"currentUser": None, "project": None}}, "no such project, or no access to it")):
             with self.subTest(why), self.assertRaises(inbox_gitlab.Unavailable) as e:
@@ -107,7 +107,9 @@ class TestMerged(unittest.TestCase):
 class TestWhy(unittest.TestCase):
     def test_the_reason_below_glabs_error_line(self):
         for said, why in (
-                ('\n   ERROR  \n          \n  Post "https://gitlab.example/api/graphql": dial tcp:  \n  no such host.   \n\n', "dial tcp: no such host."),
+                ('\n   ERROR  \n          \n  Post "https://gitlab.example/api/graphql": dial tcp:  \n  no such host.   \n\n', "GitLab not reachable"),
+                ('\n   ERROR  \n  Post "https://gitlab.example/api/graphql": dial  \n  tcp 192.0.2.1:443: i/o timeout.\n', "GitLab not reachable"),
+                ('\n   ERROR  \n          \n  Post "https://gitlab.example/api/graphql": unexpected  \n  EOF.   \n\n', "unexpected EOF."),
                 ("\n   ERROR  \n\n", "nothing"), ("", "nothing"), ("glab: 404 Not found\nmore", "glab: 404 Not found")):
             with self.subTest(said):
                 self.assertEqual(inbox_gitlab._why(subprocess.CompletedProcess([], 1, "", said), "nothing"), why)
