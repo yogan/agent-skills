@@ -163,16 +163,17 @@ def link(text, url, colour):
 
 def tabs(shown, news):
     """The views' names for the right end of the title line, each joined to the one before it by a
-    slant like that of the line's first block, but the other way: the one `shown` in that block's
-    colour. `news` says of each view whether it has any: a dot, as its rows have, but in the
+    slant like that of the line's first block, but the other way, and only a line where both have the
+    same ground: the one `shown` in that block's colour. `news` says of each view whether it has any: a dot, as its rows have, but in the
     name's colour. A click on one goes there."""
     t, before = Text(), None
     for i, ((name, _), new) in enumerate(zip(VIEWS[:len(news)], news, strict=True)):
         def style(rule, i=i):
             return Style.parse(rule) + Style(meta={"view": i})
         ground, words, key = (MAUVE, f"bold {CRUST}", CRUST) if i == shown else (SURFACE1, TEXT, OVERLAY2)
-        t.append("\ue0b2", style(f"{ground} on {before}" if before else ground))
-        t.append(f" {i + 1}  ", style(f"{key} on {ground}")).append(f"{name} ", style(f"{words} on {ground}"))
+        t.append(*("\ue0b3", style(f"{OVERLAY2} on {ground}")) if ground == before else
+                 ("\ue0b2", style(f"{ground} on {before}" if before else ground)))
+        t.append(f" {i + 1} ", style(f"{key} on {ground}")).append(f"{name} ", style(f"{words} on {ground}"))
         if new:
             t.append("● ", style(f"{words} on {ground}"))
         before = ground
