@@ -16,7 +16,6 @@ README.md says what each row means; the rules are in inbox_rows.py and inbox_new
 """
 import contextlib
 import datetime
-import itertools
 import os
 import re
 import sys
@@ -63,7 +62,6 @@ RED, PEACH, YELLOW = "#f38ba8", "#fab387", "#f9e2af"
 # muted ground would not show on a selected row, so MUTED is darker than it.
 GOOD, MUTED = ("#3b6b45", "#c3e88d", "#8fbf7f"), (SURFACE0, "#c0caf5", OVERLAY2)
 
-BELL = "\U000f009a"             # md-bell
 FILTER = "\U000f0233"           # md-filter_outline
 INBOX = "\U000f1274"            # md-inbox_outline, also a fitting name for the tmux window
 
@@ -136,11 +134,11 @@ NARROW = 35                     # columns of a title below which a change's row 
 BAR = 8                         # columns of a progress bar, behind the info
 LEFT = 4                        # columns before the name, which stands under its section's label
 END = 9                         # columns at the end of a row: a tab of up to two digits, or an icon
-NEWS = 16                       # columns of the bottom line that the news takes beside its text
+NEWS_MIN = 14                   # columns below which an older one of the news is left out
+NEWS = (1, .7, .5)              # how bright the news in the bottom line is, the newest first: as many as it shows
 BESIDE = 25 + LEFT + INFO + END     # columns of a row beside its title
 FADE_S = 1.2                    # how long a row takes to appear where it was moved to, or to go
 STAY_S = 4                      # how long a merged one says so before it goes
-REST_S, SLIDE = 3, 3            # how long the news at the bottom stands before it slides on, and by how many columns at a time
 SPINNER = "\uee06\uee07\uee08\uee09\uee0a\uee0b"      # an arc going round, as large as the icon it stands in for
 
 
@@ -539,7 +537,6 @@ class Inbox(App):
         self.pictures, self.weekends = pictures, False      # `weekends`: whether the year shows them
         self.source, self.rows, self.shown = source, None, {}
         self.error, self.at = "", ""
-        self.news_room = 0                       # columns the news has in the line at the bottom
         self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
         self.signs, self.glancing = None, False  # this machine's as of the last look
         self.renewing, self.released_at, self.no_releases = False, "", ""      # when they were last read, and what is wrong with them
@@ -553,7 +550,6 @@ class Inbox(App):
         self.arrived, self.fader = {}, None      # rows fading in -> since when, and their timer
         self.fresh, self.arrivals = set(), inbox_news.Arrivals()      # the rows with news, until the user looks at them
         self.told = []                           # (row, line) of each news the user was told of, the newest first
-        self.slid, self.rest, self.sliding = 0, 0.0, []      # how far the lines at the bottom are, until when, and which
         self.counted = None                      # what the window's tmux tab was last told
         self.leaving = {}                        # ended ones still shown -> (row, the one above, since when)
         self.cleaning = False                    # while what is left over is being removed
@@ -770,7 +766,6 @@ class Inbox(App):
             self.draw()
 
     def spin(self):
-        self.slide()
         if self.busy or self.recalling:
             self.frame += 1
             self.bars()
@@ -1257,8 +1252,8 @@ class Inbox(App):
             for what, key in keys:
                 t.append(f"  {what} " if t else f" {what} ", f"{SUBTEXT} on {SURFACE1}").append(key, f"bold {TEXT} on {SURFACE1}")
             return t.append(" ", f"on {SURFACE1}") if t else t
-        lines, wide = [x for x in self.told if x[0] in self.fresh], self.size.width
-        need = cell_len(self.said) + 2 if self.said else NEWS + max(cell_len(line) + 3 for _, line in lines) if lines else 1
+        news, wide = [x for x in self.told if x[0] in self.fresh][:len(NEWS)], self.size.width
+        need = 2 + cell_len(self.said or (news[0][1] if news else ""))
         here, always = self.keys(), self.keys_always()
         for left, right in ((here, always), (here, always[-1:]), (here, []), ([], [])):
             left, right = side(left), side(right)
@@ -1269,8 +1264,7 @@ class Inbox(App):
             room = wide - left.cell_len - right.cell_len
             if room >= need:
                 break
-        self.news_room = room - NEWS
-        middle = Text(" " + self.said, YELLOW) if self.said else Text(" ").append_text(self.notice())
+        middle = Text(" " + self.said, YELLOW) if self.said else self.notice(news, room - 1)
         middle.truncate(max(0, room), overflow="ellipsis", pad=True)
         self.foot.update(left.append_text(middle).append_text(right))
 
@@ -1297,41 +1291,21 @@ class Inbox(App):
         said, colour = (f"{n} more need{'s' * (n == 1)} you", MAUVE) if self.view else (f"{n} more with news", YELLOW)
         return t.append(f"  {said}", Style.parse(colour) + style) if n else t
 
-    def notice(self):
-        """What the user was notified of and has not looked at, at the bottom, as the banner is long
-        gone: a section each, and of more than fit those that `slide` has got to."""
-        lines, room = self.news_lines()
-        if not lines:
-            return Text()
-        strip = Text(style=f"{TEXT} on {SURFACE1}")
-        for name, line in lines:
-            strip.append(f" {line} ", Style(meta={"mr": name})).append("\ue0b1", OVERLAY2)
-        strip.highlight_regex(r"!\d+", f"bold {OWNER['me']}")
-        if strip.cell_len > room:
-            strip = (strip + strip)[self.slid:]
-            strip.truncate(room - 1, overflow="crop", pad=True)
-        else:
-            strip.right_crop(1)
-        return (Text().append(f" {BELL}  Your MRs ", f"bold {CRUST} on {YELLOW}").append("\ue0b0", f"{YELLOW} on {SURFACE1}")
-                .append_text(strip).append("\ue0b0", SURFACE1))
-
-    def news_lines(self):
-        """The lines at the bottom, each with its MR's row, and the columns there are for them."""
-        return [x for x in self.told if x[0] in self.fresh], self.news_room
-
-    def slide(self):
-        """More news than fits goes round: each section stands at the left for a while, then the next."""
-        lines, room = self.news_lines()
-        now, ends = time.monotonic(), list(itertools.accumulate(len(line) + 3 for _, line in lines))
-        if lines != self.sliding:
-            self.sliding, self.slid, self.rest = lines, 0, now + REST_S
-            self.bars()
-        elif lines and not self.said and now >= self.rest and sum(cell_len(line) + 3 for _, line in lines) > room:
-            end = next(e for e in ends if e > self.slid)
-            self.slid = min(end, self.slid + SLIDE)
-            if self.slid == end:
-                self.slid, self.rest = end % ends[-1], now + REST_S
-            self.status()
+    def notice(self, news, room):
+        """The last of what the user was notified of and has not looked at, as the banner is long gone: the
+        newest at the left and in full, the older ones dimmer, and cut to what room is left."""
+        t, texts = Text(" "), []
+        for (name, line), share in zip(news, NEWS, strict=False):
+            one = Text().append(re.search(r"!\d+", line)[0], f"bold {OWNER['me']}").append(" " + re.sub(r"( on)? !\d+", "", line), TEXT)
+            texts.append(Text(style=Style(meta={"mr": name})).append_text(faded(one, share)))
+        while len(texts) > 1 and (room - 1 - texts[0].cell_len) // (len(texts) - 1) - 3 < NEWS_MIN:
+            texts.pop()                          # fewer that can be read
+        for i, one in enumerate(texts):
+            if i:
+                t.append(" \ue0b1 ", OVERLAY1)
+            one.truncate(max(0, (room - t.cell_len - 3 * (len(texts) - i - 1)) // (len(texts) - i) if i else room - 1), overflow="ellipsis")
+            t.append_text(one)
+        return t
 
     def say(self, text):
         self.said, self.said_on = text, self.selected()

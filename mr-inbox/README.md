@@ -176,8 +176,7 @@ there when the window opened. While a `/rework-mr` or `/review-mr` session on th
 that session, whose mod ([`mods/review-ui`](../mods/review-ui/README.md)) says itself what arrives. While the window is
 closed nobody is watching. Rounds that show at the same time come in one notification.
 
-What was said stays in the bottom line behind "Your MRs", the newest first; more than
-fits there goes round, one after the other. A click on one goes to its session or its MR, whichever the view shows, and to
+The last three of these stay in the bottom line, the newest first and brightest, the older ones cut to what fits. A click on one goes to its session or its MR, whichever the view shows, and to
 the MR where it has no session. The MR has a yellow dot, in its row and its session's, until you select either or it needs
 nothing any more. The MRs' name in the title line has one while any of them does. A colleague's MR gets one too,
 without a notification, once it asks for you anew: a review asked for, a reply, a push.

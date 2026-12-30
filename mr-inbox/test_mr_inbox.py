@@ -197,8 +197,7 @@ class TestDrawing(Window):
             app.say("")
             await pilot.resize_terminal(12, 30)
             await pilot.pause()
-            app.rest = 0
-            app.slide()                          # no room, and no news to move along either
+            self.assertEqual(self.screen(app)[-1].strip(), "", "no room for anything, and no crash")
         self.drive(steps, size=(76, 30))
 
     def test_only_a_review_and_a_rework_have_an_icon(self):
@@ -381,7 +380,7 @@ class TestDemo(Window):
                 app.source.news = lambda rows: [(25, "Alice approved !25")]
                 app.action_refresh()
                 await self.settled(app, pilot)
-                self.assertRegex(self.text(app), r"Your MRs \ue0b0 Alice approved !25")
+                self.assertRegex(self.text(app), "!25 Alice approved")
         with (patch.object(mr_inbox.inbox_local, "jump") as jump, patch.object(mr_inbox.inbox_local, "start") as start,
               patch.object(mr_inbox.inbox_local, "_run") as run, patch.object(mr_inbox.gitlab, "run") as glab,
               patch.object(mr_inbox.inbox_local, "notify") as notify, patch.object(mr_inbox.Inbox, "bell") as bell,
@@ -1161,7 +1160,7 @@ class TestActing(Window):
                 self.assertEqual(notify.call_count, 1, "two at once would hide each other")
                 self.assertEqual(notify.call_args.args[:2], ("MR Inbox: web", "Alice approved !3 · Bob reviewed !7"))
                 self.assertRegex(notify.call_args.args[2], r"^3-7-\d+$")
-                self.assertIn("Your MRs \ue0b0 Alice approved !3 \ue0b1 Bob reviewed !7 \ue0b0", self.text(app))
+                self.assertIn("!3 Alice approved \ue0b1 !7 Bob reviewed", self.screen(app)[-1])
                 await self.after(app, pilot, "r")
                 self.assertNotIn("!7", self.text(app), "it is not in the list any more")
                 self.assertEqual(app.fresh, {"mr-3"})
@@ -1211,7 +1210,7 @@ class TestActing(Window):
             app.source.told = [(3, "Alice approved !3")]
             with patch.object(app, "bell"):
                 await self.after(app, pilot, "r")
-            self.assertRegex(self.text(app), r"Sessions ● (?s:.*)\n +● +!3 A Session +→ Alice\n(?s:.*)Your MRs \ue0b0 Alice approved !3")
+            self.assertRegex(self.text(app), r"Sessions ● (?s:.*)\n +● +!3 A Session +→ Alice\n(?s:.*)\ue0b0 !3 Alice approved")
             await self.after(app, pilot, "n")
             self.assertEqual(app.selected(), "session-4")
             text = await self.after(app, pilot, "2")
@@ -1219,39 +1218,28 @@ class TestActing(Window):
             self.assertNotIn("Alice approved", text)
         self.drive(steps, first=None, view=0)
 
-    def test_more_news_than_fits_goes_round_a_section_at_a_time(self):
-        async def steps(app, pilot):
-            def shown():
-                return self.screen(app)[-1].split("Your MRs \ue0b0 ")[1].split("\ue0b2")[0].rstrip()
+    def test_the_last_three_news_get_dimmer_and_are_cut_to_fit(self):
+        news = [(3, "Bob requested changes on !3"), (3, "Carol left 12 comments on !3"), (3, "Alice approved !3"), (3, "Dave approved !3")]
+        shown = {150: "!3 Bob requested changes \ue0b1 !3 Carol left 12 comments \ue0b1 !3 Alice approved",
+                 100: "!3 Bob requested changes \ue0b1 !3 Carol left 12 commen…", 60: "!3 Bob requested changes"}
 
-            async def slid():
-                app.rest = 0
-                for _ in range(40):
-                    app.slide()
-                    if app.rest:
-                        break
-                await pilot.pause()
-                return shown()
-            with patch.object(app, "bell"), patch.object(mr_inbox, "REST_S", 1000):
-                app.source.told = [(3, "Alice approved !3")]
+        async def steps(app, pilot):
+            app.source.told = news
+            with patch.object(app, "bell"):
                 await self.after(app, pilot, "r")
-                app.slide()
-                self.assertEqual((await slid(), app.slid), ("Alice approved !3 \ue0b0", 0), "it fits, and stays")
-                app.source.told = [(3, "Bob requested changes on !3"), (3, "Carol left 12 comments on !3")]
-                await self.after(app, pilot, "r")
-                app.slide()
-                await pilot.pause()
-                first = shown()
-                self.assertTrue(first.startswith("Bob requested changes on !3 \ue0b1 Carol left"), "the newest first: " + first)
-                self.assertTrue(first.endswith("\ue0b0"), first)
-                self.assertRegex(await slid(), "^Carol left 12 comments on !3 \ue0b1 Alice")
-                self.assertRegex(await slid(), "^Alice approved !3 \ue0b1 Bob requested")
-                self.assertEqual(await slid(), first)
-                self.assertRegex(await slid(), "^Carol left 12", "and round again")
-                self.assertRegex(self.screen(app)[-1], r"^ start review ⏎ \ue0b0 .*\ue0b2 keys \?", "what the keys do stays")
-                app.seen("mr-3")
-                self.assertNotIn("Your MRs", self.text(app))
-        self.drive(steps, size=(88, 40))
+            for width, want in shown.items():
+                with self.subTest(width):
+                    await pilot.resize_terminal(width, 40)
+                    await pilot.pause()
+                    self.assertEqual(self.screen(app)[-1].split("\ue0b0")[1].split("\ue0b2")[0].strip(), want)
+            await pilot.resize_terminal(150, 40)
+            await pilot.pause()
+            strip = app.screen._compositor.render_strips()[-1]
+            light = [sum(next(x for x in strip if word in x.text).style.color.triplet) for word in ("Bob", "Carol", "Alice")]
+            self.assertEqual(light, sorted(set(light), reverse=True), "the newest is the brightest")
+            app.seen("mr-3")
+            self.assertNotIn("Bob", self.screen(app)[-1])
+        self.drive(steps)
 
     def test_a_click_on_a_section_goes_to_its_mr_here_if_it_is_here(self):
         async def steps(app, pilot):
@@ -1261,21 +1249,19 @@ class TestActing(Window):
                 await pilot.pause()
             app.source.mrs.append(mr(6, ME, title="Without a Session", reviewers=["alice"]))
             with patch.object(app, "bell"):
-                for view, line, want in ((0, "Alice approved !3", (0, "session-4")), (0, "Bob approved !6", (1, "mr-6")),
-                                         (1, "Alice approved !3", (1, "mr-3"))):
+                for view, line, want in ((0, "!3 Alice approved", (0, "session-4")), (0, "!6 Bob approved", (1, "mr-6")),
+                                         (1, "!3 Alice approved", (1, "mr-3"))):
                     app.action_view(view)
                     app.source.told = [(3, "Alice approved !3"), (6, "Bob approved !6")]
                     await self.after(app, pilot, "r")
                     app.folded |= {r["section"] for r in app.rows}
                     app.draw()
-                    await click("Your MRs")
-                    self.assertEqual(len(app.fresh), 2, "the label goes nowhere")
                     await click(line)
                     self.assertEqual((app.view, app.selected()), want)
                     self.assertNotIn(line, self.text(app), "looked at")
                 app.source.told = [(3, "Alice approved !3")]
                 await self.after(app, pilot, "r")
-                await click("Alice approved !3")
+                await click("!3 Alice approved")
                 self.assertEqual((app.selected(), app.fresh & {"mr-3"}), ("mr-3", set()), "selected all along")
         self.drive(steps, first=None, view=0)
 
