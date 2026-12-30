@@ -57,6 +57,12 @@ class Update:
                   createdAt=when((now - self.born) / 3600), updatedAt=when(0), **over)
 
 
+def change(iid, kind, title, at, *tickets, scope=None, version=None):
+    """A merged MR that some target does not have yet."""
+    return {"sha": f"c{iid}", "iid": iid, "url": f"https://gitlab.example/shop/-/merge_requests/{iid}", "kind": kind, "scope": scope, "title": title,
+            "tickets": [{"id": x, "url": f"https://tickets.example/browse/{x}"} for x in tickets], "at": at, "version": version}
+
+
 class DemoSource:
     """Stands in for `mr_inbox.Source`."""
     name, trees = "Demo", [{"path": "/src/shop", "branch": "main"}]
@@ -70,6 +76,7 @@ class DemoSource:
                         Update(43, "compass to v9", "major", t - 90000), Update(44, "anchor to v2.1", "minor", t),
                         Update(45, "rope to v3.0.1", "patch", t - 5400, approved=t)]
         self.next = 46
+        self.releases, self.riding = [], []      # `riding`: the updates merged since the demo began
         self.reviews = {31: review(), 32: review(), 33: review()}
         self.stale = [{"iid": 12, "path": "/src/shop.wt/review-12", "keep": "uncommitted changes"},
                       {"iid": 15, "path": "/src/shop.wt/review-15", "keep": ""},
@@ -84,12 +91,39 @@ class DemoSource:
             for u in [u for u in self.updates if u.merged() is not None and now >= u.merged()]:
                 ended[u.iid] = "merged"
                 self.updates.remove(u)
+                self.riding.insert(0, change(u.iid, "chore", f"update dependency {u.package}", self.when(0), scope="deps"))
                 self.updates.append(Update(self.next, following(u.package), u.size, now + REST_S))
                 self.next += 1
             mrs = self.people(now) + [u.mr(now, self.when) for u in self.updates if u.born <= now]
             if any(m["iid"] == "34" for m in self.mrs or []) and not any(m["iid"] == "34" for m in mrs):
                 ended[34] = "closed"
             self.mrs, self.ended = mrs, ended
+
+    def ask_releases(self):
+        self.sleep(ASK_S)
+        with self.lock:
+            self.releases = self.targets()
+
+    def targets(self):
+        """A shop with two targets: main has changes that are not on Stage, and Prod is two releases behind it."""
+        def at(hours):
+            return inbox_local._iso((self.wall + self.start - hours * 3600) * 1000)
+        return [
+            {"name": "Stage", "version": "2.8.0", "next": None, "release": "npm run release", "changes": [
+                *self.riding,
+                change(29, "feat", "pick a delivery day at the checkout", at(3), "SHOP-131"),
+                change(28, "feat", "show which vouchers fit the basket", at(8), "SHOP-127", "SHOP-119"),
+                change(27, "fix", "keep the basket when the session ends", at(20), "SHOP-140"),
+                change(26, "docs", "explain how a voucher is checked", at(21))]},
+            {"name": "Prod", "version": "2.6.1", "next": "2.8.0", "next_at": at(22), "release": "/release-prod", "changes": [
+                change(19, "feat", "offer gift wrapping", at(23), "SHOP-118", version="2.8.0"),
+                change(18, "feat", "add a size guide to clothes", at(30), "SHOP-112", version="2.8.0"),
+                change(17, "fix", "count a discount only once", at(49), version="2.8.0"),
+                change(16, "fix", "correct the basket total after a removal", at(75), "SHOP-109", version="2.7.0"),
+                change(13, "feat", "find the nearest store that has a product, with its opening hours", at(98), "SHOP-97", version="2.7.0"),
+                change(14, "chore", "update dependency rope to v2.9", at(99), scope="deps", version="2.7.0"),
+                change(11, "chore", "update dependency lantern to v1.8.2", at(120), scope="deps", version="2.7.0"),
+                change(10, "refactor", "share the price format", at(121), version="2.7.0")]}]
 
     def approve(self, row):
         self.sleep(APPROVE_S)
@@ -103,7 +137,7 @@ class DemoSource:
         return ids, []
 
     def rows(self):
-        return inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale if self.mrs else [], {19: "merged"})
+        return inbox_rows.rows(ME, self.mrs, self.reviews, self.sessions(), self.stale if self.mrs else [], {19: "merged"}) + inbox_rows.release_rows(self.releases)
 
     def news(self, rows):
         return self.rounds.news(ME, self.mrs, rows, self.wall + self.clock())

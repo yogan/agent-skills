@@ -258,6 +258,9 @@ def mr_row(mr, me, review, sessions):
             "details": _details(mr, me, threads, approvers, session)}
 
 
+# The types of commits whose changes a release's users do not notice.
+_QUIET = ("deps", "chore", "ci", "build", "docs", "style", "test", "refactor", "other")
+
 _BLANK = {"verb": "", "owner": "", "who": "", "since": None, "news": None, "progress": None, "broken": False, "session": None,
           "url": None, "branch": None, "draft": False, "details": []}
 _STATUS = {"busy": "working", "shell": "shell running"}     # Claude Code's words that say too little
@@ -315,6 +318,39 @@ def rows(me, mrs, reviews, sessions, stale, past=None):
     found += [{**_BLANK, "id": left_id(t), "iid": t["iid"], "section": STALE, "title": one_line(t.get("branch") or t["path"]),
                "url": t.get("url"), "path": t.get("path"), "info": kept(t, sessions), "at": t.get("at")} for t in stale]
     return found
+
+
+def kind_of(change):
+    """What a change is, in the words of its commit's type."""
+    kind, scope = change["kind"] or "", change.get("scope") or ""
+    return "deps" if scope.startswith("deps") else "feature" if kind == "feat" else one_line(kind) or "other"
+
+
+def release_rows(targets):
+    """The rows of what each target of a release does not have yet: features and fixes first, and the
+    rest, which users do not notice, behind a row that counts them."""
+    found = []
+    for target in targets:
+        section, several = to_section(target), len({c.get("version") for c in target["changes"]}) > 1
+        def rank(c):
+            kind = kind_of(c)
+            return ("feature", "fix").index(kind) if kind in ("feature", "fix") else 3 if kind in _QUIET else 2
+        rows = [{**_BLANK, "id": f"change-{target['name']}-{c['sha']}", "section": section, "iid": c.get("iid"), "url": c.get("url"),
+                 "kind": kind_of(c), "quiet": rank(c) == 3, "title": one_line(c["title"]), "tickets": [{**x, "id": one_line(x["id"])} for x in c.get("tickets") or []],
+                 "since": c.get("at"), "info": "", "version": c.get("version") if several else None}
+                for c in sorted(target["changes"], key=rank)]
+        quiet = [r["kind"] for r in rows if r["quiet"]]
+        at = len(rows) - len(quiet)
+        if quiet:
+            said = ", ".join(f"{quiet.count(k)} {k}" for k in sorted(set(quiet), key=lambda k: (-quiet.count(k), k)))
+            rows.insert(at, {**_BLANK, "id": f"more-{section}", "section": section, "iid": None, "kind": "other", "quiet": False,
+                             "title": said, "tickets": [], "info": "", "version": None, "details": [("", said)]})
+        found += rows
+    return found
+
+
+def to_section(target):
+    return f"to-{target['name']}"
 
 
 def left_id(t):

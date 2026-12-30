@@ -369,6 +369,24 @@ class TestActing(unittest.TestCase):
         self.assertEqual(new[-1], "claude --model opus '/review-mr !12'; exec /opt/bin/fish -l")
         self.assertEqual(tmux.calls[-1], ["tmux", "set-option", "-w", "-t", "@9", local.MARK_OPT, "review-mr 12 1000"])
 
+    def test_a_release_is_a_command_or_a_session_that_is_told_so(self):
+        for what, line in (("npm run release", "npm run release"), ("/ship-it", "claude --model opus /ship-it")):
+            tmux = Tmux()
+            self.assertIsNone(local.release(what, "/src/my web", self.IN_TMUX, tmux))
+            self.assertEqual(tmux.calls[-1][-3:], ["-c", "/src/my web", f"{line}; exec /opt/bin/fish -l"])
+        self.assertIn("cd '/src/my web' && npm run release", local.release("npm run release", "/src/my web", {}, tmux))
+
+    def test_what_the_projects_command_says_of_its_releases(self):
+        def read(rc, out):
+            return local.releases("./targets", "/src/web", lambda argv, cwd, timeout: (rc, out))
+        (target,), warned = read(0, '{"warnings": ["no tag\\nfor 3", "old"], "targets": [{"name": "Stage", "version": 2, "changes": [{"sha": "a", "title": "Add it"}]}]}')
+        self.assertEqual(warned, "no tag for 3 · old")
+        self.assertEqual((target["version"], target["next"], target["release"], target["changes"][0]["tickets"]), ("2", None, None, []))
+        for rc, out, why in ((1, "Traceback\nno tag 1.0\n", "^no tag 1.0$"), (0, "hello", "no JSON"), (0, '{"targets": [{"name": "Stage"}]}', "README"), (0, "[]", "README")):
+            with self.subTest(out), self.assertRaisesRegex(ValueError, why):
+                read(rc, out)
+        self.assertEqual(local.releases("printf '{\"targets\": []}'", "/"), ([], ""), "through a shell")
+
     def test_a_session_takes_the_place_of_another_once_that_has_quit(self):
         tmux, over = Tmux(), session(4, 12, made=True)
         def end(pid):

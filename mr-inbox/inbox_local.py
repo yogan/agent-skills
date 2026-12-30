@@ -33,6 +33,7 @@ NOTES = os.path.join(HOME, ".claude", "review-ui", "sessions")
 MARK_OPT = "@mr_inbox"          # on a window opened here: "<skill> <iid> <when>"
 COUNT_OPT = "@mr_inbox_count"   # on the inbox's own window: how many MRs need the user, unset with none
 REMOVE_S = 600                  # a worktree with its installed packages is many thousand files
+RELEASES_S = 60                 # the project's own command for its releases, which may fetch first
 STARTING_S = 60                 # how long such a window counts before a session shows up in it
 ASKING_ICON = "\U000f169f"      # md-robot_confused, as the tmux tab shows a waiting prompt
 COMMAND_ENV = "MR_INBOX_CLAUDE"  # how to start Claude Code, flags included
@@ -65,6 +66,30 @@ def given_name(run=_run):
     GitLab path may both carry another name."""
     rc, out = run(["git", "config", "--get", "mr-inbox.name"])
     return " ".join(out.split()) if rc == 0 else ""
+
+
+def releases_command(run=_run):
+    """The project's own command that says what its release targets run and lack (`git config
+    mr-inbox.releases`), or ""."""
+    rc, out = run(["git", "config", "--get", "mr-inbox.releases"])
+    return out.strip() if rc == 0 else ""
+
+
+def releases(line, cwd, run=_run):
+    """What the command `line`, run in `cwd`, says of each target, and its warnings in one line;
+    README.md has its form. Raises ValueError, with why in one line."""
+    rc, out = run(["/bin/sh", "-c", line], cwd, RELEASES_S)
+    if rc != 0:
+        raise ValueError((out.strip() or f"exit code {rc}").splitlines()[-1])
+    try:
+        said = json.loads(out)
+        return [{"next": None, "next_at": None, "release": None, **t, "name": str(t["name"]), "version": str(t["version"]), "changes": [
+                    {"kind": None, "scope": None, "tickets": [], "at": None, "version": None, **c, "sha": str(c["sha"]), "title": str(c["title"])}
+                    for c in t["changes"]]} for t in said["targets"]], " · ".join(" ".join(str(w).split()) for w in said.get("warnings") or [])
+    except json.JSONDecodeError:
+        raise ValueError("it printed no JSON") from None
+    except (KeyError, TypeError) as e:
+        raise ValueError(f"not as README.md says: {type(e).__name__} {e}") from None
 
 
 def worktrees(cwd=None, run=_run):
@@ -392,8 +417,11 @@ def sessions(trees, transcripts, run=_run, records=None, alive=_alive, now=None,
 
 
 def command(skill, iid, env=None):
-    env = os.environ if env is None else env
-    return shlex.split(env.get(COMMAND_ENV) or "claude") + [f"/{skill} !{iid}"]
+    return [*_claude(os.environ if env is None else env), f"/{skill} !{iid}"]
+
+
+def _claude(env):
+    return shlex.split(env.get(COMMAND_ENV) or "claude")
 
 
 def _quit(pid):
@@ -447,6 +475,16 @@ def shell(cwd, env=None, run=_run):
     if not env.get("TMUX_PANE"):
         return f"not in tmux: cd {shlex.quote(cwd)} && git status"
     return _new_window(cwd, _then_shell("git status", env, run), env, run)[1]
+
+
+def release(what, cwd, env=None, run=_run):
+    """Go to a new tmux window that makes a release: `what` is a command, or with a / before it what
+    a fresh Claude Code session is told. Returns why it did not work, else None."""
+    env = os.environ if env is None else env
+    cmd = shlex.join([*_claude(env), what]) if what.startswith("/") else what
+    if not env.get("TMUX_PANE"):
+        return f"not in tmux: cd {shlex.quote(cwd)} && {cmd}"
+    return _new_window(cwd, _then_shell(cmd, env, run), env, run)[1]
 
 
 def start(skill, iid, cwd, over=None, env=None, run=_run, now=None, end=_quit):

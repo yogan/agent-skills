@@ -112,6 +112,15 @@ def pushed(path, iid):
         raise Unavailable((r.stderr.strip() or "GitLab did not say what was pushed").splitlines()[0]) from None
 
 
+def merged_with(path, sha):
+    """The MR that brought commit `sha`, as {"iid", "url"}, or {} for one pushed without."""
+    r = gitlab.run(["glab", "api", f"projects/{quote(path, safe='')}/repository/commits/{quote(sha, safe='')}/merge_requests"])
+    try:
+        return next(({"iid": int(m["iid"]), "url": m["web_url"]} for m in json.loads(r.stdout) if m["state"] == "merged"), {})
+    except (ValueError, TypeError, KeyError):
+        raise Unavailable((r.stderr.strip() or "GitLab did not say which MR a commit is from").splitlines()[0]) from None
+
+
 def approve(path, iid, head):
     """Approve MR `iid` as the user, as it was at commit `head`; why not, in one line, or None."""
     return gitlab.approve({"enc": quote(path, safe="")}, iid, head)

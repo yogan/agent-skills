@@ -104,6 +104,16 @@ class TestMerged(unittest.TestCase):
                 inbox_gitlab.pushed("shop/web", 7)
 
 
+class TestCommits(unittest.TestCase):
+    def test_the_merged_mr_a_commit_came_with(self):
+        answers = [(0, '[{"iid": 3, "state": "opened", "web_url": "u3"}, {"iid": 4, "state": "merged", "web_url": "u4"}]', ""),
+                   (0, "[]", ""), (1, "", "glab: 404 Not found")]
+        with patch.object(inbox_gitlab.gitlab, "run", lambda cmd: subprocess.CompletedProcess(cmd, *answers.pop(0))):
+            self.assertEqual([inbox_gitlab.merged_with("shop/web", "abc") for _ in range(2)], [{"iid": 4, "url": "u4"}, {}])
+            with self.assertRaisesRegex(inbox_gitlab.Unavailable, "404 Not found"):
+                inbox_gitlab.merged_with("shop/web", "abc")
+
+
 class TestApprove(unittest.TestCase):
     def test_only_the_commit_that_was_shown(self):
         calls = []

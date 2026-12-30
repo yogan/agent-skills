@@ -21,6 +21,7 @@ class TestDemo(unittest.TestCase):
         """{id: row} once `seconds` have gone by and GitLab was asked."""
         self.now += seconds
         self.source.ask()
+        self.source.ask_releases()
         return {r["id"]: r for r in self.source.rows()}
 
     def test_it_shows_every_section_and_everything_there_is_to_do(self):
@@ -28,7 +29,7 @@ class TestDemo(unittest.TestCase):
         rows = self.after(0).values()
         self.assertEqual({r["section"] for r in rows}, {
             inbox_rows.NEEDS, inbox_rows.PROGRESS, inbox_rows.WAITING, inbox_rows.OTHERS, inbox_rows.STALE,
-            inbox_rows.SESSIONS, inbox_rows.ELSEWHERE, inbox_rows.REVIEWS})
+            inbox_rows.SESSIONS, inbox_rows.ELSEWHERE, inbox_rows.REVIEWS, "to-Stage", "to-Prod"})
         self.assertLessEqual(set(inbox_rows.ORDER), {r["verb"] for r in rows if r["section"] == inbox_rows.NEEDS})
 
     def test_an_approved_update_rides_the_train_is_merged_and_the_next_one_comes(self):

@@ -101,6 +101,20 @@ the sessions' name in the title line too, in both views.
 
 The icons are those of your tmux bar where its config sets `@agent_tab`, and *done* is tmux's bell flag.
 
+## The releases
+
+A third view, there only where the project [says how to read them](#what-is-released-where): a section for each target, such as
+Stage and Prod, with the version it runs, what a release would bring, and every change it does not have yet. Features and fixes
+come first; the rest, such as dependency updates and docs, is behind one row that counts it. The version at the end of
+a row is there where a release would bring several.
+
+A click on an MR's number or a ticket opens it; so do `Enter` or `o` for the MR and `t` for the first ticket. `Enter` on a target's header
+opens a new tab in the main checkout with what makes the release there: a command, or a Claude Code session with a prompt.
+The inbox itself releases nothing, so whether that asks before it does is up to the project.
+
+It is read every 5 minutes, when an MR was merged, and on `r`. It shows what is meant to run, as the project's command says it, not
+whether a deployment went through.
+
 ## How many need you, on its tab
 
 The inbox keeps the number of MRs under "Needs you" in `@mr_inbox_count`, a tmux option on its own window, for your tmux config
@@ -149,9 +163,10 @@ that shows one, see [Settings](#settings).
 
 | key | |
 |---|---|
-| `1`, `2`, `Tab` | the sessions, the MRs, switch between them; a click on the name does the same. Each view keeps its selection |
+| `1`, `2`, `3`, `Tab` | the sessions, the MRs, the [releases](#the-releases), the next of them; a click on the name does the same. Each view keeps its selection |
 | `Enter` | go to the MR's Claude session, or start one where a review or a rework is to do. On a bot's green update: ask whether to approve it as you, `y` or `n`. On the header of "Cleanup": ask whether to remove what is there; on a worktree in it: `git status` there, in a new tab |
 | `o` | open the MR in the browser |
+| `t` | among the releases: open the change's ticket |
 | `f` | show only some of the sessions or MRs, see [Filters](#filters); a click on the filter in the title line does the same |
 | `n` `p` | next or previous in this view with news: a session that waits for you or is done, an MR with a yellow dot. After the last comes the first |
 | `j` `k`, `gg` `G`, `[` `]` | next or previous row, first or last, next or previous section. Nothing is selected at first: `j` starts at the first MR |
@@ -182,6 +197,36 @@ config (not tracked, shared by all its worktrees):
 ```bash
 git config mr-inbox.name "My Shop"
 ```
+
+### What is released where
+
+A command of the project's own, run by `sh` in the main checkout, fills the view of the [releases](#the-releases):
+
+```bash
+git config mr-inbox.releases "python3 scripts/release_targets.py"
+```
+
+It prints JSON, within a minute:
+
+```json
+{"targets": [{
+  "name": "Prod", "version": "2.6.1",
+  "next": "2.8.0", "next_at": "2030-01-10T09:00:00Z",
+  "release": "/release-prod",
+  "changes": [{
+    "sha": "4f1c2ab", "kind": "feat", "scope": null, "title": "offer gift wrapping",
+    "tickets": [{"id": "SHOP-118", "url": "https://tickets.example/browse/SHOP-118"}],
+    "at": "2030-01-09T10:00:00Z", "version": "2.8.0"}]}]}
+```
+
+- `next` is the version a release would bring, and `next_at` when that was released. Leave them out where it is still to be chosen.
+- `release` is a command, or with a `/` before it a prompt for Claude Code. Without it nothing can be started there.
+- `kind` and `scope` are those of a [conventional commit](https://www.conventionalcommits.org/).
+- Needed are only `name`, `version` and `changes`, and of a change `sha` and `title`. The inbox finds the MR of each commit itself.
+
+A list of `warnings` beside `targets`, such as that the fetch failed, shows in the title line. Where the command fails, the last line it wrote to stderr shows in the title line, and the view stays as it was.
+
+### Commands of yours
 
 `MR_INBOX_CLAUDE` is the command that starts Claude Code, `claude` by default. To pick a model:
 

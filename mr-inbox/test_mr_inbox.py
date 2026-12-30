@@ -39,6 +39,7 @@ def textual():
 
 class Source:
     """A project whose answers the test sets."""
+    releases = None
     name, trees = "web", [{"path": "/src/web", "branch": "main"}]
 
     def __init__(self):
@@ -879,7 +880,7 @@ class TestViews(Window):
             self.assertEqual((app.selected(), app.said), (at, ""), "nothing to go to")
             app.action_entry("mr-3")
             await pilot.pause()
-            self.assertEqual((app.filter, app.selected()), ([0, 0], "mr-3"), "a click on it at the bottom shows it")
+            self.assertEqual((app.filter, app.selected()), ([0, 0, 0], "mr-3"), "a click on it at the bottom shows it")
         self.drive(steps)
 
     def test_a_narrow_window_says_what_the_filter_hides_too(self):
@@ -1429,6 +1430,146 @@ class TestText(unittest.TestCase):
         now = datetime.datetime(2030, 1, 10, 12, tzinfo=datetime.UTC)
         self.assertEqual([mr_inbox.ago(t, now) for t in ("2030-01-10T11:58:00Z", at(9), at(9, day=8), at(13), None)],
                          ["2m", "3h", "2d", "0m", ""])
+
+
+@unittest.skipUnless(mr_inbox, "Textual is not here: run this file itself, with uv installed")
+class TestReleases(Window):
+    """The third view, on the demo's two targets."""
+
+    def released(self, steps, size=(150, 50)):
+        import inbox_demo
+        source = inbox_demo.DemoSource(sleep=lambda s: None)
+
+        async def go():
+            app = mr_inbox.Inbox(source, demo=True)
+            app.view = mr_inbox.RELEASES
+            async with app.run_test(size=size) as pilot:
+                await self.settled(app, pilot)
+                await self.renewed(app, pilot)
+                await steps(app, pilot)
+        asyncio.run(go())
+
+    async def renewed(self, app, pilot):
+        for _ in range(200):
+            await pilot.pause(0.02)
+            if not app.renewing:
+                return
+        self.fail("the releases never came")
+
+    def test_each_target_lists_what_it_does_not_have(self):
+        async def steps(app, pilot):
+            text = self.text(app)
+            self.assertRegex(text, r"Stage 2\.8\.0 \ue0b0 → new release · 4 changes")
+            self.assertRegex(text, r"Prod 2\.6\.1 \ue0b0 → 2\.8\.0 · 8 changes · released 22h ago")
+            self.assertRegex(text, r"feature +!19 +offer gift wrapping +SHOP-118 +23h +2\.8\.0")
+            self.assertNotIn("share the price format", text, "behind the row that counts it")
+        self.released(steps)
+
+    def test_enter_releases_on_a_header_and_opens_the_mr_on_a_change(self):
+        async def steps(app, pilot):
+            self.assertIn("open !29 ⏎   ticket t", await self.after(app, pilot, "j"))
+            self.assertIn("open !29 in the browser", await self.after(app, pilot, "enter"))
+            self.assertIn("open SHOP-131 in the browser", await self.after(app, pilot, "t"))
+            self.assertIn("release to Stage ⏎", await self.after(app, pilot, "k"))
+            self.assertIn("open a tab with npm run release", await self.after(app, pilot, "enter"))
+        self.released(steps)
+
+    def test_the_rest_opens_into_rows(self):
+        async def steps(app, pilot):
+            await pilot.press("G")
+            self.assertRegex(await self.after(app, pilot, "enter"), r"refactor +!10 +share the price format")
+            self.assertNotIn("share the price format", await self.after(app, pilot, "enter"))
+        self.released(steps)
+
+    def test_a_click_on_a_link_opens_it_and_selects_nothing(self):
+        async def steps(app, pilot):
+            for label in ("SHOP-119", "!28"):
+                y, line = next((i, x) for i, x in enumerate(self.screen(app)) if label in x)
+                await pilot.click(offset=(line.index(label) + 1, y))
+                await pilot.pause()
+                self.assertIn(f"open {label} in the browser", self.text(app))
+                self.assertIsNone(app.selected())
+        self.released(steps)
+
+    def test_a_target_that_has_everything(self):
+        async def steps(app, pilot):
+            app.source.targets = lambda: [{"name": "Stage", "version": "2.8.0", "next": None, "release": "x", "changes": []}]
+            await pilot.press("r", "g", "g")
+            await self.renewed(app, pilot)
+            text = self.text(app)
+            self.assertRegex(text, r"Stage 2\.8\.0 \ue0b0\n +Nothing new, all of it is there")
+            self.assertNotIn("release to", text)
+        self.released(steps)
+
+    def test_the_last_ones_stay_when_the_command_fails(self):
+        async def steps(app, pilot):
+            with patch.object(app.source, "ask_releases", side_effect=ValueError("no tag 2.6.1")):
+                await pilot.press("r")
+                await self.renewed(app, pilot)
+            self.assertRegex(self.text(app).split("\n")[1], r"releases: no tag 2\.6\.1  as of \d\d:\d\d")
+            self.assertIn("offer gift wrapping", self.text(app))
+            self.assertNotIn("no tag", await self.after(app, pilot, "2"), "said where it matters")
+        self.released(steps)
+
+    def test_what_the_command_warns_of_shows_beside_what_it_read(self):
+        async def steps(app, pilot):
+            app.source.releases = []
+            with patch.object(app.source, "ask_releases", return_value="fetch failed"):
+                await pilot.press("r")
+                await self.renewed(app, pilot)
+            self.assertIn("fetch failed", self.text(app))
+            self.assertIn("No release targets", self.text(app))
+        self.released(steps)
+
+    def test_a_merged_mr_is_looked_for_at_once(self):
+        async def steps(app, pilot):
+            app.source.ended = {41: "merged"}
+            with patch.object(app, "renew") as renew:
+                app.answered(app.rows, "")
+                app.source.ended = {41: "closed"}
+                app.answered(app.rows, "")
+            renew.assert_called_once_with()
+        self.released(steps)
+
+    def test_the_mrs_of_the_commits_are_asked_for_once(self):
+        gitlab, local = mr_inbox.inbox_gitlab, mr_inbox.inbox_local
+        targets = [{"name": n, "version": "1", "changes": [{"sha": s, "title": s, "kind": "feat"} for s in shas]} for n, shas in (("Stage", "a"), ("Prod", "bc"))]
+        asked = []
+
+        def brought(path, sha):
+            asked.append(sha)
+            if asked.count(sha) == 1 and sha == "c":
+                raise gitlab.Unavailable("busy")
+            return {"iid": 7, "url": "u7"} if sha != "b" else {}
+        with (patch.object(mr_inbox.gitlab, "remote_url", return_value="git@gitlab.example:shop/web.git"),
+              patch.object(local, "worktrees", return_value=[{"path": "/src/web", "branch": "main"}]), patch.object(local, "given_name", return_value="web"),
+              patch.object(local, "releases_command", return_value="./targets"), patch.object(local, "releases", return_value=(targets, "")) as read,
+              patch.object(local, "sessions", return_value=[]), patch.object(gitlab, "merged_with", brought)):
+            source = mr_inbox.Source(os.getcwd())
+            source.ask_releases()
+            self.assertEqual({r["title"]: r["iid"] for r in source.rows()}, {"a": 7, "b": None, "c": None})
+            source.ask_releases()
+            self.assertEqual({r["title"]: r["iid"] for r in source.rows()}, {"a": 7, "b": None, "c": 7})
+        read.assert_called_with("./targets", "/src/web")
+        self.assertEqual(sorted(asked), ["a", "b", "c", "c"], "again only where GitLab did not say")
+
+    def test_a_narrow_window_leaves_the_titles_room(self):
+        async def steps(app, pilot):
+            text = self.text(app)
+            self.assertIn("show which vouchers fit the b", text)
+            self.assertNotIn("SHOP-119", text)
+            self.assertRegex(await self.after(app, pilot, "j"), "→ new release · 4 changes .*open !29 ⏎   ticket t")
+            self.assertNotIn("ticket t", await self.after(app, pilot, *"jjjjjjjj"), "a fix without one")
+            await self.after(app, pilot, "t", "f")
+            self.assertEqual(app.said, "", "a key that does nothing says nothing")
+        self.released(steps, size=(74, 50))
+
+    def test_there_is_no_such_view_where_the_project_does_not_say(self):
+        async def steps(app, pilot):
+            self.assertNotIn("Releases", await self.after(app, pilot, "3"))
+            await pilot.press("tab", "tab")
+            self.assertEqual(app.view, 1)
+        self.drive(steps)
 
 
 if __name__ == "__main__":

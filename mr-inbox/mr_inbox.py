@@ -39,11 +39,12 @@ import inbox_local  # noqa: E402
 import inbox_news  # noqa: E402
 import inbox_rows  # noqa: E402
 from inbox_rows import ELSEWHERE, NEEDS, OTHERS, PROGRESS, REVIEWS, SESSIONS, STALE, WAITING  # noqa: E402
-from lib import gitlab, tab  # noqa: E402
+from lib import gitlab, parallel, tab  # noqa: E402
 from lib.mr_common import instant  # noqa: E402
 
 GITLAB_S, LOCAL_S = 60, 5       # how often each side is asked
 SIGNS_S = 1                     # ...and how often this machine whether anything changed, to look at once
+RELEASES_S = 300                # ...and the project's own command for its releases
 DEMO_S = 3                      # the demo's invented GitLab is always asked this often
 MERGING_S = 15                  # ...and GitLab while an MR is on its way in, a matter of minutes
 
@@ -78,10 +79,11 @@ PLACE = {"worktree": "\U000f13d2",   # md-file_tree_outline
             "branch": DETAIL["branch"]}
 # What takes a colour of its own: a conflict is work to do, nothing that broke.
 TINT = {"fix": RED, "conflict": PEACH, "approved": GREEN, "merged": GREEN, "asks": PEACH, "done": YELLOW}
+KIND = {"feature": GREEN, "fix": PEACH}     # of a change not released yet
 STARTS = {"re-review": "resume review", "rework": "start rework"}
 # Not Enter: what it does depends on the row, and its section's header says it.
-KEYS = [("1 2", "Sessions, MRs"), ("tab", "switch between them"), None,
-        ("o", "open in the browser"), None,
+KEYS = [("1 2 3", "Sessions, MRs, Releases"), ("tab", "switch between them"), None,
+        ("o", "open in the browser"), ("t", "open a change's ticket"), None,
         ("n p", "next, previous with news"), ("j k", "down, up"), ("gg G", "first, last"), ("[ ]", "previous, next section"),
         ("l h", "open, shut a row or a section"), ("space", "open or shut it"), ("esc", "select nothing"), None,
         ("f", "filter the sessions or the MRs"),
@@ -90,7 +92,9 @@ KEYS = [("1 2", "Sessions, MRs"), ("tab", "switch between them"), None,
 # What the window switches between: its name, and the sections in it.
 # The sessions come first, and are what the window opens on: they are there before GitLab has answered.
 VIEWS = [("Sessions", [(SESSIONS, "My Work"), (ELSEWHERE, "Other Projects"), (REVIEWS, "Reviews"), (STALE, "Cleanup")]),
-         ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")])]
+         ("MRs", [(NEEDS, "Needs You"), (PROGRESS, "In Progress"), (WAITING, "Waiting"), (OTHERS, "Other MRs")]),
+         ("Releases", [])]      # a section for each target the project names, see `Inbox.sections`
+RELEASES = 2                    # that view, there only where the project says what its targets run
 # What f goes through in each view: what the title line says, and which rows show. Of the sessions
 # that is one section, whose header would only say the same again. What is left to clean up has none.
 FILTERS = [[("", None),
@@ -100,7 +104,8 @@ FILTERS = [[("", None),
            [("", None),
             ("my MRs", lambda r: r["owner"] == "me"),
             ("others' MRs", lambda r: r["owner"] == "human"),
-            ("bot MRs", lambda r: r["owner"] == "bot")]]
+            ("bot MRs", lambda r: r["owner"] == "bot")],
+           [("", None)]]
 CLEAN = f"fold-{STALE}"          # that header, which asks whether to remove them
 FOLDS = {OTHERS, STALE}         # shut until opened, and quieter than the others
 
@@ -111,6 +116,7 @@ SHUT, OPEN = "\U000f0b2b", "\U000f0b27"
 # A title takes the columns the longest one needs, up to TITLE, so that the eye has no wide gap
 # to cross to what is beside it. That is always INFO wide: it changes too often to follow.
 TITLE, INFO = 60, 21
+NARROW = 35                     # columns of a title below which a change's row leaves out what it can
 BAR = 8                         # columns of a progress bar, behind the info
 LEFT = 4                        # columns before the name, which stands under its section's label
 END = 9                         # columns at the end of a row: a tab of up to two digits, or an icon
@@ -150,13 +156,18 @@ def block(label, colour, ground, beside):
             .append(f" {beside}", SUBTEXT))
 
 
+def link(text, url, colour):
+    """`text` underlined, and a click on it opens `url`."""
+    return Text(text, Style.parse(f"underline {colour}") + Style(meta={"url": url, "called": text})) if url else Text(text, colour)
+
+
 def tabs(shown, news):
     """The views' names for the right end of the title line, each joined to the one before it by a
     slant like that of the line's first block, but the other way: the one `shown` in that block's
     colour. `news` says of each view whether it has any: a dot, as its rows have, but in the
     name's colour. A click on one goes there."""
     t, before = Text(), None
-    for i, ((name, _), new) in enumerate(zip(VIEWS, news, strict=True)):
+    for i, ((name, _), new) in enumerate(zip(VIEWS[:len(news)], news, strict=True)):
         def style(rule, i=i):
             return Style.parse(rule) + Style(meta={"view": i})
         ground, words, key = (MAUVE, f"bold {CRUST}", CRUST) if i == shown else (SURFACE1, TEXT, OVERLAY2)
@@ -221,6 +232,7 @@ def title_of(r):
 
 class Source:
     """Where the rows come from: GitLab once a minute, this machine every few seconds."""
+    releases = None                  # what each target does not have yet; None: the project does not say
 
     def __init__(self, folder):
         os.chdir(folder)
@@ -238,6 +250,27 @@ class Source:
         self.past = {}                           # the same of the sessions' MRs, kept
         self.done = {}                           # MR -> (commit approved here, when)
         self.rounds = inbox_news.Rounds()
+        self.asks_releases = inbox_local.releases_command()
+        self.releases, self.brought = [] if self.asks_releases else None, {}     # `brought`: commit -> its MR
+
+    def ask_releases(self):
+        """Run the project's command for its releases, and ask GitLab for the MRs of the commits it
+        names. Returns what the command warns of."""
+        targets, warnings = inbox_local.releases(self.asks_releases, self.main())
+
+        def find(sha):
+            with contextlib.suppress(inbox_gitlab.Unavailable):     # then it shows without, until the next time
+                self.brought[sha] = inbox_gitlab.merged_with(self.path, sha)
+
+        parallel.each(find, sorted({c["sha"] for t in targets for c in t["changes"]} - set(self.brought)))
+        self.releases = [{**t, "changes": [{**c, **self.brought.get(c["sha"], {})} for c in t["changes"]]} for t in targets]
+        return warnings
+
+    def main(self):
+        return self.trees[0]["path"] if self.trees else "."
+
+    def release(self, target):
+        return inbox_local.release(target["release"], self.main())
 
     def ask(self):
         """Ask GitLab, and git for what follows from its answer."""
@@ -311,11 +344,11 @@ class Source:
     def rows(self):
         """The rows as of GitLab's last answer and this machine now: before the first one, the sessions."""
         if self.mrs is None:
-            return inbox_rows.rows(None, None, {}, self.sessions(), [])
+            return inbox_rows.rows(None, None, {}, self.sessions(), []) + inbox_rows.release_rows(self.releases or [])
         # Only for as long as GitLab may not say so itself: after that, its word alone counts.
         fresh = {i: head for i, (head, at) in self.done.copy().items() if time.monotonic() - at < GITLAB_S}
         inbox_rows.approve_at_once(self.mrs, self.me, fresh)
-        return inbox_rows.rows(self.me, self.mrs, inbox_local.reviews(self.slug), self.sessions(), self.stale, self.past)
+        return inbox_rows.rows(self.me, self.mrs, inbox_local.reviews(self.slug), self.sessions(), self.stale, self.past) + inbox_rows.release_rows(self.releases or [])
 
 
 class Head(Static):
@@ -356,6 +389,11 @@ class Rows(OptionList):
         if answer:
             event.stop()
             getattr(self.app, f"action_{answer}")()
+            return
+        url = event.style.meta.get("url")
+        if url:
+            event.stop()
+            self.app.visit(url, event.style.meta["called"])
             return
         at = event.style.meta.get("option")
         option = None if at is None else self.get_option_at_index(at)
@@ -409,7 +447,7 @@ class Inbox(App):
     BINDINGS = [("q", "quit"), ("j", "down"), ("k", "up"), ("g", "top"), ("G,upper_g", "end"),
                 ("left_square_bracket", "section(-1)"), ("right_square_bracket", "section(1)"),
                 ("l,right", "unfold(True)"), ("h,left", "unfold(False)"), ("space", "toggle"),
-                ("1", "view(0)"), ("2", "view(1)"), ("o", "browser"), ("f", "filter"), ("r", "refresh"), ("escape", "deselect"),
+                ("1", "view(0)"), ("2", "view(1)"), ("3", "view(2)"), ("o", "browser"), ("t", "ticket"), ("f", "filter"), ("r", "reload"), ("escape", "deselect"),
                 ("y", "yes"), ("n", "no_or_next"), ("p", "urgent(-1)"), ("question_mark", "help")]
     ENABLE_COMMAND_PALETTE = False
 
@@ -421,6 +459,7 @@ class Inbox(App):
         self.longest = 40                        # the longest title so far, and at least this
         self.said, self.said_on = "", None       # a message at the bottom, and the row it is about
         self.signs, self.glancing = None, False  # this machine's as of the last look
+        self.renewing, self.released_at, self.no_releases = False, "", ""      # when they were last read, and what is wrong with them
         self.busy, self.looking, self.frame, self.pressed_g = False, False, 0, 0.0
         self.folded, self.unfolded, self.lit = set(FOLDS), set(), None
         self.heads = {}                          # each header shown -> its label, colour, count, whether shut
@@ -434,7 +473,7 @@ class Inbox(App):
         self.cleaning = False                    # while what is left over is being removed
         self.approving, self.again = None, False     # the id of the row being approved
         self.view, self.left = 0, {}             # the view shown, and what was selected in the others
-        self.filter = [0, 0]                     # which of FILTERS is on in each view
+        self.filter = [0] * len(VIEWS)                     # which of FILTERS is on in each view
         self.deselected = True                   # until the user selects something, and by Esc: a redraw leaves it so
 
     def compose(self):
@@ -448,7 +487,8 @@ class Inbox(App):
         self.list.focus()
         self.draw()
         self.look()
-        self.action_refresh()
+        self.action_reload()
+        self.set_interval(RELEASES_S, self.renew)
         self.set_interval(DEMO_S if self.demo else GITLAB_S, self.action_refresh)
         self.set_interval(MERGING_S, self.hurry)
         self.set_interval(LOCAL_S, self.look)
@@ -465,6 +505,32 @@ class Inbox(App):
             self.busy = True
             self.bars()
             self.aside(self.ask)
+
+    def action_reload(self):
+        self.action_refresh()
+        self.renew()
+
+    def renew(self):
+        """Read anew what the targets of a release lack, where the project says it."""
+        if self.source.releases is not None and not self.renewing:
+            self.renewing = True
+            self.aside(self.ask_releases)
+
+    def ask_releases(self):
+        read = False
+        try:
+            why, read = self.source.ask_releases(), True
+        except Exception as e:  # noqa: BLE001 — shown in their view, which stays on what it had
+            why = f"releases: {e}"
+        self.back(self.renewed, why or "", read)
+
+    def renewed(self, why, read):
+        self.renewing, self.no_releases = False, why
+        if read:
+            self.released_at = time.strftime("%H:%M")
+            if self.rows is not None:
+                self.rows = [r for r in self.rows if "kind" not in r] + inbox_rows.release_rows(self.source.releases)
+        self.draw()
 
     def hurry(self):
         if any(inbox_rows.merging(r) for r in self.rows or []):
@@ -497,6 +563,8 @@ class Inbox(App):
         self.busy, self.error = False, error
         if not error:
             self.at = time.strftime("%H:%M")
+            if "merged" in self.source.ended.values():      # it waits for a release now
+                self.renew()
             self.leave(rows)
             self.settle(rows)
             self.rows = rows
@@ -594,7 +662,7 @@ class Inbox(App):
         """The columns of a title, and with them where the view ends. They never get fewer while
         the window is open: a merged MR would make every row jump."""
         rows = self.rows or []
-        self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith("mr-"))])
+        self.longest = max([self.longest, *(cell_len(title_of(r)) for r in rows if r["id"].startswith(("mr-", "change-")))])
         self.title_w = max(10, min(TITLE, self.longest, self.size.width - 4 - BESIDE))
         self.wide = min(self.size.width, self.title_w + BESIDE + 4)
         self.head.styles.max_width = self.list.styles.max_width = self.wide
@@ -604,6 +672,8 @@ class Inbox(App):
         MR it is, and the rest is gray. On the selected row (`lit`) each gray is a step brighter."""
         if "prompt" in r:
             return self.session_line(r, lit)
+        if "kind" in r:
+            return self.change_line(r, lit)
         dull = r["section"] in FOLDS
         soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY1, SUBTEXT1) if dull else (OVERLAY2, SUBTEXT)
         goes = r["section"] == STALE and not r["info"]       # green as the button that removes it; what stays is dimmer
@@ -639,6 +709,28 @@ class Inbox(App):
             left = 1 - min(1, (time.monotonic() - since) / FADE_S)
             faded(t, 1 - left ** 2)              # quick at first, then settling
         return t
+
+    def change_line(self, r, lit):
+        """A change a target does not have yet, in the columns of an MR: what kind it is, its MR, and in
+        place of the info its tickets."""
+        soft, calm = (SUBTEXT, TEXT) if lit else (OVERLAY2, SUBTEXT)
+        more = r["id"].startswith("more-")
+        t = Text(" " * LEFT, no_wrap=True, overflow="crop")
+        t.append(fit(r["kind"], 9) + " ", KIND.get(r["kind"], soft))
+        number = f"!{r['iid']}" if r["iid"] else ""
+        t.append_text(link(number, r["url"], soft if r["quiet"] else BLUE)).append(" " * (7 - len(number)))
+        if more:
+            t.append(f"{OPEN if r['id'] in self.unfolded else SHUT}  ", soft)
+            return t.append(r["title"], calm)
+        # In a narrow window a title needs the room more than a second ticket and the version do.
+        narrow, room = self.title_w < NARROW, INFO
+        if narrow:
+            room = min(INFO, max((cell_len(x["id"]) for o in self.rows or [] for x in o.get("tickets", ())[:1]), default=0))
+        t.append(fit(r["title"], self.title_w + INFO - room + (END - 1) * narrow) + "   ", calm if r["quiet"] else TEXT)
+        tickets = Text(" ").join(link(x["id"], x.get("url"), soft if r["quiet"] else TEAL) for x in r["tickets"][:1 if narrow else None])
+        tickets.truncate(room, overflow="ellipsis", pad=True)
+        t.append_text(tickets).append(f" {ago(r['since']):>4}", soft)
+        return t if narrow else t.append(f"{r['version'] or '':>{END - 2}}  ", soft)
 
     def session_line(self, r, lit):
         """A session's lines: its tmux tab and what it does; its MR, title and branch, and below what
@@ -701,9 +793,23 @@ class Inbox(App):
             rows.insert(at + 1, row)
         return rows
 
+    def views(self):
+        """The numbers of the views there are."""
+        return range(len(VIEWS) - (self.source.releases is None))
+
+    def sections(self, view):
+        """The sections of a view, as (section, label)."""
+        if view == RELEASES:
+            return [(inbox_rows.to_section(x), f"{x['name']} {x['version']}") for x in self.source.releases or []]
+        return VIEWS[view][1]
+
+    def target(self, name):
+        """The release target whose header is `name`, or None."""
+        return next((x for x in self.source.releases or [] if name == f"fold-{inbox_rows.to_section(x)}"), None)
+
     def passes(self, r):
         """Whether the filter of the view a row is in lets it through."""
-        view = r["section"] in dict(VIEWS[1][1])
+        view = RELEASES if "kind" in r else int(r["section"] in dict(VIEWS[1][1]))
         only = FILTERS[view][self.filter[view]][1]
         return not only or only(r)
 
@@ -744,20 +850,41 @@ class Inbox(App):
         t = Text(no_wrap=True, overflow="crop")
         t.append(f" {SHUT if shut else OPEN}  {label} ", f"bold {colour} on {ground}")
         t.append("\ue0b0", f"{ground} on {beside}").append(f" {n}" if shut else "", f"{TEXT} on {beside}")
-        row, does = self.current(), Text()
+        row, does, target = self.current(), Text(), self.target(name)
         if name == CLEAN and self.cleaning:
             does.append("   removing … ", f"{TEXT} on {beside}")
         elif name == CLEAN and self.asked and self.asked["id"] == CLEAN:
             does.append("  ").append_text(button("\U000f09e7", f"Remove {inbox_rows.amount(self.asked['ids'])}", "y", GOOD, "yes")).append(" ")     # md-delete_outline
             does.append_text(button("\U000f0156", "Cancel", "n", MUTED, "no"))      # md-close
-        elif row and name == f"fold-{row['section']}" and "prompt" not in row or name == CLEAN == self.selected():      # a session can only be gone to
+        elif row and name == f"fold-{row['section']}" and "prompt" not in row or name == self.selected() and (name == CLEAN or target):      # a session can only be gone to
             what = self.does()
             if what:
                 does.append(f"   {what} ", f"{SUBTEXT} on {beside}").append("⏎", f"bold {TEXT} on {beside}")
+            if self.ticket():
+                does.append("   ticket ", f"{SUBTEXT} on {beside}").append("t", f"bold {TEXT} on {beside}")
         room = self.wide - 3 - 1 - t.cell_len        # 3: the list's padding
+        if target:
+            t.append_text(self.waiting(target, room - does.cell_len, beside))
+            room = self.wide - 3 - 1 - t.cell_len
         if does.cell_len <= room:
             t.append(" " * (room - does.cell_len), f"on {beside}").append_text(does)
         return t.append(" " * max(0, self.size.width - t.cell_len), f"on {beside}")
+
+    def waiting(self, target, room, ground):
+        """What a release would change on `target`, as much of it as fits in `room` columns."""
+        n = len(target["changes"])
+        if not n:
+            return Text()
+        # The version of a release still to be made is chosen while making it.
+        said = [(f"→ {target['next'] or 'new release'}", f"bold {TEXT}"), (f"{n} change{'s' * (n != 1)}", TEXT)]
+        if target.get("next_at"):
+            said.append((f"released {ago(target['next_at'])} ago", SUBTEXT))
+        while len(said) > 1 and sum(cell_len(x) + 3 for x, _ in said) > room:
+            said.pop()
+        t = Text()
+        for i, (words, colour) in enumerate(said):
+            t.append(" · " if i else " ", f"{OVERLAY2} on {ground}").append(words, f"{colour} on {ground}")
+        return t
 
     def draw(self):
         if not self.list.is_attached:           # an answer that came in while closing
@@ -777,20 +904,20 @@ class Inbox(App):
 
         def add(section):
             for r in rows:
-                if r["section"] == section:
+                if r["section"] == section and not (r.get("quiet") and f"more-{section}" not in self.unfolded):
                     self.shown[r["id"]] = r
                     options.append(Option(self.line(r), id=r["id"]))
                     if "prompt" in r:               # of several lines each
                         options.append(gap)
 
-        sections = VIEWS[self.view][1]
-        ready = self.rows is not None and bool(self.at or SESSIONS in dict(sections))      # `at`: GitLab has answered
+        sections = self.sections(self.view)
+        ready = self.rows is not None and bool(self.released_at if self.view == RELEASES else self.at or SESSIONS in dict(sections))      # `at`: GitLab has answered
         for section, label in sections if ready else ():
             here = [r for r in rows if r["section"] == section]
             n = sum(r["id"] not in self.leaving for r in here)
             if self.view == 0 and self.filter[0]:
                 add(section)
-            elif here or section == NEEDS:
+            elif here or section == NEEDS or self.view == RELEASES:
                 shut = section in self.folded
                 colour = (SUBTEXT if section in FOLDS else TEXT if section != NEEDS else MAUVE if n else SUBTEXT if self.hidden() else GREEN)
                 name = f"fold-{section}"
@@ -800,13 +927,15 @@ class Inbox(App):
                     if section in (SESSIONS, ELSEWHERE, REVIEWS):      # rows of several lines, with one between them
                         options.append(gap)
                     add(section)
-                    if not here:
+                    if not here and self.view == RELEASES:
+                        options.append(Option(Text("Nothing new, all of it is there".center(self.wide - 3).rstrip(), GREEN), disabled=True))
+                    elif not here:
                         clear, tint = ("Nothing here", SUBTEXT) if self.hidden() else ("Nothing, all clear", GREEN)
                         options.append(Option(Text(clear.center(self.wide - 3).rstrip(), tint), disabled=True))    # 3: the list's padding
                 if options[-1] is not gap:
                     options.append(gap)
         if ready and not options:
-            options.append(Option(Text(("Nothing here" if self.filter[self.view] else "No session is open").center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
+            options.append(Option(Text(("Nothing here" if self.filter[self.view] else "No release targets" if self.view == RELEASES else "No session is open").center(self.wide - 3).rstrip(), SUBTEXT), disabled=True))
         while options and options[-1] is gap:       # the bottom line keeps its own distance
             options.pop()
         # The selection stays with its row wherever that moved to, and near its place where the
@@ -852,6 +981,8 @@ class Inbox(App):
         at, section = self.selected(), self.fold_at()
         if section in self.folded or not (section or at in self.unfolded):
             return
+        if at.startswith("more-"):               # what it opened are rows of their own
+            section = self.shown[at]["section"]
         last = [name for name, r in self.shown.items() if r["section"] == section][-1:] or [at]
         start, stop = (self.lines_of(self.list.get_option_index(name)) for name in (at, last[0]))
         room = self.list.scrollable_content_region.height
@@ -872,18 +1003,20 @@ class Inbox(App):
         icon = SPINNER[self.frame % len(SPINNER)] if self.busy else INBOX
         head = block(f"{icon}  MR Inbox", CRUST, MAUVE, self.source.name)
         wanting = any("prompt" in r and self.calls(r) for r in self.rows or [])
-        views = tabs(self.view, [wanting if SESSIONS in dict(sections) else bool(self.fresh) for _, sections in VIEWS])
+        views = tabs(self.view, [(wanting, bool(self.fresh), False)[view] for view in self.views()])
         room = self.wide - 3 - views.cell_len - 1        # 3: the line's padding
         only = self.filtered()
         if only and head.cell_len + only.cell_len > room:       # what is hidden matters more than the project's name
             head = block(f"{icon}  MR Inbox", CRUST, MAUVE, "")
         head.append_text(only)
-        if self.error:
-            since = f"  as of {self.at}" if self.at else ""
+        error, at, what = ((self.no_releases, self.released_at, "releases") if self.view == RELEASES else
+                           (self.error, self.at, "MRs"))
+        if error:
+            since = f"  as of {at}" if at else ""
             left = room - head.cell_len - 2 - len(since)
-            head.append(f"  {fit(self.error, max(8, min(left, cell_len(self.error))))}", RED).append(since, OVERLAY1)
-        elif not self.at:
-            head.append("  loading MRs …", OVERLAY1)
+            head.append(f"  {fit(error, max(8, min(left, cell_len(error))))}", RED).append(since, OVERLAY1)
+        elif not at:
+            head.append(f"  loading {what} …", OVERLAY1)
         head.truncate(max(0, room), overflow="ellipsis", pad=True)
         head.append(" ").append_text(views)
         self.head.update(head)
@@ -959,8 +1092,13 @@ class Inbox(App):
             return ""
         if self.selected() == CLEAN:
             return "remove" if inbox_rows.removable(self.rows or []) and not self.cleaning else ""
+        target = self.target(self.selected())
+        if target:
+            return f"release to {target['name']}" if target["changes"] and target["release"] else ""
         if not r:
             return ""
+        if "kind" in r:
+            return f"open !{r['iid']}" if r["url"] else ""
         do = inbox_rows.action(r, self.source.trees)
         if not do:
             return "approve" if inbox_rows.approvable(r) else ""
@@ -986,6 +1124,11 @@ class Inbox(App):
         do = inbox_rows.action(r, self.source.trees) if r else None
         if self.selected() == CLEAN and inbox_rows.removable(self.rows):
             self.ask_to_clean()
+        elif self.target(self.selected()) and self.does():
+            target = self.target(self.selected())
+            self.outside(f"open a tab with {target['release']}", lambda: self.source.release(target))
+        elif r and "kind" in r:
+            self.action_browser() if r["url"] else self.action_toggle()
         elif self.fold_at():
             self.action_toggle()
         elif do and do[0] == "jump":
@@ -1013,7 +1156,19 @@ class Inbox(App):
         self.seen(self.selected())
         r = self.current()
         if r and r["url"]:
-            self.outside(f"open !{r['iid']} in the browser", self.open_url, r["url"])
+            self.visit(r["url"], f"!{r['iid']}")
+
+    def ticket(self):
+        """The selected change's first ticket that can be opened, or None."""
+        return next((x for x in (self.current() or {}).get("tickets", ()) if x.get("url")), None)
+
+    def action_ticket(self):
+        ticket = self.ticket()
+        if ticket:
+            self.visit(ticket["url"], ticket["id"])
+
+    def visit(self, url, called):
+        self.outside(f"open {called} in the browser", self.open_url, url)
 
     def outside(self, what, act, *args):
         """Everything the window does outside itself, but for an approval, which its source
@@ -1162,7 +1317,7 @@ class Inbox(App):
 
     def action_view(self, view):
         """Show another view, with what was selected there when it was left."""
-        if view == self.view:
+        if view == self.view or view not in self.views():
             return
         self.left[self.view] = self.selected()
         self.view, self.asked, self.said = view, None, ""
@@ -1174,10 +1329,12 @@ class Inbox(App):
             self.list.highlighted = self.list.get_option_index(back)
 
     def action_other_view(self):
-        self.action_view(1 - self.view)
+        self.action_view((self.view + 1) % len(self.views()))
 
     def action_filter(self):
         """Show only the next kind of sessions or MRs. What was selected stays so where it still shows."""
+        if len(FILTERS[self.view]) == 1:
+            return
         self.filter[self.view] = (self.filter[self.view] + 1) % len(FILTERS[self.view])
         self.asked, self.said = None, ""
         r = self.current()
@@ -1231,7 +1388,7 @@ class Inbox(App):
         """To the next or previous row of this view that its dot in the title line is about, and
         round again: an MR with news, a session that asks or is done."""
         at, found = (-1, -1), []                     # nothing selected: above the first row
-        for i, (section, _) in enumerate(VIEWS[self.view][1]):
+        for i, (section, _) in enumerate(self.sections(self.view)):
             if section == self.fold_at():
                 at = i, -1
             for j, r in enumerate(r for r in self.rows or [] if r["section"] == section and self.passes(r)):
@@ -1254,8 +1411,8 @@ class Inbox(App):
     def action_entry(self, name):
         """To the MR whose row is `name`: in this view if it is in it, which among the sessions it is
         only where it has one, else in the other."""
-        for view in self.view, 1 - self.view:
-            sections = dict(VIEWS[view][1])
+        for view in sorted(self.views(), key=lambda v: v != self.view):
+            sections = dict(self.sections(view))
             for r in self.rows or []:
                 if r["section"] in sections and (r["id"] == name or "prompt" in r and f"mr-{r['iid']}" == name):
                     if not self.passes(r):
